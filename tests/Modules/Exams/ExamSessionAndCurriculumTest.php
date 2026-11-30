@@ -119,18 +119,22 @@ final class ExamSessionAndCurriculumTest extends TestCase
         $fakeClient = new Phase2FakeLernitoClient();
         $fakeClient->shelvesByAccount['motevasete2'] = [
             [
-                '_id'     => 'p2test_shelf_01',
-                'name'    => 'آزمون هفتگی زیست دهم',
-                'records' => [
+                '_id'          => 'p2test_shelf_01',
+                'name'         => 'آزمون هفتگی زیست دهم',
+                'dateCreated'  => '2026-11-18T08:00:00.000Z',
+                'dateModified' => '2026-11-18T09:00:00.000Z',
+                'records'      => [
                     ['_id' => 'p2test_q_01', 'docType' => 'Question'],
                     ['_id' => 'p2test_q_02', 'docType' => 'Question'],
                     ['_id' => 'p2test_q_desc', 'docType' => 'Question'],
                 ],
             ],
             [
-                '_id'     => 'p2test_shelf_02',
-                'name'    => 'آزمون دوم همان روز',
-                'records' => [
+                '_id'          => 'p2test_shelf_02',
+                'name'         => 'آزمون دوم همان روز',
+                'dateCreated'  => '2026-11-20T10:30:00.000Z',
+                'dateModified' => '2026-11-20T11:00:00.000Z',
+                'records'      => [
                     ['_id' => 'p2test_q_01', 'docType' => 'Question'],
                 ],
             ],
@@ -201,6 +205,12 @@ final class ExamSessionAndCurriculumTest extends TestCase
         );
 
         $syncService->runSync('motevasete2');
+
+        $listed = $this->sessionRepo->listShelves(['q' => 'p2test_shelf_'], 1, 10);
+        $this->assertCount(2, $listed['items']);
+        $this->assertSame('p2test_shelf_02', $listed['items'][0]['lernito_id']);
+        $this->assertSame('2026-11-20 10:30:00', $listed['items'][0]['lernito_created_at']);
+        $this->assertSame('2026-11-18 08:00:00', $listed['items'][1]['lernito_created_at']);
 
         $shelf1 = $this->fetchOne('lernito_shelves', ['lernito_id' => 'p2test_shelf_01']);
         $shelf2 = $this->fetchOne('lernito_shelves', ['lernito_id' => 'p2test_shelf_02']);

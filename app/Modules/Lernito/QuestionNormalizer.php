@@ -98,6 +98,10 @@ final class QuestionNormalizer
         $color = self::nullableString($shelfDoc['color'] ?? null, 32);
         $creatorId = self::nullableString($shelfDoc['creatorId'] ?? null, 64);
 
+        $createdAt = self::parseIsoToUtc($shelfDoc['dateCreated'] ?? $shelfDoc['createdAt'] ?? null)
+            ?? self::extractObjectIdUtc($lernitoId);
+        $modifiedAt = self::parseIsoToUtc($shelfDoc['dateModified'] ?? $shelfDoc['updatedAt'] ?? null);
+
         return [
             'shelf' => [
                 'lernito_id'          => self::truncate($lernitoId, 64) ?? $lernitoId,
@@ -107,11 +111,26 @@ final class QuestionNormalizer
                 'creator_id'          => $creatorId,
                 'record_count'        => count($records),
                 'records_hash'        => $recordsHash,
-                'lernito_created_at'  => self::parseIsoToUtc($shelfDoc['dateCreated'] ?? null),
-                'lernito_modified_at' => self::parseIsoToUtc($shelfDoc['dateModified'] ?? null),
+                'lernito_created_at'  => $createdAt,
+                'lernito_modified_at' => $modifiedAt,
             ],
             'records' => $records,
         ];
+    }
+
+    /**
+     * Extract UTC creation datetime from a standard 24-hex MongoDB ObjectId if present.
+     */
+    public static function extractObjectIdUtc(string $id): ?string
+    {
+        if (preg_match('/^[0-9a-fA-F]{24}$/', $id) !== 1) {
+            return null;
+        }
+        $ts = hexdec(substr($id, 0, 8));
+        if (!is_int($ts) || $ts <= 0) {
+            return null;
+        }
+        return gmdate('Y-m-d H:i:s', $ts);
     }
 
     /**

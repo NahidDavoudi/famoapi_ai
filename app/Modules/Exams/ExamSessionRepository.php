@@ -62,12 +62,20 @@ final class ExamSessionRepository
             $binds[':st_id'] = (int) $filters['student_id'];
         }
 
+        $sortKey = strtolower(trim((string) ($filters['sort'] ?? 'created_desc')));
+        $secondaryOrder = match ($sortKey) {
+            'created_asc' => 's.lernito_created_at IS NULL ASC, s.lernito_created_at ASC, s.id ASC',
+            'name_asc'    => 's.name ASC, s.lernito_created_at DESC, s.id DESC',
+            default       => 's.lernito_created_at IS NULL ASC, s.lernito_created_at DESC, s.id DESC',
+        };
+
         $sql = "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
-                       s.is_active, s.missing_since, s.last_synced_at, {$assignedSelect}
+                       s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
+                       s.last_synced_at, {$assignedSelect}
                 FROM lernito_shelves s
                 {$studentJoin}
                 WHERE {$whereSql}
-                ORDER BY is_assigned DESC, s.is_active DESC, s.name ASC, s.id DESC
+                ORDER BY is_assigned DESC, s.is_active DESC, {$secondaryOrder}
                 LIMIT :lim OFFSET :off";
 
         $stmt = $this->db->prepare($sql);
@@ -80,16 +88,18 @@ final class ExamSessionRepository
 
         $items = array_map(static function (array $r): array {
             return [
-                'id'             => (int) $r['id'],
-                'lernito_id'     => (string) $r['lernito_id'],
-                'account'        => (string) $r['account'],
-                'name'           => (string) $r['name'],
-                'color'          => $r['color'],
-                'record_count'   => (int) $r['record_count'],
-                'is_active'      => (int) $r['is_active'] === 1,
-                'is_assigned'    => (int) $r['is_assigned'] === 1,
-                'missing_since'  => $r['missing_since'],
-                'last_synced_at' => $r['last_synced_at'],
+                'id'                  => (int) $r['id'],
+                'lernito_id'          => (string) $r['lernito_id'],
+                'account'             => (string) $r['account'],
+                'name'                => (string) $r['name'],
+                'color'               => $r['color'],
+                'record_count'        => (int) $r['record_count'],
+                'is_active'           => (int) $r['is_active'] === 1,
+                'is_assigned'         => (int) $r['is_assigned'] === 1,
+                'missing_since'       => $r['missing_since'],
+                'lernito_created_at'  => $r['lernito_created_at'],
+                'lernito_modified_at' => $r['lernito_modified_at'],
+                'last_synced_at'      => $r['last_synced_at'],
             ];
         }, $stmt->fetchAll(PDO::FETCH_ASSOC));
 
@@ -114,28 +124,31 @@ final class ExamSessionRepository
     {
         $stmt = $this->db->prepare(
             'SELECT ss.id AS assignment_id, ss.student_id, ss.shelf_id, ss.notes, ss.assigned_at,
-                    s.lernito_id, s.account, s.name, s.color, s.record_count, s.is_active, s.last_synced_at
+                    s.lernito_id, s.account, s.name, s.color, s.record_count, s.is_active,
+                    s.lernito_created_at, s.lernito_modified_at, s.last_synced_at
              FROM student_shelves ss
              INNER JOIN lernito_shelves s ON s.id = ss.shelf_id
              WHERE ss.student_id = :student_id
-             ORDER BY ss.assigned_at DESC, ss.id DESC'
+             ORDER BY s.lernito_created_at IS NULL ASC, s.lernito_created_at DESC, ss.assigned_at DESC, ss.id DESC'
         );
         $stmt->execute([':student_id' => $studentId]);
 
         return array_map(static function (array $r): array {
             return [
-                'assignment_id'  => (int) $r['assignment_id'],
-                'student_id'     => (int) $r['student_id'],
-                'shelf_id'       => (int) $r['shelf_id'],
-                'lernito_id'     => (string) $r['lernito_id'],
-                'account'        => (string) $r['account'],
-                'name'           => (string) $r['name'],
-                'color'          => $r['color'],
-                'record_count'   => (int) $r['record_count'],
-                'is_active'      => (int) $r['is_active'] === 1,
-                'notes'          => $r['notes'],
-                'assigned_at'    => $r['assigned_at'],
-                'last_synced_at' => $r['last_synced_at'],
+                'assignment_id'       => (int) $r['assignment_id'],
+                'student_id'          => (int) $r['student_id'],
+                'shelf_id'            => (int) $r['shelf_id'],
+                'lernito_id'          => (string) $r['lernito_id'],
+                'account'             => (string) $r['account'],
+                'name'                => (string) $r['name'],
+                'color'               => $r['color'],
+                'record_count'        => (int) $r['record_count'],
+                'is_active'           => (int) $r['is_active'] === 1,
+                'notes'               => $r['notes'],
+                'assigned_at'         => $r['assigned_at'],
+                'lernito_created_at'  => $r['lernito_created_at'],
+                'lernito_modified_at' => $r['lernito_modified_at'],
+                'last_synced_at'      => $r['last_synced_at'],
             ];
         }, $stmt->fetchAll(PDO::FETCH_ASSOC));
     }

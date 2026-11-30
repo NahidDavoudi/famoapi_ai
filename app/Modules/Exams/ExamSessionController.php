@@ -40,6 +40,7 @@ final class ExamSessionController
             'q'           => isset($q['q']) ? (string) $q['q'] : null,
             'active_only' => $activeOnly,
             'student_id'  => isset($q['student_id']) && ctype_digit((string) $q['student_id']) ? (int) $q['student_id'] : null,
+            'sort'        => isset($q['sort']) ? (string) $q['sort'] : 'created_desc',
         ], $page, $perPage);
 
         return ResponseHelper::paginated($response, ['shelves' => $result['shelves']], $result['pagination']);

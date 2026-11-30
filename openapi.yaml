@@ -7790,6 +7790,13 @@ paths:
           schema:
             type: boolean
             default: true
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [created_desc, created_asc, name_asc]
+            default: created_desc
+          description: ترتیب مرتب‌سازی شلف‌ها (پیش‌فرض جدیدترین بر اساس تاریخ ساخت در لرنیتو `lernito_created_at DESC`)
         - $ref: "#/components/parameters/Page"
         - name: per_page
           in: query
@@ -7798,7 +7805,7 @@ paths:
             default: 30
       responses:
         "200":
-          description: لیست صفحه‌بندی‌شده شلف‌های لرنیتو
+          description: لیست صفحه‌بندی‌شده شلف‌های لرنیتو (شامل فیلدهای `lernito_created_at` و `lernito_modified_at`)
           content:
             application/json:
               schema:
