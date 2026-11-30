@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Lernito;
 
 use App\Core\Database;
+use App\Modules\Exams\ExamSessionRepository;
 use PDO;
 use Throwable;
 
@@ -18,6 +19,11 @@ final class LernitoRepository
     public function __construct(?PDO $db = null)
     {
         $this->db = $db ?? Database::getConnection();
+    }
+
+    public function getPdo(): PDO
+    {
+        return $this->db;
     }
 
     /**
@@ -132,6 +138,8 @@ final class LernitoRepository
                 $this->db->commit();
             }
 
+            ExamSessionRepository::invalidateShelfCatalogCache();
+
             return [
                 'shelf_id'        => $shelfId,
                 'is_new'          => $isNew,
@@ -189,8 +197,12 @@ final class LernitoRepository
              WHERE id IN ({$placeholders}) AND is_active = 1"
         );
         $updateStmt->execute(array_merge([$now], $toDeactivate));
+        $affected = $updateStmt->rowCount();
+        if ($affected > 0) {
+            ExamSessionRepository::invalidateShelfCatalogCache();
+        }
 
-        return $updateStmt->rowCount();
+        return $affected;
     }
 
     /**

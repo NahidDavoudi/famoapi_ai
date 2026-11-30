@@ -7805,7 +7805,7 @@ paths:
             default: 30
       responses:
         "200":
-          description: لیست صفحه‌بندی‌شده شلف‌های لرنیتو (شامل فیلدهای `lernito_created_at` و `lernito_modified_at`)
+          description: لیست صفحه‌بندی‌شده شلف‌های لرنیتو با روش `LIMIT n+1` (بدون کوئری `COUNT(*)`)؛ فیلد `pagination` شامل `page`، `per_page`، `has_more`، `has_next` و `has_prev` است و هر شلف فیلدهای `lernito_created_at` و `lernito_modified_at` را برمی‌گرداند.
           content:
             application/json:
               schema:

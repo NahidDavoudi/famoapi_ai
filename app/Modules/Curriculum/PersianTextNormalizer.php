@@ -31,20 +31,30 @@ final class PersianTextNormalizer
 
     /**
      * Standard readable normalization:
-     *   - Arabic letters/digits -> Persian letters & ASCII digits
-     *   - NBSP (\u00A0) and repeated whitespace -> single ASCII space
-     *   - Remove Arabic diacritics/tatweel
+     *   - Arabic letters/digits -> Persian letters & ASCII digits (ي/ى -> ی, ك -> ک)
+     *   - NBSP (\u00A0), ZWNJ (\u200C), ZWJ (\u200D), and repeated whitespace -> single ASCII space
+     *   - Remove Arabic diacritics (اعراب) and tatweel
      */
     public static function normalize(string $text): string
     {
         $s = strtr($text, self::CHAR_MAP);
-        // Replace NBSP, narrow NBSP, figure space, thin space with regular space
-        $s = preg_replace('/[\x{00A0}\x{2000}-\x{200B}\x{202F}\x{205F}\x{3000}\t\r\n]+/u', ' ', $s) ?? $s;
-        // Strip tatweel and Arabic vowel marks
+        // Replace NBSP, ZWNJ/ZWJ, narrow spaces, and control whitespace with regular space
+        $s = preg_replace('/[\x{00A0}\x{2000}-\x{200D}\x{202F}\x{205F}\x{3000}\t\r\n]+/u', ' ', $s) ?? $s;
+        // Strip tatweel and Arabic vowel marks (اعراب)
         $s = preg_replace('/[\x{0640}\x{064B}-\x{065F}\x{0670}]/u', '', $s) ?? $s;
         // Collapse multiple spaces
         $s = preg_replace('/\s{2,}/u', ' ', $s) ?? $s;
         return trim($s);
+    }
+
+    /**
+     * Search normalization used for both stored search columns (`normalized_label`, `normalized_name`)
+     * and incoming user search queries (`q`).
+     */
+    public static function normalizeForSearch(string $text): string
+    {
+        $s = self::normalize($text);
+        return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
     }
 
     /**
@@ -54,8 +64,8 @@ final class PersianTextNormalizer
     public static function looseKey(string $text): string
     {
         $s = self::normalize($text);
-        // Strip ZWNJ, spaces, punctuation, dashes, colons
-        $s = preg_replace('/[\x{200C}\x{200D}\s:：،,\.\-\–\—\(\)\[\]\/\\\\÷×]+/u', '', $s) ?? $s;
+        // Strip spaces, punctuation, dashes, colons
+        $s = preg_replace('/[\s:：،,\.\-\–\—\(\)\[\]\/\\\\÷×]+/u', '', $s) ?? $s;
         return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
     }
 

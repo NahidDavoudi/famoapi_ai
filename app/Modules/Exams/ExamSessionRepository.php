@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Modules\Exams;
 
 use App\Core\Database;
+use App\Core\RedisClient;
+use App\Modules\Curriculum\PersianTextNormalizer;
 use App\Modules\Lernito\QuestionNormalizer;
 use PDO;
 use Throwable;
@@ -16,6 +18,9 @@ use Throwable;
  */
 final class ExamSessionRepository
 {
+    public const SHELF_CATALOG_REDIS_KEY = 'lernito:shelves:catalog:v1';
+    public const SHELF_CATALOG_TTL_SECONDS = 14400; // 4 hours safety-net TTL
+
     private PDO $db;
 
     public function __construct(?PDO $db = null)
@@ -24,86 +29,447 @@ final class ExamSessionRepository
     }
 
     /**
-     * Search/list Lernito shelves for admin selection dropdowns.
+     * Invalidate the lightweight Redis shelf catalog on every shelf write / deactivation.
+     */
+    public static function invalidateShelfCatalogCache(): void
+    {
+        if (RedisClient::isAvailable()) {
+            RedisClient::del(self::SHELF_CATALOG_REDIS_KEY);
+        }
+    }
+
+    /**
+     * Build and store the compact shelf catalog in a SINGLE Redis key as compressed JSON.
+     * Intentionally stores ONLY the 5 minimal fields needed for search, filter, and sort:
+     *   id, name, normalized_name, is_active, lernito_created_at.
      *
-     * @param array{account?: ?string, q?: ?string, active_only?: bool, student_id?: ?int} $filters
-     * @return array{items: array<int, array<string, mixed>>, total: int}
+     * @return array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string}>
+     */
+    public function rebuildShelfCatalogCache(): array
+    {
+        $stmt = $this->db->query(
+            'SELECT id, name, is_active, lernito_created_at
+             FROM lernito_shelves
+             ORDER BY is_active DESC, lernito_created_at DESC, id DESC'
+        );
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $catalog = [];
+        foreach ($rows as $r) {
+            $name = (string) ($r['name'] ?? '');
+            $catalog[] = [
+                'id'                 => (int) $r['id'],
+                'name'               => $name,
+                'normalized_name'    => PersianTextNormalizer::normalizeForSearch($name),
+                'is_active'          => (int) ($r['is_active'] ?? 0) === 1,
+                'lernito_created_at' => $r['lernito_created_at'] !== null ? (string) $r['lernito_created_at'] : null,
+            ];
+        }
+
+        if (RedisClient::isAvailable()) {
+            $encoded = self::encodeCatalogPayload($catalog);
+            if ($encoded !== null) {
+                RedisClient::setex(self::SHELF_CATALOG_REDIS_KEY, self::SHELF_CATALOG_TTL_SECONDS, $encoded);
+            }
+        }
+
+        return $catalog;
+    }
+
+    /**
+     * Load compact shelf catalog from Redis (or rebuild once on miss).
+     *
+     * @return array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string}>
+     */
+    public function getShelfCatalogFromCache(): array
+    {
+        if (RedisClient::isAvailable()) {
+            $raw = RedisClient::get(self::SHELF_CATALOG_REDIS_KEY);
+            if (is_string($raw) && $raw !== '') {
+                $decoded = self::decodeCatalogPayload($raw);
+                if ($decoded !== null) {
+                    return $decoded;
+                }
+            }
+        }
+
+        return $this->rebuildShelfCatalogCache();
+    }
+
+    /**
+     * Search/list Lernito shelves for admin selection dropdowns using LIMIT n+1 (`has_more`, no COUNT(*)).
+     *
+     * Fast path (Redis available, no account filter, non-ObjectId query):
+     *   Searches and sorts the compact 5-field Redis catalog in PHP, slices LIMIT n+1,
+     *   and hydrates full display columns ONLY for the final page's IDs (`WHERE id IN (...)`).
+     *
+     * Fallback path (Redis unavailable, or `account` filter, or 24-hex Lernito ID query):
+     *   Single indexed SQL query using `(is_active, lernito_created_at, id)` with LIMIT n+1.
+     *
+     * @param array{account?: ?string, q?: ?string, active_only?: bool, student_id?: ?int, sort?: ?string} $filters
+     * @return array{items: array<int, array<string, mixed>>, has_more: bool, page: int, per_page: int}
      */
     public function listShelves(array $filters, int $page, int $perPage): array
     {
-        $where = ['1=1'];
+        $page = max(1, $page);
+        $perPage = max(1, min(100, $perPage));
+        $offset = ($page - 1) * $perPage;
+        $account = isset($filters['account']) ? strtolower(trim((string) $filters['account'])) : '';
+        $activeOnly = !isset($filters['active_only']) || (bool) $filters['active_only'];
+        $rawQ = isset($filters['q']) ? trim((string) $filters['q']) : '';
+        $studentId = !empty($filters['student_id']) ? (int) $filters['student_id'] : null;
+        $sortKey = strtolower(trim((string) ($filters['sort'] ?? 'created_desc')));
+
+        $isObjectIdQuery = $rawQ !== '' && preg_match('/^[a-f0-9]{24}$/i', $rawQ) === 1;
+
+        if (RedisClient::isAvailable() && $account === '' && !$isObjectIdQuery) {
+            return $this->listShelvesFromRedisCatalog($rawQ, $activeOnly, $studentId, $sortKey, $page, $perPage, $offset);
+        }
+
+        return $this->listShelvesFromSql($account, $rawQ, $activeOnly, $studentId, $sortKey, $page, $perPage, $offset);
+    }
+
+    /**
+     * @return array{items: array<int, array<string, mixed>>, has_more: bool, page: int, per_page: int}
+     */
+    private function listShelvesFromRedisCatalog(
+        string $rawQ,
+        bool $activeOnly,
+        ?int $studentId,
+        string $sortKey,
+        int $page,
+        int $perPage,
+        int $offset
+    ): array {
+        $catalog = $this->getShelfCatalogFromCache();
+
+        $tokens = [];
+        if ($rawQ !== '') {
+            $normQ = PersianTextNormalizer::normalizeForSearch($rawQ);
+            if ($normQ !== '') {
+                $parts = preg_split('/\s+/u', $normQ) ?: [];
+                foreach ($parts as $p) {
+                    if ($p !== '') {
+                        $tokens[] = $p;
+                    }
+                }
+            }
+        }
+
+        $assignedMap = $studentId !== null ? $this->loadAssignedShelfIdsMap($studentId) : [];
+
+        $filtered = [];
+        foreach ($catalog as $entry) {
+            if ($activeOnly && empty($entry['is_active'])) {
+                continue;
+            }
+            if ($tokens !== []) {
+                $haystack = (string) ($entry['normalized_name'] ?? '');
+                $allMatched = true;
+                foreach ($tokens as $tok) {
+                    if (!str_contains($haystack, $tok)) {
+                        $allMatched = false;
+                        break;
+                    }
+                }
+                if (!$allMatched) {
+                    continue;
+                }
+            }
+            $filtered[] = $entry;
+        }
+
+        // Catalog is already pre-sorted by (is_active DESC, lernito_created_at DESC, id DESC).
+        // Only re-sort when student assignment boost or non-default sort order is requested.
+        $needsSort = ($assignedMap !== []) || ($sortKey !== 'created_desc');
+        if ($needsSort && count($filtered) > 1) {
+            usort($filtered, static function (array $a, array $b) use ($assignedMap, $sortKey): int {
+                $aAssigned = isset($assignedMap[(int) $a['id']]) ? 1 : 0;
+                $bAssigned = isset($assignedMap[(int) $b['id']]) ? 1 : 0;
+                if ($aAssigned !== $bAssigned) {
+                    return $bAssigned <=> $aAssigned;
+                }
+
+                $aActive = !empty($a['is_active']) ? 1 : 0;
+                $bActive = !empty($b['is_active']) ? 1 : 0;
+                if ($aActive !== $bActive) {
+                    return $bActive <=> $aActive;
+                }
+
+                $aCreated = $a['lernito_created_at'] ?? null;
+                $bCreated = $b['lernito_created_at'] ?? null;
+
+                if ($sortKey === 'name_asc') {
+                    $cmp = strcmp((string) ($a['normalized_name'] ?? ''), (string) ($b['normalized_name'] ?? ''));
+                    if ($cmp !== 0) {
+                        return $cmp;
+                    }
+                    return self::compareNullableTimestampsDesc($aCreated, $bCreated) ?: ((int) $b['id'] <=> (int) $a['id']);
+                }
+
+                if ($sortKey === 'created_asc') {
+                    $aNull = $aCreated === null ? 1 : 0;
+                    $bNull = $bCreated === null ? 1 : 0;
+                    if ($aNull !== $bNull) {
+                        return $aNull <=> $bNull;
+                    }
+                    if ($aCreated !== $bCreated) {
+                        return strcmp((string) $aCreated, (string) $bCreated);
+                    }
+                    return (int) $a['id'] <=> (int) $b['id'];
+                }
+
+                return self::compareNullableTimestampsDesc($aCreated, $bCreated) ?: ((int) $b['id'] <=> (int) $a['id']);
+            });
+        }
+
+        $slice = array_slice($filtered, $offset, $perPage + 1);
+        $hasMore = count($slice) > $perPage;
+        if ($hasMore) {
+            $slice = array_slice($slice, 0, $perPage);
+        }
+
+        if ($slice === []) {
+            return [
+                'items'    => [],
+                'has_more' => false,
+                'page'     => $page,
+                'per_page' => $perPage,
+            ];
+        }
+
+        $pageIds = array_map(static fn (array $e): int => (int) $e['id'], $slice);
+        $hydratedById = $this->hydrateShelvesByIds($pageIds, $assignedMap);
+
+        $items = [];
+        foreach ($pageIds as $sid) {
+            if (isset($hydratedById[$sid])) {
+                $items[] = $hydratedById[$sid];
+            }
+        }
+
+        return [
+            'items'    => $items,
+            'has_more' => $hasMore,
+            'page'     => $page,
+            'per_page' => $perPage,
+        ];
+    }
+
+    /**
+     * Indexed SQL fallback using LIMIT n+1 (no separate COUNT(*)).
+     *
+     * @return array{items: array<int, array<string, mixed>>, has_more: bool, page: int, per_page: int}
+     */
+    private function listShelvesFromSql(
+        string $account,
+        string $rawQ,
+        bool $activeOnly,
+        ?int $studentId,
+        string $sortKey,
+        int $page,
+        int $perPage,
+        int $offset
+    ): array {
+        $where = [];
         $binds = [];
 
-        if (!empty($filters['account'])) {
-            $where[] = 's.account = :account';
-            $binds[':account'] = strtolower(trim((string) $filters['account']));
-        }
-        if (!isset($filters['active_only']) || $filters['active_only']) {
+        if ($activeOnly) {
             $where[] = 's.is_active = 1';
         }
-        if (!empty($filters['q'])) {
+        if ($account !== '') {
+            $where[] = 's.account = :account';
+            $binds[':account'] = $account;
+        }
+        if ($rawQ !== '') {
             $where[] = '(s.name LIKE :q_name OR s.lernito_id LIKE :q_id)';
-            $like = '%' . trim((string) $filters['q']) . '%';
+            $like = '%' . $rawQ . '%';
             $binds[':q_name'] = $like;
             $binds[':q_id'] = $like;
         }
 
-        $whereSql = implode(' AND ', $where);
-        $countStmt = $this->db->prepare("SELECT COUNT(*) FROM lernito_shelves s WHERE {$whereSql}");
-        $countStmt->execute($binds);
-        $total = (int) $countStmt->fetchColumn();
+        $whereSql = $where !== [] ? ('WHERE ' . implode(' AND ', $where)) : '';
 
-        $offset = max(0, ($page - 1) * $perPage);
         $studentJoin = '';
         $assignedSelect = '0 AS is_assigned';
-        if (!empty($filters['student_id'])) {
+        $orderParts = [];
+        if ($studentId !== null) {
             $studentJoin = 'LEFT JOIN student_shelves ss ON ss.shelf_id = s.id AND ss.student_id = :st_id';
             $assignedSelect = 'CASE WHEN ss.id IS NOT NULL THEN 1 ELSE 0 END AS is_assigned';
-            $binds[':st_id'] = (int) $filters['student_id'];
+            $binds[':st_id'] = $studentId;
+            $orderParts[] = 'is_assigned DESC';
         }
 
-        $sortKey = strtolower(trim((string) ($filters['sort'] ?? 'created_desc')));
-        $secondaryOrder = match ($sortKey) {
+        // Order matches composite index (is_active, lernito_created_at, id) without filesort on default created_desc.
+        // Note: In MySQL/SQLite, DESC naturally places NULLs last.
+        if (!$activeOnly) {
+            $orderParts[] = 's.is_active DESC';
+        }
+        $orderParts[] = match ($sortKey) {
             'created_asc' => 's.lernito_created_at IS NULL ASC, s.lernito_created_at ASC, s.id ASC',
             'name_asc'    => 's.name ASC, s.lernito_created_at DESC, s.id DESC',
-            default       => 's.lernito_created_at IS NULL ASC, s.lernito_created_at DESC, s.id DESC',
+            default       => 's.lernito_created_at DESC, s.id DESC',
         };
+        $orderSql = implode(', ', $orderParts);
 
         $sql = "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
                        s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
                        s.last_synced_at, {$assignedSelect}
                 FROM lernito_shelves s
                 {$studentJoin}
-                WHERE {$whereSql}
-                ORDER BY is_assigned DESC, s.is_active DESC, {$secondaryOrder}
+                {$whereSql}
+                ORDER BY {$orderSql}
                 LIMIT :lim OFFSET :off";
 
         $stmt = $this->db->prepare($sql);
         foreach ($binds as $k => $v) {
             $stmt->bindValue($k, $v, is_int($v) ? PDO::PARAM_INT : PDO::PARAM_STR);
         }
-        $stmt->bindValue(':lim', max(1, min(100, $perPage)), PDO::PARAM_INT);
+        $stmt->bindValue(':lim', $perPage + 1, PDO::PARAM_INT);
         $stmt->bindValue(':off', $offset, PDO::PARAM_INT);
         $stmt->execute();
 
-        $items = array_map(static function (array $r): array {
-            return [
-                'id'                  => (int) $r['id'],
-                'lernito_id'          => (string) $r['lernito_id'],
-                'account'             => (string) $r['account'],
-                'name'                => (string) $r['name'],
-                'color'               => $r['color'],
-                'record_count'        => (int) $r['record_count'],
-                'is_active'           => (int) $r['is_active'] === 1,
-                'is_assigned'         => (int) $r['is_assigned'] === 1,
-                'missing_since'       => $r['missing_since'],
-                'lernito_created_at'  => $r['lernito_created_at'],
-                'lernito_modified_at' => $r['lernito_modified_at'],
-                'last_synced_at'      => $r['last_synced_at'],
-            ];
-        }, $stmt->fetchAll(PDO::FETCH_ASSOC));
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $hasMore = count($rows) > $perPage;
+        if ($hasMore) {
+            $rows = array_slice($rows, 0, $perPage);
+        }
 
-        return ['items' => $items, 'total' => $total];
+        $items = array_map(static fn (array $r): array => self::formatShelfRow($r), $rows);
+
+        return [
+            'items'    => $items,
+            'has_more' => $hasMore,
+            'page'     => $page,
+            'per_page' => $perPage,
+        ];
+    }
+
+    /**
+     * @return array<int, true>
+     */
+    private function loadAssignedShelfIdsMap(int $studentId): array
+    {
+        $stmt = $this->db->prepare('SELECT shelf_id FROM student_shelves WHERE student_id = :student_id');
+        $stmt->execute([':student_id' => $studentId]);
+        $ids = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+        $map = [];
+        foreach ($ids as $id) {
+            $map[(int) $id] = true;
+        }
+        return $map;
+    }
+
+    /**
+     * Hydrate full shelf rows ONLY for the final page IDs via `WHERE id IN (...)`.
+     *
+     * @param array<int, int> $ids
+     * @param array<int, true> $assignedMap
+     * @return array<int, array<string, mixed>>
+     */
+    private function hydrateShelvesByIds(array $ids, array $assignedMap): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $v): bool => $v > 0)));
+        if ($clean === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $stmt = $this->db->prepare(
+            "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
+                    s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
+                    s.last_synced_at
+             FROM lernito_shelves s
+             WHERE s.id IN ({$placeholders})"
+        );
+        $stmt->execute($clean);
+
+        $byId = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $id = (int) $row['id'];
+            $row['is_assigned'] = isset($assignedMap[$id]) ? 1 : 0;
+            $byId[$id] = self::formatShelfRow($row);
+        }
+
+        return $byId;
+    }
+
+    /**
+     * @param array<string, mixed> $r
+     * @return array<string, mixed>
+     */
+    private static function formatShelfRow(array $r): array
+    {
+        return [
+            'id'                  => (int) $r['id'],
+            'lernito_id'          => (string) $r['lernito_id'],
+            'account'             => (string) $r['account'],
+            'name'                => (string) $r['name'],
+            'color'               => $r['color'],
+            'record_count'        => (int) $r['record_count'],
+            'is_active'           => (int) $r['is_active'] === 1,
+            'is_assigned'         => (int) ($r['is_assigned'] ?? 0) === 1,
+            'missing_since'       => $r['missing_since'],
+            'lernito_created_at'  => $r['lernito_created_at'],
+            'lernito_modified_at' => $r['lernito_modified_at'],
+            'last_synced_at'      => $r['last_synced_at'],
+        ];
+    }
+
+    private static function compareNullableTimestampsDesc(?string $a, ?string $b): int
+    {
+        $aNull = $a === null || $a === '' ? 1 : 0;
+        $bNull = $b === null || $b === '' ? 1 : 0;
+        if ($aNull !== $bNull) {
+            return $aNull <=> $bNull; // Non-null first, NULL last
+        }
+        if ($a === $b) {
+            return 0;
+        }
+        return strcmp((string) $b, (string) $a);
+    }
+
+    /**
+     * Encode shelf catalog to compressed JSON (`gz:` prefix when zlib is available).
+     *
+     * @param array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string}> $catalog
+     */
+    private static function encodeCatalogPayload(array $catalog): ?string
+    {
+        $json = json_encode($catalog, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($json)) {
+            return null;
+        }
+        if (function_exists('gzencode') && function_exists('gzdecode')) {
+            $compressed = @gzencode($json, 6);
+            if (is_string($compressed) && $compressed !== '') {
+                return 'gz:' . $compressed;
+            }
+        }
+        return $json;
+    }
+
+    /**
+     * Decode shelf catalog from compressed or raw JSON (never uses PHP unserialize).
+     *
+     * @return ?array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string}>
+     */
+    private static function decodeCatalogPayload(string $raw): ?array
+    {
+        $json = $raw;
+        if (str_starts_with($raw, 'gz:')) {
+            if (!function_exists('gzdecode')) {
+                return null;
+            }
+            $decompressed = @gzdecode(substr($raw, 3));
+            if (!is_string($decompressed) || $decompressed === '') {
+                return null;
+            }
+            $json = $decompressed;
+        }
+
+        $decoded = json_decode($json, true);
+        return is_array($decoded) ? $decoded : null;
     }
 
     /**

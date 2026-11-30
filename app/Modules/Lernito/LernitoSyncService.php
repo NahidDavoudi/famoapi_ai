@@ -6,6 +6,7 @@ namespace App\Modules\Lernito;
 
 use App\Core\ApiException;
 use App\Core\RedisClient;
+use App\Modules\Exams\ExamSessionRepository;
 use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
@@ -372,6 +373,15 @@ final class LernitoSyncService
                 $status['progress']['accounts_done']++;
                 $status['updated_at'] = gmdate('c');
                 $this->saveJobStatus($status);
+            }
+
+            // Rebuild compact Redis shelf catalog once at the end of sync so the first admin search is warm
+            try {
+                if (RedisClient::isAvailable()) {
+                    (new ExamSessionRepository($this->repository->getPdo()))->rebuildShelfCatalogCache();
+                }
+            } catch (Throwable) {
+                ExamSessionRepository::invalidateShelfCatalogCache();
             }
 
             $status['status'] = $errors === [] ? 'succeeded' : 'completed_with_errors';

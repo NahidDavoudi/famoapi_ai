@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Modules\Exams;
 
+use App\Core\RedisClient;
 use App\Modules\Curriculum\CurriculumRepository;
 use App\Modules\Curriculum\PersianTextNormalizer;
 use App\Modules\Exams\ExamResult;
@@ -39,7 +40,9 @@ final class ExamSessionAndCurriculumTest extends TestCase
 
         $this->applySqlMigration('017_question_bank.sql');
         $this->applySqlMigration('018_exam_sessions.sql');
+        $this->applySqlMigration('019_lernito_performance.sql');
         $this->cleanupTestRows();
+        RedisClient::reset();
 
         $this->curriculumRepo = new CurriculumRepository($this->db);
         $this->sessionRepo = new ExamSessionRepository($this->db);
@@ -48,6 +51,7 @@ final class ExamSessionAndCurriculumTest extends TestCase
 
     protected function tearDown(): void
     {
+        RedisClient::reset();
         $this->cleanupTestRows();
         parent::tearDown();
     }
@@ -206,11 +210,17 @@ final class ExamSessionAndCurriculumTest extends TestCase
 
         $syncService->runSync('motevasete2');
 
-        $listed = $this->sessionRepo->listShelves(['q' => 'p2test_shelf_'], 1, 10);
-        $this->assertCount(2, $listed['items']);
-        $this->assertSame('p2test_shelf_02', $listed['items'][0]['lernito_id']);
-        $this->assertSame('2026-11-20 10:30:00', $listed['items'][0]['lernito_created_at']);
-        $this->assertSame('2026-11-18 08:00:00', $listed['items'][1]['lernito_created_at']);
+        $listed = $this->sessionRepo->listShelves(['q' => 'آزمون'], 1, 10);
+        $this->assertGreaterThanOrEqual(2, count($listed['items']));
+        $p2Items = array_values(array_filter(
+            $listed['items'],
+            static fn (array $item): bool => str_starts_with((string) $item['lernito_id'], 'p2test_shelf_')
+        ));
+        $this->assertCount(2, $p2Items);
+        $this->assertSame('p2test_shelf_02', $p2Items[0]['lernito_id']);
+        $this->assertSame('2026-11-20 10:30:00', $p2Items[0]['lernito_created_at']);
+        $this->assertSame('2026-11-18 08:00:00', $p2Items[1]['lernito_created_at']);
+        $this->assertFalse($listed['has_more']);
 
         $shelf1 = $this->fetchOne('lernito_shelves', ['lernito_id' => 'p2test_shelf_01']);
         $shelf2 = $this->fetchOne('lernito_shelves', ['lernito_id' => 'p2test_shelf_02']);
@@ -302,8 +312,135 @@ final class ExamSessionAndCurriculumTest extends TestCase
         $joinedTopicIds = array_map('intval', $joinStmt->fetchAll(\PDO::FETCH_COLUMN));
         $this->assertSame([909202, 909204], $joinedTopicIds);
 
-        // Verify PersianTextNormalizer handles NBSP/ZWNJ/Arabic chars
+        // Verify PersianTextNormalizer handles NBSP/ZWNJ/Arabic chars/diacritics
         $this->assertSame('زیست شناسی', PersianTextNormalizer::normalize("زيست\u{200C}شناسي"));
+        $this->assertSame('کیمیا زیست شناسی', PersianTextNormalizer::normalizeForSearch("كيميا\u{064E} زيست\u{200C}شناسي"));
+    }
+
+    public function testPerformanceOptimizationsOpcacheTreeHasChildrenAndRedisShelfCatalog(): void
+    {
+        $this->seedSampleCurriculumTree();
+
+        // 1. OPcache PHP return [...] cache file + precomputed has_children
+        $tmpCacheFile = sys_get_temp_dir() . '/famo_test_curriculum_tree_' . bin2hex(random_bytes(4)) . '.php';
+        try {
+            $repo = new CurriculumRepository($this->db, $tmpCacheFile);
+            $summary = $repo->enrichAllNodes();
+            $this->assertSame($tmpCacheFile, $summary['cache_file']);
+            $this->assertFileExists($tmpCacheFile);
+
+            $exported = require $tmpCacheFile;
+            $this->assertIsArray($exported);
+            $this->assertArrayHasKey('nodes', $exported);
+            $this->assertArrayHasKey(909200, $exported['nodes']);
+
+            // Precomputed has_children: chapter (909201) has child (909202); detail (909203) is leaf
+            $acHits = $repo->autocomplete(['q' => 'دنیای زنده', 'subject_id' => 909200, 'limit' => 10]);
+            $this->assertNotEmpty($acHits);
+            $this->assertTrue($acHits[0]['has_children']);
+
+            $leafHits = $repo->autocomplete(['q' => 'گستره حیات', 'subject_id' => 909200, 'limit' => 10]);
+            $this->assertNotEmpty($leafHits);
+            $this->assertFalse($leafHits[0]['has_children']);
+
+            // Cold instance loads from OPcache PHP file and resolves parts accurately
+            $freshRepo = new CurriculumRepository($this->db, $tmpCacheFile);
+            $resolvedFromCache = $freshRepo->resolveLernitoPartToNodes([
+                'segment'    => 'متوسطه 2',
+                'group_name' => 'علوم تجربی',
+                'grade'      => 'دهم',
+                'lesson'     => 'زیست‌شناسی',
+                'chapter'    => 'فصل 1: دنیای زنده',
+                'subject'    => 'گفتار 1: زیست شناسی چیست؟',
+            ]);
+            $this->assertSame(909200, $resolvedFromCache['subject_id']);
+            $this->assertSame(909202, $resolvedFromCache['suggested_topic_id']);
+
+            // Fallback to MySQL when PHP cache file does not exist
+            @unlink($tmpCacheFile);
+            $fallbackRepo = new CurriculumRepository($this->db, $tmpCacheFile);
+            $resolvedFromDb = $fallbackRepo->resolveLernitoPartToNodes([
+                'segment'    => 'متوسطه 2',
+                'group_name' => 'علوم تجربی',
+                'grade'      => 'دهم',
+                'lesson'     => 'زیست شناسی',
+                'chapter'    => 'فصل 2: گوارش و جذب مواد',
+            ]);
+            $this->assertSame(909200, $resolvedFromDb['subject_id']);
+            $this->assertSame(909204, $resolvedFromDb['suggested_topic_id']);
+        } finally {
+            @unlink($tmpCacheFile);
+        }
+
+        // 2. Single-key compressed JSON Redis shelf catalog (EXACT 5 fields only) + LIMIT n+1 + invalidation
+        RedisClient::useInMemoryDriver(true);
+
+        $this->lernitoRepo->upsertShelfWithRecords([
+            'lernito_id'          => 'p2test_perf_01',
+            'account'             => 'motevasete2',
+            'name'                => "آزمون\u{200C}پرفورمنس شيمي يازدهم اول",
+            'color'               => '#112233',
+            'creator_id'          => null,
+            'record_count'        => 12,
+            'records_hash'        => str_repeat('a', 64),
+            'lernito_created_at'  => '2026-11-10 08:00:00',
+            'lernito_modified_at' => '2026-11-10 09:00:00',
+        ], []);
+
+        $this->lernitoRepo->upsertShelfWithRecords([
+            'lernito_id'          => 'p2test_perf_02',
+            'account'             => 'motevasete2',
+            'name'                => 'آزمون پرفورمنس شیمی یازدهم دوم',
+            'color'               => '#445566',
+            'creator_id'          => null,
+            'record_count'        => 15,
+            'records_hash'        => str_repeat('b', 64),
+            'lernito_created_at'  => '2026-11-12 08:00:00',
+            'lernito_modified_at' => '2026-11-12 09:00:00',
+        ], []);
+
+        // Cache was invalidated on upsert, now first search builds it & uses LIMIT n+1
+        $page1 = $this->sessionRepo->listShelves(['q' => 'پرفورمنس شیمی'], 1, 1);
+        $this->assertCount(1, $page1['items']);
+        $this->assertTrue($page1['has_more']);
+        $this->assertSame('p2test_perf_02', $page1['items'][0]['lernito_id']);
+
+        $page2 = $this->sessionRepo->listShelves(['q' => 'پرفورمنس شیمی'], 2, 1);
+        $this->assertCount(1, $page2['items']);
+        $this->assertFalse($page2['has_more']);
+        $this->assertSame('p2test_perf_01', $page2['items'][0]['lernito_id']);
+
+        // Assert Redis stores ONLY the 5 minimal fields in a single key
+        $rawRedis = RedisClient::get(ExamSessionRepository::SHELF_CATALOG_REDIS_KEY);
+        $this->assertNotNull($rawRedis);
+        $json = str_starts_with($rawRedis, 'gz:') ? (string) gzdecode(substr($rawRedis, 3)) : $rawRedis;
+        $decoded = json_decode($json, true);
+        $this->assertIsArray($decoded);
+        $this->assertNotEmpty($decoded);
+        $expectedKeys = ['id', 'is_active', 'lernito_created_at', 'name', 'normalized_name'];
+        $actualKeys = array_keys($decoded[0]);
+        sort($actualKeys);
+        $this->assertSame($expectedKeys, $actualKeys);
+
+        // Upsert invalidates Redis catalog key immediately
+        $this->lernitoRepo->upsertShelfWithRecords([
+            'lernito_id'          => 'p2test_perf_02',
+            'account'             => 'motevasete2',
+            'name'                => 'آزمون پرفورمنس شیمی یازدهم ویرایش‌شده',
+            'color'               => '#445566',
+            'creator_id'          => null,
+            'record_count'        => 16,
+            'records_hash'        => str_repeat('c', 64),
+            'lernito_created_at'  => '2026-11-12 08:00:00',
+            'lernito_modified_at' => '2026-11-13 09:00:00',
+        ], []);
+        $this->assertNull(RedisClient::get(ExamSessionRepository::SHELF_CATALOG_REDIS_KEY));
+
+        // SQL fallback works identically with LIMIT n+1 when Redis is down
+        RedisClient::simulateFailure(true);
+        $sqlPage1 = $this->sessionRepo->listShelves(['q' => 'پرفورمنس'], 1, 1);
+        $this->assertCount(1, $sqlPage1['items']);
+        $this->assertTrue($sqlPage1['has_more']);
     }
 
     private function seedSampleCurriculumTree(): void

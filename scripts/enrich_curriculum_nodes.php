@@ -65,6 +65,10 @@ try {
     }
 
     fwrite(STDOUT, "Enriched {$result['updated']} / {$result['total_nodes']} curriculum_nodes rows in {$elapsedMs} ms.\n");
+    if (!empty($result['cache_file'])) {
+        $kb = round(((int) ($result['cache_bytes'] ?? 0)) / 1024, 1);
+        fwrite(STDOUT, "OPcache tree file: {$result['cache_file']} ({$kb} KB)\n");
+    }
     if (!empty($result['by_type'])) {
         fwrite(STDOUT, "Breakdown by node_type:\n");
         foreach ($result['by_type'] as $type => $count) {

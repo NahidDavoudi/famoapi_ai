@@ -46,7 +46,13 @@ final class ExamSessionService
     public function listShelves(array $filters, int $page, int $perPage): array
     {
         $res = $this->sessionRepo->listShelves($filters, $page, $perPage);
-        $pagination = Pagination::build($page, $perPage, $res['total']);
+        $pagination = [
+            'page'     => $res['page'],
+            'per_page' => $res['per_page'],
+            'has_more' => $res['has_more'],
+            'has_next' => $res['has_more'],
+            'has_prev' => $res['page'] > 1,
+        ];
         return ['shelves' => $res['items'], 'pagination' => $pagination];
     }
 

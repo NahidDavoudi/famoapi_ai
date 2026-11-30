@@ -22,15 +22,28 @@ final class CurriculumRepository
 
     private PDO $db;
 
+    private string $treeCachePath;
+
     /** @var array<int, array<int, array<string, mixed>>>|null Cached children by parent_id (0 = root) */
     private ?array $childrenIndex = null;
 
     /** @var array<int, array<string, mixed>>|null Cached nodes by id */
     private ?array $nodesById = null;
 
-    public function __construct(?PDO $db = null)
+    public function __construct(?PDO $db = null, ?string $treeCachePath = null)
     {
         $this->db = $db ?? Database::getConnection();
+        $this->treeCachePath = $treeCachePath ?? self::defaultTreeCachePath();
+    }
+
+    public static function defaultTreeCachePath(): string
+    {
+        return dirname(__DIR__, 3) . '/storage/cache/curriculum_tree.php';
+    }
+
+    public function getTreeCachePath(): string
+    {
+        return $this->treeCachePath;
     }
 
     public function clearMemoryCache(): void
@@ -160,22 +173,34 @@ final class CurriculumRepository
                 'grade_label'      => $gradeLabel !== null ? mb_substr($gradeLabel, 0, 32, 'UTF-8') : null,
                 'group_label'      => $groupLabel !== null ? mb_substr($groupLabel, 0, 64, 'UTF-8') : null,
                 'full_path'        => mb_substr($fullPath, 0, 500, 'UTF-8'),
-                'normalized_label' => mb_substr(PersianTextNormalizer::normalize($node['label']), 0, 255, 'UTF-8'),
+                'normalized_label' => mb_substr(PersianTextNormalizer::normalizeForSearch($node['label']), 0, 255, 'UTF-8'),
+                'has_children'     => !empty($children[$id]) ? 1 : 0,
             ];
             $byType[$nodeType] = ($byType[$nodeType] ?? 0) + 1;
         }
 
-        $updateStmt = $this->db->prepare(
-            'UPDATE curriculum_nodes
-             SET node_type = :node_type,
-                 segment_id = :segment_id,
-                 lesson_id = :lesson_id,
-                 grade_label = :grade_label,
-                 group_label = :group_label,
-                 full_path = :full_path,
-                 normalized_label = :normalized_label
-             WHERE id = :id'
-        );
+        $hasChildrenCol = $this->hasColumn('curriculum_nodes', 'has_children');
+        $updateSql = $hasChildrenCol
+            ? 'UPDATE curriculum_nodes
+               SET node_type = :node_type,
+                   segment_id = :segment_id,
+                   lesson_id = :lesson_id,
+                   grade_label = :grade_label,
+                   group_label = :group_label,
+                   full_path = :full_path,
+                   normalized_label = :normalized_label,
+                   has_children = :has_children
+               WHERE id = :id'
+            : 'UPDATE curriculum_nodes
+               SET node_type = :node_type,
+                   segment_id = :segment_id,
+                   lesson_id = :lesson_id,
+                   grade_label = :grade_label,
+                   group_label = :group_label,
+                   full_path = :full_path,
+                   normalized_label = :normalized_label
+               WHERE id = :id';
+        $updateStmt = $this->db->prepare($updateSql);
 
         $startedTx = !$this->db->inTransaction();
         if ($startedTx) {
@@ -184,7 +209,7 @@ final class CurriculumRepository
         try {
             $updated = 0;
             foreach ($enriched as $row) {
-                $updateStmt->execute([
+                $params = [
                     ':node_type'        => $row['node_type'],
                     ':segment_id'       => $row['segment_id'],
                     ':lesson_id'        => $row['lesson_id'],
@@ -193,7 +218,11 @@ final class CurriculumRepository
                     ':full_path'        => $row['full_path'],
                     ':normalized_label' => $row['normalized_label'],
                     ':id'               => $row['id'],
-                ]);
+                ];
+                if ($hasChildrenCol) {
+                    $params[':has_children'] = $row['has_children'];
+                }
+                $updateStmt->execute($params);
                 $updated++;
             }
             if ($startedTx) {
@@ -207,11 +236,66 @@ final class CurriculumRepository
         }
 
         $this->clearMemoryCache();
+        $cacheMeta = $this->writeTreeCacheFile();
 
         return [
             'total_nodes' => count($rows),
             'updated'     => $updated,
             'by_type'     => $byType,
+            'cache_file'  => $cacheMeta['path'],
+            'cache_bytes' => $cacheMeta['bytes'],
+        ];
+    }
+
+    /**
+     * Build and atomically write the compact OPcache-friendly PHP tree file (`return [...]`)
+     * into `storage/cache/curriculum_tree.php` so `ensureTreeLoaded()` reads from OPcache memory
+     * without hitting MySQL or unserializing thousands of nodes from Redis.
+     *
+     * @return array{path: string, nodes: int, bytes: int}
+     */
+    public function writeTreeCacheFile(): array
+    {
+        $tree = $this->loadTreeFromDatabase();
+        $payload = [
+            'version'       => 1,
+            'generated_at'  => gmdate('c'),
+            'nodesById'     => $tree['nodesById'],
+            'childrenIndex' => $tree['childrenIndex'],
+        ];
+
+        $dir = dirname($this->treeCachePath);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+
+        $phpCode = "<?php\n// Auto-generated by enrich_curriculum_nodes.php — do not edit manually.\nreturn "
+            . var_export($payload, true)
+            . ";\n";
+
+        $tmpPath = $this->treeCachePath . '.tmp.' . getmypid() . '.' . bin2hex(random_bytes(4));
+        $bytes = @file_put_contents($tmpPath, $phpCode, LOCK_EX);
+        if ($bytes === false) {
+            @unlink($tmpPath);
+            throw new \RuntimeException("Failed to write curriculum tree cache file: {$this->treeCachePath}");
+        }
+
+        if (!@rename($tmpPath, $this->treeCachePath)) {
+            @unlink($tmpPath);
+            throw new \RuntimeException("Failed to atomically move curriculum tree cache file to: {$this->treeCachePath}");
+        }
+
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($this->treeCachePath, true);
+        }
+
+        $this->nodesById = $tree['nodesById'];
+        $this->childrenIndex = $tree['childrenIndex'];
+
+        return [
+            'path'  => $this->treeCachePath,
+            'nodes' => count($tree['nodesById']),
+            'bytes' => (int) $bytes,
         ];
     }
 
@@ -487,7 +571,7 @@ final class CurriculumRepository
      */
     public function autocomplete(array $params): array
     {
-        $q = PersianTextNormalizer::normalize((string) ($params['q'] ?? ''));
+        $q = PersianTextNormalizer::normalizeForSearch((string) ($params['q'] ?? ''));
         $limit = max(1, min(50, (int) ($params['limit'] ?? 25)));
         $parentId = isset($params['parent_id']) && $params['parent_id'] !== null ? (int) $params['parent_id'] : null;
         $subjectId = isset($params['subject_id']) && $params['subject_id'] !== null ? (int) $params['subject_id'] : null;
@@ -548,11 +632,9 @@ final class CurriculumRepository
                 $likeVal = '%' . $tok . '%';
                 $k1 = ":q_lbl_{$idx}";
                 $k2 = ":q_fp_{$idx}";
-                $k3 = ":q_raw_{$idx}";
-                $where[] = "(cn.normalized_label LIKE {$k1} OR cn.full_path LIKE {$k2} OR cn.label LIKE {$k3})";
+                $where[] = "(cn.normalized_label LIKE {$k1} OR cn.full_path LIKE {$k2})";
                 $binds[$k1] = $likeVal;
                 $binds[$k2] = $likeVal;
-                $binds[$k3] = $likeVal;
             }
         }
 
@@ -572,8 +654,8 @@ final class CurriculumRepository
         }
 
         $sql = 'SELECT cn.id, cn.parent_id, cn.label, cn.level, cn.sort_order,
-                       cn.node_type, cn.segment_id, cn.lesson_id, cn.grade_label, cn.group_label, cn.full_path,
-                       EXISTS(SELECT 1 FROM curriculum_nodes child WHERE child.parent_id = cn.id LIMIT 1) AS has_children
+                       cn.node_type, cn.segment_id, cn.lesson_id, cn.grade_label, cn.group_label,
+                       cn.full_path, cn.has_children
                 FROM curriculum_nodes cn
                 WHERE ' . implode(' AND ', $where) . '
                 ORDER BY ' . $orderExpr . '
@@ -700,14 +782,38 @@ final class CurriculumRepository
             return;
         }
 
+        // Fast path: require compiled PHP cache file so OPcache serves the array from shared memory
+        if ($this->treeCachePath !== '' && is_file($this->treeCachePath) && is_readable($this->treeCachePath)) {
+            $cached = @require $this->treeCachePath;
+            if (is_array($cached)
+                && isset($cached['nodesById'], $cached['childrenIndex'])
+                && is_array($cached['nodesById'])
+                && is_array($cached['childrenIndex'])) {
+                $this->nodesById = $cached['nodesById'];
+                $this->childrenIndex = $cached['childrenIndex'];
+                return;
+            }
+        }
+
+        // Fallback: load from MySQL when the OPcache PHP file is missing
+        $loaded = $this->loadTreeFromDatabase();
+        $this->nodesById = $loaded['nodesById'];
+        $this->childrenIndex = $loaded['childrenIndex'];
+    }
+
+    /**
+     * @return array{nodesById: array<int, array<string, mixed>>, childrenIndex: array<int, array<int, array<string, mixed>>>}
+     */
+    private function loadTreeFromDatabase(): array
+    {
         $rows = $this->db->query(
             'SELECT id, parent_id, label, level, sort_order, node_type, segment_id, lesson_id, grade_label, group_label, full_path
              FROM curriculum_nodes
              ORDER BY sort_order ASC, id ASC'
         )->fetchAll(PDO::FETCH_ASSOC);
 
-        $this->childrenIndex = [];
-        $this->nodesById = [];
+        $childrenIndex = [];
+        $nodesById = [];
 
         foreach ($rows as $row) {
             $id = (int) $row['id'];
@@ -727,8 +833,28 @@ final class CurriculumRepository
                 'group_label' => $row['group_label'],
                 'full_path'   => $row['full_path'],
             ];
-            $this->nodesById[$id] = $item;
-            $this->childrenIndex[$parentId][] = $item;
+            $nodesById[$id] = $item;
+            $childrenIndex[$parentId][] = $item;
+        }
+
+        return [
+            'nodesById'     => $nodesById,
+            'childrenIndex' => $childrenIndex,
+        ];
+    }
+
+    private function hasColumn(string $table, string $column): bool
+    {
+        try {
+            $stmt = $this->db->prepare(
+                'SELECT 1 FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :tbl AND COLUMN_NAME = :col
+                 LIMIT 1'
+            );
+            $stmt->execute([':tbl' => $table, ':col' => $column]);
+            return (bool) $stmt->fetchColumn();
+        } catch (\Throwable) {
+            return false;
         }
     }
 
