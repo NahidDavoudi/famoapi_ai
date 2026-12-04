@@ -9173,6 +9173,714 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
 
+  # ───────────────────── Tuition Management (v1) ─────────────────────
+  /api/v1/tuition/term-suggestions:
+    get:
+      tags: [Tuition]
+      summary: Suggest next 28-day tuition terms for active subscriptions
+      description: Returns active subscriptions of active students that have no non-cancelled terms yet or whose latest non-cancelled term ends within `within_days` of IranDay::today(). Supporter or Admin only.
+      operationId: tuitionTermSuggestions
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: within_days
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 365
+            default: 7
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        "200":
+          description: Paginated term suggestions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TuitionTermSuggestion"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/terms/bulk:
+    post:
+      tags: [Tuition]
+      summary: Bulk-create 28-day tuition terms (admin only)
+      description: Idempotently creates tuition terms inside a single database transaction. Existing (subscription_id, term_number) pairs are skipped with ALREADY_EXISTS. Any validation/FK/audit failure rolls back the entire batch.
+      operationId: tuitionCreateTermsBulk
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: object
+                    required: [subscription_id, term_number, start_date, amount]
+                    properties:
+                      subscription_id:
+                        type: integer
+                      term_number:
+                        type: integer
+                      start_date:
+                        type: string
+                        format: date
+                      due_date:
+                        type: string
+                        format: date
+                      amount:
+                        type: integer
+                        minimum: 0
+                        description: Integer Toman (0 = exempt)
+                      reason:
+                        type: string
+                        maxLength: 500
+                        description: Required when amount differs from subscriptions.monthly_fee
+      responses:
+        "201":
+          description: Terms created (and/or skipped if already existing)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          created:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/TuitionTerm"
+                          skipped:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                subscription_id:
+                                  type: integer
+                                term_number:
+                                  type: integer
+                                reason:
+                                  type: string
+                                  example: ALREADY_EXISTS
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/terms:
+    get:
+      tags: [Tuition]
+      summary: List tuition terms with filters and pagination
+      operationId: tuitionListTerms
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: student_id
+          in: query
+          schema:
+            type: integer
+        - name: subscription_id
+          in: query
+          schema:
+            type: integer
+        - name: settlement
+          in: query
+          schema:
+            type: string
+            enum: [paid, partial, unpaid, exempt]
+        - name: overdue
+          in: query
+          schema:
+            type: string
+            enum: ["1", "0", "true", "false"]
+        - name: due_from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: due_to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, closed, cancelled]
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [id, due_date, start_date, end_date, amount, term_number, created_at]
+            default: due_date
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        "200":
+          description: Paginated list of tuition terms
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TuitionTerm"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/summary:
+    get:
+      tags: [Tuition]
+      summary: Aggregate tuition totals across all filtered terms (no pagination)
+      description: Accepts the exact same filters as GET /api/v1/tuition/terms and returns aggregate totals across the entire matching non-cancelled dataset (cancelled terms are excluded, matching student statement totals). Supporter or Admin only.
+      operationId: tuitionSummary
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: student_id
+          in: query
+          schema:
+            type: integer
+        - name: subscription_id
+          in: query
+          schema:
+            type: integer
+        - name: settlement
+          in: query
+          schema:
+            type: string
+            enum: [paid, partial, unpaid, exempt]
+        - name: overdue
+          in: query
+          schema:
+            type: string
+            enum: ["1", "0", "true", "false"]
+        - name: due_from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: due_to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, closed, cancelled]
+        - name: search
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Aggregate tuition summary over all matching terms
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/terms/{id}:
+    get:
+      tags: [Tuition]
+      summary: Get single tuition term with its payment ledger
+      operationId: tuitionGetTerm
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Term detail with payments
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionTermDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Tuition]
+      summary: Update or cancel a tuition term (admin only)
+      description: Updates amount, start_date (recalculates end_date = start_date + 27d), due_date, or status. Reason is required when amount or status changes. Rejects amount < paid_total or cancelling a term with paid_total > 0 with 422 AMOUNT_BELOW_PAID.
+      operationId: tuitionUpdateTerm
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount:
+                  type: integer
+                  minimum: 0
+                start_date:
+                  type: string
+                  format: date
+                due_date:
+                  type: string
+                  format: date
+                reason:
+                  type: string
+                  maxLength: 500
+                set_as_default:
+                  type: boolean
+                status:
+                  type: string
+                  enum: [cancelled, closed]
+      responses:
+        "200":
+          description: Updated tuition term
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionTerm"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/terms/{id}/payments:
+    post:
+      tags: [Tuition]
+      summary: Record a payment against a tuition term (supporter or admin)
+      description: Idempotent via `client_uuid` (duplicate returns existing payment with HTTP 200). Rejects overpayment (422 OVERPAYMENT) and cancelled terms (422 TERM_CANCELLED).
+      operationId: tuitionRecordPayment
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, paid_on, method, client_uuid]
+              properties:
+                amount:
+                  type: integer
+                  minimum: 1
+                  description: Positive integer Toman
+                paid_on:
+                  type: string
+                  format: date
+                method:
+                  type: string
+                  enum: [cash, card_transfer, gateway]
+                reference:
+                  type: string
+                  maxLength: 100
+                  nullable: true
+                note:
+                  type: string
+                  maxLength: 500
+                  nullable: true
+                client_uuid:
+                  type: string
+                  maxLength: 36
+      responses:
+        "200":
+          description: Existing payment returned idempotently (matching client_uuid)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionPayment"
+        "201":
+          description: Payment recorded
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionPayment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/payments/{id}/reverse:
+    post:
+      tags: [Tuition]
+      summary: Reverse an existing payment (admin only)
+      description: Inserts a compensating negative reversal entry (`kind=reversal`) referencing the original payment. Reversing an already-reversed payment returns 409 ALREADY_REVERSED.
+      operationId: tuitionReversePayment
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          description: Reversal entry recorded
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionPayment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Payment was already reversed (ALREADY_REVERSED)
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/students/{student_id}/statement:
+    get:
+      tags: [Tuition]
+      summary: Get student financial statement across all subscriptions and terms
+      operationId: tuitionStudentStatement
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Student tuition statement
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionStudentStatement"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/tuition/audit-log:
+    get:
+      tags: [Tuition]
+      summary: List immutable tuition audit log entries (admin only)
+      operationId: tuitionAuditLog
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: entity_type
+          in: query
+          schema:
+            type: string
+        - name: entity_id
+          in: query
+          schema:
+            type: integer
+        - name: actor_user_id
+          in: query
+          schema:
+            type: integer
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        "200":
+          description: Paginated audit log entries
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TuitionAuditLogItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tuition/export:
+    get:
+      tags: [Tuition]
+      summary: Export filtered tuition terms as CSV (UTF-8 BOM) or XLSX
+      operationId: tuitionExport
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [csv, xlsx]
+            default: csv
+        - name: student_id
+          in: query
+          schema:
+            type: integer
+        - name: subscription_id
+          in: query
+          schema:
+            type: integer
+        - name: settlement
+          in: query
+          schema:
+            type: string
+            enum: [paid, partial, unpaid, exempt]
+        - name: overdue
+          in: query
+          schema:
+            type: string
+            enum: ["1", "0", "true", "false"]
+        - name: due_from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: due_to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, closed, cancelled]
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [id, due_date, start_date, end_date, amount, term_number, created_at]
+            default: due_date
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        "200":
+          description: Exported file stream
+          content:
+            text/csv:
+              schema:
+                type: string
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "501":
+          description: XLSX requested while phpoffice/phpspreadsheet is not installed
+
+  /api/v1/tuition/payments/{id}/receipt:
+    get:
+      tags: [Tuition]
+      summary: Get printable receipt JSON payload for a payment
+      operationId: tuitionPaymentReceipt
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Printable payment receipt payload
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TuitionPaymentReceipt"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -12332,6 +13040,314 @@ components:
           nullable: true
       required: [rejected_count, requested_ids]
 
+    TuitionTerm:
+      type: object
+      properties:
+        id:
+          type: integer
+        subscription_id:
+          type: integer
+        term_number:
+          type: integer
+        student:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+            phone:
+              type: string
+              nullable: true
+        course:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        due_date:
+          type: string
+          format: date
+        amount:
+          type: integer
+          description: Integer Toman
+        paid_total:
+          type: integer
+          description: Net integer Toman paid (reversals subtracted)
+        remaining:
+          type: integer
+          description: Computed amount - paid_total
+        settlement:
+          type: string
+          enum: [paid, partial, unpaid, exempt]
+        is_overdue:
+          type: boolean
+        adjustment_reason:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [open, closed, cancelled]
+        created_at:
+          type: string
+      required: [id, subscription_id, term_number, student, course, start_date, end_date, due_date, amount, paid_total, remaining, settlement, is_overdue, status, created_at]
+
+    TuitionPayment:
+      type: object
+      properties:
+        id:
+          type: integer
+        term_id:
+          type: integer
+        kind:
+          type: string
+          enum: [payment, reversal]
+        amount:
+          type: integer
+          description: Positive for payment, negative for reversal (Toman)
+        reverses_payment_id:
+          type: integer
+          nullable: true
+        paid_on:
+          type: string
+          format: date
+        method:
+          type: string
+          enum: [cash, card_transfer, gateway]
+        reference:
+          type: string
+          nullable: true
+        note:
+          type: string
+          nullable: true
+        recorded_by:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+        is_reversed:
+          type: boolean
+        created_at:
+          type: string
+      required: [id, term_id, kind, amount, paid_on, method, recorded_by, is_reversed, created_at]
+
+    TuitionTermDetail:
+      allOf:
+        - $ref: "#/components/schemas/TuitionTerm"
+        - type: object
+          properties:
+            payments:
+              type: array
+              items:
+                $ref: "#/components/schemas/TuitionPayment"
+
+    TuitionTermSuggestion:
+      type: object
+      properties:
+        subscription_id:
+          type: integer
+        student:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+            phone:
+              type: string
+              nullable: true
+        course:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+        suggested:
+          type: object
+          properties:
+            term_number:
+              type: integer
+            start_date:
+              type: string
+              format: date
+            end_date:
+              type: string
+              format: date
+            due_date:
+              type: string
+              format: date
+            amount:
+              type: integer
+              description: Integer Toman
+          required: [term_number, start_date, end_date, due_date, amount]
+        reason_type:
+          type: string
+          enum: [no_terms, ending_soon]
+        student_total_remaining:
+          type: integer
+          description: Sum of (amount - paid_total) across all non-cancelled terms of this subscription (Toman)
+        previous_term:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: integer
+            term_number:
+              type: integer
+            start_date:
+              type: string
+              format: date
+            end_date:
+              type: string
+              format: date
+            due_date:
+              type: string
+              format: date
+            amount:
+              type: integer
+            remaining:
+              type: integer
+              description: Remaining unpaid balance (Toman) of the previous term
+          required: [id, term_number, start_date, end_date, due_date, amount, remaining]
+      required: [subscription_id, student, course, suggested, reason_type, student_total_remaining, previous_term]
+
+    TuitionSummary:
+      type: object
+      properties:
+        amount_total:
+          type: integer
+          description: Sum of term amounts across all matching terms (Toman)
+        paid_total:
+          type: integer
+          description: Net sum of payments across all matching terms (Toman)
+        remaining_total:
+          type: integer
+          description: Sum of remaining balances across all matching terms (Toman)
+        overdue_count:
+          type: integer
+          description: Count of overdue terms across all matching terms
+        terms_count:
+          type: integer
+          description: Total count of matching terms
+      required: [amount_total, paid_total, remaining_total, overdue_count, terms_count]
+
+    TuitionStudentStatement:
+      type: object
+      properties:
+        student:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+            phone:
+              type: string
+              nullable: true
+            grade:
+              type: integer
+              nullable: true
+            field:
+              type: string
+              nullable: true
+            is_active:
+              type: integer
+        totals:
+          type: object
+          properties:
+            amount:
+              type: integer
+            paid_total:
+              type: integer
+            remaining:
+              type: integer
+        subscriptions:
+          type: array
+          items:
+            type: object
+            properties:
+              subscription_id:
+                type: integer
+              status:
+                type: string
+              is_active:
+                type: integer
+              monthly_fee:
+                type: integer
+              course:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  name:
+                    type: string
+              terms:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TuitionTerm"
+
+    TuitionAuditLogItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        actor:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+            role:
+              type: string
+        entity_type:
+          type: string
+        entity_id:
+          type: integer
+        action:
+          type: string
+        before:
+          type: object
+          nullable: true
+        after:
+          type: object
+          nullable: true
+        reason:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+
+    TuitionPaymentReceipt:
+      type: object
+      properties:
+        receipt_number:
+          type: string
+        issued_at:
+          type: string
+        payment:
+          $ref: "#/components/schemas/TuitionPayment"
+        term:
+          type: object
+        student:
+          type: object
+        course:
+          type: object
+        recorded_by:
+          type: object
+        remaining_after_payment:
+          type: integer
+
   responses:
     BadRequest:
       description: Bad request
@@ -12593,3 +13609,6 @@ tags:
     description: Student admissions & achievers showcase (admin management & public display)
   - name: Testimonials
     description: Public testimonial submissions & admin moderation queue
+  - name: Tuition
+    description: Tuition Management System v1 (28-day terms, immutable payments, reversals, audit log & exports)
+

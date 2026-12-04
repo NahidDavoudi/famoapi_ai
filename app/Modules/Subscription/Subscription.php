@@ -402,6 +402,24 @@ class Subscription
         return $stmt->execute();
     }
 
+    public static function hasTuitionTerms(int $id): bool
+    {
+        try {
+            $pdo = Database::getConnection();
+            $stmt = $pdo->prepare('SELECT 1 FROM tuition_terms WHERE subscription_id = :id LIMIT 1');
+            $stmt->bindValue(':id', $id, PDO::PARAM_INT);
+            $stmt->execute();
+
+            return $stmt->fetchColumn() !== false;
+        } catch (\PDOException $e) {
+            $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+            if ($sqlState === '42S02' || $sqlState === '42P01') {
+                return false;
+            }
+            throw $e;
+        }
+    }
+
     public static function delete(int $id): bool
     {
         $pdo = Database::getConnection();

@@ -65,6 +65,7 @@ use App\Modules\Testimonials\TestimonialService;
 use App\Modules\Curriculum\CurriculumController;
 use App\Modules\Exams\ExamSessionController;
 use App\Modules\Lernito\LernitoController;
+use App\Modules\Tuition\TuitionController;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Slim\App;
@@ -118,6 +119,7 @@ return function (App $app) {
     $lernitoController = new LernitoController();
     $curriculumController = new CurriculumController();
     $examSessionController = new ExamSessionController();
+    $tuitionController = new TuitionController();
     $requireContentAccess = new ContentAccessMiddleware();
 
     // Health
@@ -253,6 +255,20 @@ return function (App $app) {
     $app->map(['PUT', 'PATCH'], '/api/v1/subscriptions/{id:[0-9]+}/tuition', [$subscriptionController, 'updateTuition'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'delete'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/subscriptions', [$subscriptionController, 'studentSubscriptions'])->add($authRateLimit)->add($authMiddleware);
+
+    // Tuition Management v1 (supporter+ read/payments/export/receipt; admin-only term creation/edit/reverse/audit)
+    $app->get('/api/v1/tuition/term-suggestions', [$tuitionController, 'termSuggestions'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tuition/terms/bulk', [$tuitionController, 'createTermsBulk'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/terms', [$tuitionController, 'listTerms'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/summary', [$tuitionController, 'summary'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/terms/{id:[0-9]+}', [$tuitionController, 'getTerm'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->patch('/api/v1/tuition/terms/{id:[0-9]+}', [$tuitionController, 'updateTerm'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tuition/terms/{id:[0-9]+}/payments', [$tuitionController, 'recordPayment'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tuition/payments/{id:[0-9]+}/reverse', [$tuitionController, 'reversePayment'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/students/{student_id:[0-9]+}/statement', [$tuitionController, 'studentStatement'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/audit-log', [$tuitionController, 'auditLog'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/export', [$tuitionController, 'export'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/payments/{id:[0-9]+}/receipt', [$tuitionController, 'paymentReceipt'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
 
     // Instructors (protected)
     $app->get('/api/v1/instructors', [$instructorController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);

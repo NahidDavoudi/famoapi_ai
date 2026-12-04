@@ -418,6 +418,14 @@ class SubscriptionService
             }
         }
 
+        if (Subscription::hasTuitionTerms($id)) {
+            throw new ApiException(
+                'این اشتراک دارای ترم شهریه ثبت‌شده است و امکان حذف آن وجود ندارد؛ برای توقف آن وضعیت اشتراک را به cancelled تغییر دهید',
+                409,
+                'SUBSCRIPTION_HAS_TUITION_TERMS'
+            );
+        }
+
         Subscription::delete($id);
     }
 }

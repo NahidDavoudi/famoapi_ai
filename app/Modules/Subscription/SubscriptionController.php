@@ -159,13 +159,13 @@ class SubscriptionController
             $validator->inArray('is_active', 'وضعیت فعال بودن', (int) $body['is_active'], [0, 1]);
         }
 
-        if (isset($body['tuition_status']) && $body['tuition_status'] !== '') {
+        if (!$isStudent && isset($body['tuition_status']) && $body['tuition_status'] !== '') {
             $validator
                 ->string('tuition_status', 'وضعیت شهریه', $body['tuition_status'])
                 ->inArray('tuition_status', 'وضعیت شهریه', $body['tuition_status'], SubscriptionService::VALID_TUITION_STATUSES);
         }
 
-        if (isset($body['monthly_fee']) && $body['monthly_fee'] !== '') {
+        if (!$isStudent && isset($body['monthly_fee']) && $body['monthly_fee'] !== '') {
             $validator->numeric('monthly_fee', 'شهریه ماهانه', $body['monthly_fee']);
         }
 
@@ -182,11 +182,11 @@ class SubscriptionController
                 'is_active'         => !$isStudent && isset($body['is_active']) && $body['is_active'] !== ''
                     ? (int) $body['is_active']
                     : null,
-                'monthly_fee'       => isset($body['monthly_fee']) && $body['monthly_fee'] !== '' ? (int) $body['monthly_fee'] : null,
-                'tuition_status'    => isset($body['tuition_status']) && $body['tuition_status'] !== '' ? (string) $body['tuition_status'] : null,
-                'tuition_due_date'  => !empty($body['tuition_due_date']) ? (string) $body['tuition_due_date'] : null,
-                'last_payment_date' => !empty($body['last_payment_date']) ? (string) $body['last_payment_date'] : null,
-                'tuition_notes'     => $body['tuition_notes'] ?? null,
+                'monthly_fee'       => !$isStudent && isset($body['monthly_fee']) && $body['monthly_fee'] !== '' ? (int) $body['monthly_fee'] : null,
+                'tuition_status'    => !$isStudent && isset($body['tuition_status']) && $body['tuition_status'] !== '' ? (string) $body['tuition_status'] : null,
+                'tuition_due_date'  => !$isStudent && !empty($body['tuition_due_date']) ? (string) $body['tuition_due_date'] : null,
+                'last_payment_date' => !$isStudent && !empty($body['last_payment_date']) ? (string) $body['last_payment_date'] : null,
+                'tuition_notes'     => !$isStudent ? ($body['tuition_notes'] ?? null) : null,
                 'started_at'        => !$isStudent ? ($body['started_at'] ?? null) : null,
                 'end_at'            => !$isStudent ? ($body['end_at'] ?? null) : null,
             ];
