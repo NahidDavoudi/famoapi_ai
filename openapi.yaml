@@ -7945,6 +7945,8 @@ paths:
         شلف انتخابی لرنیتو را به `(student_id, exam_date)` متصل می‌کند، سوالات کش‌نشده را با تایم‌اوت کوتاه و بدون قفل کردن فرم واکشی می‌کند،
         اسنپ‌شات غیرقابل‌تغییر سوالات را در `exam_session_questions` ذخیره کرده و پیشنهاد دروس و مباحث را تا سطح گفتار (`subtopic`)
         به‌صورت یک ردیف برای هر درس + آرایه `topic_ids` در `exam_session_topics` آماده می‌کند.
+        بر اساس رشته‌ی دانش‌آموز (`students.field`)، دروس قرض‌گرفته‌شده از سایر رشته‌ها (مثلاً حسابان، هندسه، گسسته و آمار و احتمال
+        برای دانش‌آموز تجربی زیر درس «ریاضی»، و نودهای مشترک فیزیک/شیمی) به‌صورت خودکار تجمیع شده و در فیلد `merged_sources` گزارش می‌شوند.
       operationId: createExamSession
       security:
         - bearerAuth: []
@@ -7971,7 +7973,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SuccessResponse"
         "201":
-          description: جلسه جدید ایجاد و پیشنهاد دروس و مباحث تولید شد
+          description: جلسه جدید ایجاد و پیشنهاد دروس و مباحث تولید شد (هر آیتم `topics` از ساختار `ExamSessionTopic` شامل `merged_sources` پیروی می‌کند)
           content:
             application/json:
               schema:
@@ -7996,7 +7998,7 @@ paths:
             type: integer
       responses:
         "200":
-          description: جزئیات کامل جلسه آزمون
+          description: جزئیات کامل جلسه آزمون (آرایه `topics` شامل آبجکت‌های `ExamSessionTopic` و فیلد اختیاری `merged_sources`)
           content:
             application/json:
               schema:
@@ -8049,6 +8051,10 @@ paths:
                         type: integer
                       is_manual:
                         type: boolean
+                      merged_sources:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/ExamSessionTopicMergedSource"
       responses:
         "200":
           description: ردیف‌های پیشنهادی ذخیره شدند
@@ -8064,7 +8070,7 @@ paths:
   /api/v1/exam-sessions/{id}/recalculate:
     post:
       tags: [Exams]
-      summary: بازمحاسبه ردیف‌های خودکار جلسه آزمون (بدون دست‌زدن به ردیف‌های ویرایش‌شده دستی)
+      summary: بازمحاسبه ردیف‌های خودکار جلسه آزمون (با تجمیع هوشمند دروس هم‌ارز رشته و بدون دست‌زدن به ردیف‌های دستی)
       operationId: recalculateExamSessionTopics
       security:
         - bearerAuth: []
@@ -8076,7 +8082,7 @@ paths:
             type: integer
       responses:
         "200":
-          description: ردیف‌های خودکار بازمحاسبه شدند و ردیف‌های دستی حفظ شدند
+          description: ردیف‌های خودکار با اعمال قوانین تجمیع رشته بازمحاسبه شدند و ردیف‌های دستی (`is_manual = true`) حفظ شدند
           content:
             application/json:
               schema:
@@ -9956,6 +9962,75 @@ components:
         created_at:
           type: string
           format: date-time
+
+    ExamSessionTopicMergedSource:
+      type: object
+      description: درس قرض‌گرفته‌شده از رشته‌ی دیگر که در ردیف درس اصلی تجمیع شده است
+      properties:
+        subject_id:
+          type: integer
+          nullable: true
+          example: 14
+        lesson:
+          type: string
+          example: حسابان
+        count:
+          type: integer
+          minimum: 1
+          example: 3
+      required: [lesson, count]
+
+    ExamSessionTopic:
+      type: object
+      description: ردیف پیشنهادی یا ویرایش‌شده درس/مبحث در جدول exam_session_topics
+      properties:
+        id:
+          type: integer
+        exam_session_id:
+          type: integer
+        subject_id:
+          type: integer
+          nullable: true
+        lesson:
+          type: string
+          example: ریاضی - یازدهم
+        topic_ids:
+          type: array
+          items:
+            type: integer
+        topic_labels:
+          type: array
+          items:
+            type: string
+        topic:
+          type: string
+          nullable: true
+        auto_count:
+          type: integer
+          example: 15
+        final_count:
+          type: integer
+          example: 15
+        is_manual:
+          type: boolean
+        has_topic:
+          type: boolean
+        is_unclassified:
+          type: boolean
+        display_order:
+          type: integer
+        merged_sources:
+          type: array
+          description: لیست دروس قرض‌گرفته‌شده از سایر رشته‌ها که زیر این درس تجمیع شده‌اند (در صورت نبود ادغام، آرایه خالی است)
+          items:
+            $ref: "#/components/schemas/ExamSessionTopicMergedSource"
+          example:
+            - subject_id: 14
+              lesson: حسابان
+              count: 3
+            - subject_id: 15
+              lesson: هندسه
+              count: 2
 
     ExamResultListItem:
       allOf:

@@ -26,17 +26,20 @@ final class ExamSessionService
     private LernitoRepository $lernitoRepo;
     private CurriculumRepository $curriculumRepo;
     private LernitoSyncService $syncService;
+    private SubjectRollupResolver $rollupResolver;
 
     public function __construct(
         ?ExamSessionRepository $sessionRepo = null,
         ?LernitoRepository $lernitoRepo = null,
         ?CurriculumRepository $curriculumRepo = null,
-        ?LernitoSyncService $syncService = null
+        ?LernitoSyncService $syncService = null,
+        ?SubjectRollupResolver $rollupResolver = null
     ) {
         $this->sessionRepo = $sessionRepo ?? new ExamSessionRepository();
         $this->lernitoRepo = $lernitoRepo ?? new LernitoRepository();
         $this->curriculumRepo = $curriculumRepo ?? new CurriculumRepository();
         $this->syncService = $syncService ?? new LernitoSyncService(repository: $this->lernitoRepo);
+        $this->rollupResolver = $rollupResolver ?? new SubjectRollupResolver($this->curriculumRepo);
     }
 
     /**
@@ -149,7 +152,14 @@ final class ExamSessionService
 
         // Reload parts map after ensureQuestions populated any newly fetched questions
         $partsMap = $this->lernitoRepo->loadQuestionPartsMap($questionIds);
-        $computed = $this->computeMode1Suggestions($records, $partsMap, $ensureRes['error']);
+        $studentMeta = $this->sessionRepo->findStudentFieldAndGrade($studentId);
+        $computed = $this->computeMode1Suggestions(
+            $records,
+            $partsMap,
+            $ensureRes['error'],
+            $studentMeta['field'] ?? null,
+            $studentMeta['grade'] ?? null
+        );
 
         $sessionId = $this->sessionRepo->createSessionWithSnapshot(
             sessionData: [
@@ -289,16 +299,19 @@ final class ExamSessionService
             $hasTopic = ($subjectId !== null || $topicIds !== [] || $lesson !== ExamTopicCounter::UNCLASSIFIED_LESSON);
 
             $normalizedRows[] = [
-                'subject_id'    => $subjectId,
-                'lesson'        => $lesson,
-                'topic_ids'     => $topicIds,
-                'topic_labels'  => $topicLabels,
-                'topic'         => $topicSummary,
-                'auto_count'    => $autoCount,
-                'final_count'   => $finalCount,
-                'is_manual'     => array_key_exists('is_manual', $row) ? (bool) $row['is_manual'] : true,
-                'has_topic'     => $hasTopic,
-                'display_order' => (int) $idx,
+                'subject_id'     => $subjectId,
+                'lesson'         => $lesson,
+                'topic_ids'      => $topicIds,
+                'topic_labels'   => $topicLabels,
+                'merged_sources' => isset($row['merged_sources']) && is_array($row['merged_sources'])
+                    ? ExamSessionRepository::sanitizeMergedSources($row['merged_sources'])
+                    : [],
+                'topic'          => $topicSummary,
+                'auto_count'     => $autoCount,
+                'final_count'    => $finalCount,
+                'is_manual'      => array_key_exists('is_manual', $row) ? (bool) $row['is_manual'] : true,
+                'has_topic'      => $hasTopic,
+                'display_order'  => (int) $idx,
             ];
         }
 
@@ -327,7 +340,14 @@ final class ExamSessionService
 
         $ensureRes = $this->syncService->ensureQuestions($questionIds, (string) $session['shelf_account_snapshot']);
         $partsMap = $this->lernitoRepo->loadQuestionPartsMap($questionIds);
-        $computed = $this->computeMode1Suggestions($snapshotRecords, $partsMap, $ensureRes['error']);
+        $studentMeta = $this->sessionRepo->findStudentFieldAndGrade((int) $session['student_id']);
+        $computed = $this->computeMode1Suggestions(
+            $snapshotRecords,
+            $partsMap,
+            $ensureRes['error'],
+            $studentMeta['field'] ?? null,
+            $studentMeta['grade'] ?? null
+        );
 
         $this->sessionRepo->updateStatsAndReplaceAutoTopics(
             sessionId: $sessionId,
@@ -363,8 +383,13 @@ final class ExamSessionService
      *   topic_rows: array<int, array<string, mixed>>
      * }
      */
-    public function computeMode1Suggestions(array $records, array $partsMap, ?string $ensureError = null): array
-    {
+    public function computeMode1Suggestions(
+        array $records,
+        array $partsMap,
+        ?string $ensureError = null,
+        ?string $studentField = null,
+        int|string|null $studentGrade = null
+    ): array {
         $totalQuestions = 0;
         $skippedDescriptive = 0;
         $missingIds = [];
@@ -467,14 +492,15 @@ final class ExamSessionService
                     $bucketKey = 'UNCLASSIFIED';
                     if (!isset($buckets[$bucketKey])) {
                         $buckets[$bucketKey] = [
-                            'subject_id'   => null,
-                            'lesson'       => ExamTopicCounter::UNCLASSIFIED_LESSON,
-                            'topic_ids'    => [],
-                            'topic_labels' => [],
-                            'auto_count'   => 0,
-                            'final_count'  => 0,
-                            'is_manual'    => false,
-                            'has_topic'    => false,
+                            'subject_id'     => null,
+                            'lesson'         => ExamTopicCounter::UNCLASSIFIED_LESSON,
+                            'topic_ids'      => [],
+                            'topic_labels'   => [],
+                            'auto_count'     => 0,
+                            'final_count'    => 0,
+                            'is_manual'      => false,
+                            'has_topic'      => false,
+                            'merged_sources' => [],
                         ];
                     }
                     $buckets[$bucketKey]['auto_count']++;
@@ -491,20 +517,28 @@ final class ExamSessionService
                         $rawGrade !== '' ? $rawGrade : null
                     );
 
+                $rawGroup = isset($part['group_name']) && is_string($part['group_name'])
+                    ? trim($part['group_name'])
+                    : (isset($part['group']) && is_string($part['group']) ? trim($part['group']) : '');
+
                 $bucketKey = $subjectId !== null
                     ? ('SID:' . $subjectId)
-                    : ('TXT:' . $lessonLabel);
+                    : ('TXT:' . $lessonLabel . ($rawGroup !== '' ? ('|' . $rawGroup) : ''));
 
                 if (!isset($buckets[$bucketKey])) {
                     $buckets[$bucketKey] = [
-                        'subject_id'   => $subjectId,
-                        'lesson'       => $lessonLabel,
-                        'topic_ids'    => [],
-                        'topic_labels' => [],
-                        'auto_count'   => 0,
-                        'final_count'  => 0,
-                        'is_manual'    => false,
-                        'has_topic'    => true,
+                        'subject_id'       => $subjectId,
+                        'lesson'           => $lessonLabel,
+                        'raw_lesson_label' => $resolved['lesson_label'] ?? ($rawLesson !== '' ? $rawLesson : $lessonLabel),
+                        'grade_label'      => $resolved['grade_label'] ?? ($rawGrade !== '' ? $rawGrade : null),
+                        'group_label'      => $resolved['group_label'] ?? ($rawGroup !== '' ? $rawGroup : null),
+                        'topic_ids'        => [],
+                        'topic_labels'     => [],
+                        'auto_count'       => 0,
+                        'final_count'      => 0,
+                        'is_manual'        => false,
+                        'has_topic'        => true,
+                        'merged_sources'   => [],
                     ];
                 }
 
@@ -530,10 +564,13 @@ final class ExamSessionService
             }
         }
 
+        // Apply cross-field subject rollup based on student.field (e.g., حسابان/هندسه -> ریاضی for تجربی)
+        $rolledBuckets = $this->rollupResolver->apply(array_values($buckets), $studentField, $studentGrade);
+
         // Put classified lessons first, unclassified at the end
         $classified = [];
         $unclassified = [];
-        foreach ($buckets as $b) {
+        foreach ($rolledBuckets as $b) {
             $b['topic'] = $b['topic_labels'] !== [] ? implode(' | ', $b['topic_labels']) : null;
             if (!$b['has_topic']) {
                 $unclassified[] = $b;

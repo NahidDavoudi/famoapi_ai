@@ -387,6 +387,9 @@ final class CurriculumRepository
         $empty = [
             'subject_id'            => null,
             'subject_label'         => null,
+            'lesson_label'          => null,
+            'grade_label'           => null,
+            'group_label'           => null,
             'chapter_node_id'       => null,
             'subtopic_node_id'      => null,
             'suggested_topic_id'    => null,
@@ -418,6 +421,7 @@ final class CurriculumRepository
 
         // Step 2: Optional group (متوسطه 2) -> Grade
         $parentForGrade = (int) $segNode['id'];
+        $groupNode = null;
         $gradeNode = $grade !== '' ? $this->findChildByLabel($parentForGrade, $grade) : null;
 
         if ($gradeNode === null && $group !== '') {
@@ -438,6 +442,7 @@ final class CurriculumRepository
                 if ($gNode !== null) {
                     $cand = $this->findChildByLabel((int) $gNode['id'], $lesson);
                     if ($cand !== null) {
+                        $groupNode = $maybeGroup;
                         $gradeNode = $gNode;
                         $lessonNode = $cand;
                         break;
@@ -451,10 +456,15 @@ final class CurriculumRepository
         }
 
         $subjectId = (int) $lessonNode['id'];
-        $subjectLabel = self::formatShortLessonLabel(
-            (string) $lessonNode['label'],
-            $gradeNode !== null ? (string) $gradeNode['label'] : ($grade !== '' ? $grade : null)
-        );
+        $resolvedLessonLabel = PersianTextNormalizer::normalize((string) $lessonNode['label']);
+        $resolvedGradeLabel = !empty($lessonNode['grade_label'])
+            ? PersianTextNormalizer::normalize((string) $lessonNode['grade_label'])
+            : ($gradeNode !== null ? PersianTextNormalizer::normalize((string) $gradeNode['label']) : ($grade !== '' ? (PersianTextNormalizer::gradeToLabel($grade) ?? PersianTextNormalizer::normalize($grade)) : null));
+        $resolvedGroupLabel = !empty($lessonNode['group_label'])
+            ? PersianTextNormalizer::normalize((string) $lessonNode['group_label'])
+            : ($groupNode !== null ? PersianTextNormalizer::normalize((string) $groupNode['label']) : ($group !== '' ? (PersianTextNormalizer::fieldToGroupLabel($group) ?? PersianTextNormalizer::normalize($group)) : null));
+
+        $subjectLabel = self::formatShortLessonLabel($resolvedLessonLabel, $resolvedGradeLabel);
 
         // Step 3: Chapter under lesson
         $chapterNode = $chapter !== '' ? $this->findChildByLabel($subjectId, $chapter) : null;
@@ -480,6 +490,9 @@ final class CurriculumRepository
         return [
             'subject_id'            => $subjectId,
             'subject_label'         => $subjectLabel,
+            'lesson_label'          => $resolvedLessonLabel,
+            'grade_label'           => $resolvedGradeLabel,
+            'group_label'           => $resolvedGroupLabel,
             'chapter_node_id'       => $chapterNodeId,
             'subtopic_node_id'      => $subtopicNodeId,
             'suggested_topic_id'    => $suggestedId,
@@ -548,6 +561,93 @@ final class CurriculumRepository
         }
 
         usort($candidates, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
+        return $candidates[0]['node'];
+    }
+
+    /**
+     * O(1) lookup of a single curriculum node from the in-memory / OPcache tree.
+     *
+     * @return ?array<string, mixed>
+     */
+    public function getNodeByIdFromTree(int $id): ?array
+    {
+        if ($id <= 0) {
+            return null;
+        }
+        $this->ensureTreeLoaded();
+        return $this->nodesById[$id] ?? null;
+    }
+
+    /**
+     * Strict branch-scoped lesson lookup for cross-field subject rollup:
+     *   - ONLY returns nodes with `node_type === 'lesson'`
+     *   - ONLY returns nodes whose `group_label` strictly matches `$groupLabel` (never leaks to other branches)
+     *   - When `$gradeLabel` is provided, strictly requires matching `grade_label`
+     *   - Matches exact normalized loose key or base key (with trailing book number 1/2/3 stripped),
+     *     never performing prefix matches that could confuse `ریاضی` with `ریاضی و آمار`.
+     *
+     * @return ?array<string, mixed>
+     */
+    public function findLessonNodeInGroup(string $lessonName, ?string $gradeLabel, string $groupLabel): ?array
+    {
+        $this->ensureTreeLoaded();
+
+        $lessonKey = PersianTextNormalizer::looseKey($lessonName);
+        $lessonBaseKey = self::stripTrailingBookNumber($lessonKey);
+        if ($lessonBaseKey === '') {
+            return null;
+        }
+
+        $targetGroup = PersianTextNormalizer::fieldToGroupLabel($groupLabel) ?? PersianTextNormalizer::normalize($groupLabel);
+        if ($targetGroup === '') {
+            return null;
+        }
+        $targetGroupKey = PersianTextNormalizer::looseKey($targetGroup);
+        $targetGrade = $gradeLabel !== null && trim($gradeLabel) !== ''
+            ? (PersianTextNormalizer::gradeToLabel($gradeLabel) ?? PersianTextNormalizer::normalize($gradeLabel))
+            : null;
+
+        $candidates = [];
+        foreach ($this->nodesById ?? [] as $node) {
+            if (($node['node_type'] ?? null) !== 'lesson') {
+                continue;
+            }
+            $nodeGroup = isset($node['group_label']) && is_string($node['group_label']) ? $node['group_label'] : '';
+            if ($nodeGroup === '' || PersianTextNormalizer::looseKey($nodeGroup) !== $targetGroupKey) {
+                continue;
+            }
+            if ($targetGrade !== null) {
+                $nodeGrade = isset($node['grade_label']) && is_string($node['grade_label'])
+                    ? (PersianTextNormalizer::gradeToLabel($node['grade_label']) ?? PersianTextNormalizer::normalize($node['grade_label']))
+                    : null;
+                if ($nodeGrade !== $targetGrade) {
+                    continue;
+                }
+            }
+
+            $nodeKey = (string) ($node['loose_key'] ?? PersianTextNormalizer::looseKey((string) $node['label']));
+            $nodeBaseKey = self::stripTrailingBookNumber($nodeKey);
+
+            $score = 0;
+            if ($nodeKey === $lessonKey) {
+                $score = 100;
+            } elseif ($nodeBaseKey === $lessonBaseKey) {
+                $score = 80;
+            } else {
+                continue;
+            }
+
+            $candidates[] = ['score' => $score, 'node' => $node];
+        }
+
+        if ($candidates === []) {
+            return null;
+        }
+
+        usort($candidates, static function (array $a, array $b): int {
+            return ($b['score'] <=> $a['score']) ?: (((int) $a['node']['id']) <=> ((int) $b['node']['id']));
+        });
+
         return $candidates[0]['node'];
     }
 

@@ -484,6 +484,31 @@ final class ExamSessionRepository
     }
 
     /**
+     * Fetch student's academic field and grade for cross-field subject rollup.
+     *
+     * @return ?array{id: int, field: ?string, grade: ?int}
+     */
+    public function findStudentFieldAndGrade(int $studentId): ?array
+    {
+        $stmt = $this->db->prepare('SELECT id, field, grade FROM students WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $studentId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return [
+            'id'    => (int) $row['id'],
+            'field' => isset($row['field']) && is_string($row['field']) && trim($row['field']) !== ''
+                ? trim($row['field'])
+                : null,
+            'grade' => isset($row['grade']) && $row['grade'] !== null && $row['grade'] !== ''
+                ? (int) $row['grade']
+                : null,
+        ];
+    }
+
+    /**
      * @return array<int, array<string, mixed>>
      */
     public function listStudentShelves(int $studentId): array
@@ -760,6 +785,13 @@ final class ExamSessionRepository
                     $topicLabels = array_values(array_map('strval', $decL));
                 }
             }
+            $mergedSources = [];
+            if (isset($r['merged_sources_json']) && is_string($r['merged_sources_json']) && $r['merged_sources_json'] !== '') {
+                $decM = json_decode($r['merged_sources_json'], true);
+                if (is_array($decM)) {
+                    $mergedSources = self::sanitizeMergedSources($decM);
+                }
+            }
             $hasTopic = (int) $r['has_topic'] === 1;
 
             return [
@@ -776,6 +808,7 @@ final class ExamSessionRepository
                 'has_topic'       => $hasTopic,
                 'is_unclassified' => !$hasTopic,
                 'display_order'   => (int) $r['display_order'],
+                'merged_sources'  => $mergedSources,
             ];
         }, $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
@@ -923,6 +956,9 @@ final class ExamSessionRepository
         }, $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
 
+    /** @var ?bool Cached check for `exam_session_topics.merged_sources_json` (migration 021) */
+    private ?bool $hasMergedSourcesColumn = null;
+
     /**
      * @param array<int, array<string, mixed>> $rows
      */
@@ -932,14 +968,23 @@ final class ExamSessionRepository
             return;
         }
 
-        $stmt = $this->db->prepare(
-            'INSERT INTO exam_session_topics
+        $storeMergedSources = $this->hasMergedSourcesColumn();
+
+        $sql = $storeMergedSources
+            ? 'INSERT INTO exam_session_topics
+                (exam_session_id, subject_id, lesson, topic_ids_json, topic_labels_json, merged_sources_json, topic,
+                 auto_count, final_count, is_manual, has_topic, display_order)
+               VALUES
+                (:session_id, :subject_id, :lesson, :topic_ids_json, :topic_labels_json, :merged_sources_json, :topic,
+                 :auto_count, :final_count, :is_manual, :has_topic, :display_order)'
+            : 'INSERT INTO exam_session_topics
                 (exam_session_id, subject_id, lesson, topic_ids_json, topic_labels_json, topic,
                  auto_count, final_count, is_manual, has_topic, display_order)
-             VALUES
+               VALUES
                 (:session_id, :subject_id, :lesson, :topic_ids_json, :topic_labels_json, :topic,
-                 :auto_count, :final_count, :is_manual, :has_topic, :display_order)'
-        );
+                 :auto_count, :final_count, :is_manual, :has_topic, :display_order)';
+
+        $stmt = $this->db->prepare($sql);
 
         foreach ($rows as $idx => $row) {
             $topicIds = array_values(array_unique(array_filter(
@@ -948,7 +993,7 @@ final class ExamSessionRepository
             )));
             $topicLabels = array_values(array_map('strval', (array) ($row['topic_labels'] ?? [])));
 
-            $stmt->execute([
+            $params = [
                 ':session_id'        => $sessionId,
                 ':subject_id'        => isset($row['subject_id']) && $row['subject_id'] !== null ? (int) $row['subject_id'] : null,
                 ':lesson'            => mb_substr((string) $row['lesson'], 0, 128, 'UTF-8'),
@@ -962,8 +1007,68 @@ final class ExamSessionRepository
                 ':is_manual'         => !empty($row['is_manual']) ? 1 : 0,
                 ':has_topic'         => array_key_exists('has_topic', $row) ? ($row['has_topic'] ? 1 : 0) : 1,
                 ':display_order'     => isset($row['display_order']) ? (int) $row['display_order'] : (int) $idx,
-            ]);
+            ];
+
+            if ($storeMergedSources) {
+                $mergedSources = self::sanitizeMergedSources((array) ($row['merged_sources'] ?? []));
+                $params[':merged_sources_json'] = json_encode($mergedSources, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            }
+
+            $stmt->execute($params);
         }
+    }
+
+    /**
+     * Pure read check (safe inside transactions) for whether migration 021 has been applied.
+     */
+    private function hasMergedSourcesColumn(): bool
+    {
+        if ($this->hasMergedSourcesColumn !== null) {
+            return $this->hasMergedSourcesColumn;
+        }
+
+        try {
+            $stmt = $this->db->query(
+                "SELECT 1 FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND TABLE_NAME = 'exam_session_topics'
+                   AND COLUMN_NAME = 'merged_sources_json'
+                 LIMIT 1"
+            );
+            $this->hasMergedSourcesColumn = $stmt !== false && (bool) $stmt->fetchColumn();
+        } catch (Throwable) {
+            $this->hasMergedSourcesColumn = false;
+        }
+
+        return $this->hasMergedSourcesColumn;
+    }
+
+    /**
+     * @param array<int, mixed> $items
+     * @return array<int, array{subject_id: ?int, lesson: string, count: int}>
+     */
+    public static function sanitizeMergedSources(array $items): array
+    {
+        $clean = [];
+        foreach ($items as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $lesson = isset($item['lesson']) && is_string($item['lesson']) ? trim($item['lesson']) : '';
+            $count = isset($item['count']) && is_numeric($item['count']) ? (int) $item['count'] : 0;
+            if ($lesson === '' || $count <= 0) {
+                continue;
+            }
+            $sid = isset($item['subject_id']) && $item['subject_id'] !== null && is_numeric($item['subject_id'])
+                ? (int) $item['subject_id']
+                : null;
+            $clean[] = [
+                'subject_id' => $sid,
+                'lesson'     => $lesson,
+                'count'      => $count,
+            ];
+        }
+        return $clean;
     }
 
     /**
