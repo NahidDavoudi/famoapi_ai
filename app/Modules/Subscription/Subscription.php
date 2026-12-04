@@ -199,6 +199,20 @@ class Subscription
         return $row ?: null;
     }
 
+    /**
+     * Lock and fetch the raw subscription row inside an active transaction (FOR UPDATE).
+     * Never executes DDL; callers must ensure tuition columns before starting the transaction.
+     */
+    public static function lockById(int $id): ?array
+    {
+        $pdo = Database::getConnection();
+        $stmt = $pdo->prepare('SELECT * FROM subscriptions WHERE id = :id LIMIT 1 FOR UPDATE');
+        $stmt->bindValue(':id', $id, PDO::PARAM_INT);
+        $stmt->execute();
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
     public static function findByStudent(int $studentId, bool $onlyActive = false): array
     {
         self::ensureTuitionColumns();

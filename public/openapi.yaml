@@ -2511,8 +2511,10 @@ paths:
       summary: Enroll a student into a specific course
       description: |
         Registers the student into the course specified by `{id}` in the URL.
-        - **Student**: Registers themselves (`student_id` resolved from JWT) with `status: "pending"`, default monthly tuition set from course price.
-        - **Admin / Supporter**: Can enroll any student and specify custom `monthly_fee`, `tuition_status`, `tuition_due_date`, or `note`.
+        - **Student**: Registers themselves (`student_id` resolved from JWT) with `status: "pending"`; any tuition fields are silently ignored and `monthly_fee` is taken from course price.
+        - **Admin**: Must explicitly send `monthly_fee` (integer >= 0; `0` means exempt; omitting it returns `422 VALIDATION_ERROR` with no fallback to `courses.price`).
+        - **Supporter**: Sending `monthly_fee` returns `403 FORBIDDEN`.
+        - Records a `subscription_created_with_fee` entry in `tuition_audit_log` inside the same transaction.
       operationId: courseEnrollStudent
       security:
         - bearerAuth: []
@@ -2535,7 +2537,13 @@ paths:
                   description: شناسه دانش‌آموز (برای نقش دانش‌آموز خودکار از توکن خوانده می‌شود)
                 monthly_fee:
                   type: integer
-                  description: مبلغ شهریه ماهانه اختصاصی (اختیاری؛ پیش‌فرض از دوره خوانده می‌شود)
+                  minimum: 0
+                  description: مبلغ شهریه ماهانه اختصاصی به تومان (فقط برای ادمین و هنگام ثبت توسط ادمین اجباری؛ 0 یعنی معاف؛ ارسال توسط پشتیبان 403 می‌دهد)
+                fee_change_reason:
+                  type: string
+                  maxLength: 500
+                  nullable: true
+                  description: توضیح اختیاری برای ثبت در tuition_audit_log هنگام ایجاد اشتراک
                 tuition_status:
                   type: string
                   enum: [unpaid, paid, pending, exempt, partial]
@@ -2645,8 +2653,10 @@ paths:
       summary: Create a course subscription
       description: |
         Creates a new course subscription.
-        - **Student**: Subscribes themselves (`student_id` is resolved from JWT) with `status: "pending"`.
-        - **Admin / Supporter**: Must provide `student_id` and `course_id`, and can optionally set `status`, `is_active`, `started_at`, `end_at`, and `note`.
+        - **Student**: Subscribes themselves (`student_id` is resolved from JWT) with `status: "pending"`. Tuition fields are silently ignored and `monthly_fee` defaults to `courses.price`.
+        - **Admin**: Must provide `student_id`, `course_id`, and an explicit `monthly_fee` (integer >= 0; `0` means exempt). Omitting `monthly_fee` returns `422 VALIDATION_ERROR` (never falls back to `courses.price`).
+        - **Supporter**: Must provide `student_id` and `course_id`. Sending `monthly_fee` returns `403 FORBIDDEN` (never silently ignored).
+        - Atomically writes a `tuition_audit_log` row (`entity_type: "subscription"`, `action: "subscription_created_with_fee"`) in the same DB transaction.
         - Rejects duplicate active or pending subscriptions for the same `(student_id, course_id)` with `409 ALREADY_SUBSCRIBED`.
       operationId: subscriptionCreate
       security:
@@ -2657,6 +2667,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/SubscriptionCreateRequest"
+            example:
+              student_id: 42
+              course_id: 7
+              status: active
+              monthly_fee: 1850000
+              fee_change_reason: توافق شهریه اختصاصی با تخفیف ثبت‌نام زودهنگام
+              note: ثبت‌نام توسط مدیر
       responses:
         "201":
           description: Subscription created
@@ -2754,6 +2771,10 @@ paths:
     put:
       tags: [Subscriptions]
       summary: Update subscription details (supporter/admin only)
+      description: |
+        Updates subscription details.
+        - **`monthly_fee`**: Admin-only (`supporter` sending `monthly_fee` returns `403 FORBIDDEN`). Changing `monthly_fee` requires a non-empty `fee_change_reason` (max 500 chars) and atomically writes a `subscription_default_fee_updated` (`entity_type: "subscription"`, `before`/`after`) entry to `tuition_audit_log`.
+        - **Flat tuition columns (`tuition_status`, `last_payment_date`, `tuition_due_date`)**: If the subscription has at least one row in `tuition_terms`, manual edits to these fields are rejected with `409 TUITION_MANAGED_BY_TERMS` (`وضعیت شهریه از روی ترم‌ها محاسبه می‌شود`). Subscriptions with no terms retain legacy behavior.
       operationId: subscriptionUpdate
       security:
         - bearerAuth: []
@@ -2783,11 +2804,33 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: Insufficient permissions (e.g., supporter attempted to modify `monthly_fee`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                data: null
+                pagination: null
+                error:
+                  code: FORBIDDEN
+                  message: فقط مدیر می‌تواند مبلغ شهریه ماهانه را تعیین یا تغییر دهد
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: Conflict (`ALREADY_SUBSCRIBED` or `TUITION_MANAGED_BY_TERMS` when editing flat tuition fields on a subscription that has terms)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                data: null
+                pagination: null
+                error:
+                  code: TUITION_MANAGED_BY_TERMS
+                  message: وضعیت شهریه از روی ترم‌ها محاسبه می‌شود
         "422":
           $ref: "#/components/responses/ValidationError"
     delete:
@@ -2904,9 +2947,12 @@ paths:
   /api/v1/subscriptions/{id}/tuition:
     patch:
       tags: [Subscriptions]
-      summary: Update subscription tuition status and monthly fee (supporter or admin)
+      summary: Update subscription tuition details (supporter or admin)
       description: |
-        Updates tuition payment status, monthly fee amount, due date, last payment date, or tuition notes.
+        Updates subscription tuition metadata.
+        - **`monthly_fee`**: Admin-only (`supporter` sending `monthly_fee` returns `403 FORBIDDEN`). Changing `monthly_fee` requires `fee_change_reason` (max 500 chars) and atomically writes `subscription_default_fee_updated` (`entity_type: "subscription"`, `before`/`after`) to `tuition_audit_log`.
+        - **Flat tuition columns (`tuition_status`, `last_payment_date`, `tuition_due_date`)**: If the subscription has at least one term in `tuition_terms`, manual editing is rejected with `409 TUITION_MANAGED_BY_TERMS` (`وضعیت شهریه از روی ترم‌ها محاسبه می‌شود`). These columns are kept in sync exclusively by the Tuition module. Subscriptions with no terms retain legacy behavior.
+        - **`tuition_notes`**: Editable by admin and supporter regardless of whether terms exist.
       operationId: subscriptionUpdateTuition
       security:
         - bearerAuth: []
@@ -2937,14 +2983,42 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: Insufficient permissions (e.g., supporter attempted to modify `monthly_fee`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                data: null
+                pagination: null
+                error:
+                  code: FORBIDDEN
+                  message: فقط مدیر می‌تواند مبلغ شهریه ماهانه را تعیین یا تغییر دهد
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Subscription has tuition terms (`TUITION_MANAGED_BY_TERMS`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                data: null
+                pagination: null
+                error:
+                  code: TUITION_MANAGED_BY_TERMS
+                  message: وضعیت شهریه از روی ترم‌ها محاسبه می‌شود
         "422":
           $ref: "#/components/responses/ValidationError"
     put:
       tags: [Subscriptions]
-      summary: Update subscription tuition status and monthly fee (alias)
+      summary: Update subscription tuition details (alias)
+      description: |
+        Same behavior and access rules as `PATCH /api/v1/subscriptions/{id}/tuition`:
+        - `monthly_fee` is admin-only (`403 FORBIDDEN` for supporter) and requires `fee_change_reason` with transactional `tuition_audit_log`.
+        - Manual edits to `tuition_status`, `last_payment_date`, or `tuition_due_date` are rejected with `409 TUITION_MANAGED_BY_TERMS` when the subscription has terms in `tuition_terms`.
       operationId: subscriptionPutTuition
       security:
         - bearerAuth: []
@@ -2975,9 +3049,33 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: Insufficient permissions (e.g., supporter attempted to modify `monthly_fee`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                data: null
+                pagination: null
+                error:
+                  code: FORBIDDEN
+                  message: فقط مدیر می‌تواند مبلغ شهریه ماهانه را تعیین یا تغییر دهد
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Subscription has tuition terms (`TUITION_MANAGED_BY_TERMS`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                success: false
+                data: null
+                pagination: null
+                error:
+                  code: TUITION_MANAGED_BY_TERMS
+                  message: وضعیت شهریه از روی ترم‌ها محاسبه می‌شود
         "422":
           $ref: "#/components/responses/ValidationError"
 
@@ -10336,7 +10434,13 @@ components:
           description: وضعیت فعال بودن (فقط برای پشتیبان/ادمین)
         monthly_fee:
           type: integer
-          description: مبلغ شهریه ماهانه اختصاصی به تومان (اختیاری؛ پیش‌فرض از دوره خوانده می‌شود)
+          minimum: 0
+          description: مبلغ شهریه ماهانه اختصاصی به تومان. برای ادمین اجباری است (عدد صحیح >= 0؛ صفر یعنی معاف و بدون fallback به قیمت دوره؛ در صورت عدم ارسال 422 برمی‌گردد). برای پشتیبان غیرمجاز است (403 FORBIDDEN). برای دانش‌آموز نادیده گرفته می‌شود.
+        fee_change_reason:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: توضیح اختیاری برای ثبت در tuition_audit_log (action=subscription_created_with_fee)
         tuition_status:
           type: string
           enum: [unpaid, paid, pending, exempt, partial]
@@ -10382,19 +10486,25 @@ components:
           enum: [0, 1]
         monthly_fee:
           type: integer
-          description: مبلغ شهریه ماهانه به تومان
+          minimum: 0
+          description: مبلغ شهریه ماهانه به تومان (فقط برای ادمین؛ ارسال توسط پشتیبان 403 FORBIDDEN می‌دهد؛ تغییر مقدار نیازمند fee_change_reason است و در tuition_audit_log ثبت می‌شود)
+        fee_change_reason:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: دلیل تغییر شهریه ماهانه (هنگام تغییر monthly_fee اجباری، حداکثر 500 کاراکتر)
         tuition_status:
           type: string
           enum: [unpaid, paid, pending, exempt, partial]
-          description: وضعیت پرداخت شهریه
+          description: وضعیت پرداخت شهریه (اگر اشتراک حداقل یک ترم در tuition_terms داشته باشد، ویرایش دستی با خطای 409 رد می‌شود)
         tuition_due_date:
           type: string
           format: date
-          description: تاریخ سررسید شهریه (YYYY-MM-DD)
+          description: تاریخ سررسید شهریه (YYYY-MM-DD) — در صورت وجود ترم در tuition_terms با خطای 409 رد می‌شود
         last_payment_date:
           type: string
           format: date
-          description: تاریخ آخرین پرداخت شهریه (YYYY-MM-DD)
+          description: تاریخ آخرین پرداخت شهریه (YYYY-MM-DD) — در صورت وجود ترم در tuition_terms با خطای 409 رد می‌شود
         tuition_notes:
           type: string
           maxLength: 1000
@@ -10433,18 +10543,24 @@ components:
         tuition_status:
           type: string
           enum: [unpaid, paid, pending, exempt, partial]
-          description: وضعیت پرداخت شهریه (پرداخت شده، پرداخت نشده، در انتظار بررسی، معاف، بیعانه/ناقص)
+          description: وضعیت پرداخت شهریه (اگر اشتراک حداقل یک ترم در tuition_terms داشته باشد، ویرایش دستی با خطای 409 رد می‌شود)
         monthly_fee:
           type: integer
-          description: مبلغ شهریه ماهانه به تومان
+          minimum: 0
+          description: مبلغ شهریه ماهانه به تومان (فقط برای ادمین؛ ارسال توسط پشتیبان 403 FORBIDDEN می‌دهد؛ تغییر مقدار نیازمند fee_change_reason است و در tuition_audit_log ثبت می‌شود)
+        fee_change_reason:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: دلیل تغییر شهریه ماهانه (هنگام تغییر monthly_fee اجباری، حداکثر 500 کاراکتر)
         tuition_due_date:
           type: string
           format: date
-          description: تاریخ سررسید شهریه (YYYY-MM-DD)
+          description: تاریخ سررسید شهریه (YYYY-MM-DD) — در صورت وجود ترم در tuition_terms با خطای 409 رد می‌شود
         last_payment_date:
           type: string
           format: date
-          description: تاریخ آخرین واریز/پرداخت شهریه (YYYY-MM-DD)
+          description: تاریخ آخرین واریز/پرداخت شهریه (YYYY-MM-DD) — در صورت وجود ترم در tuition_terms با خطای 409 رد می‌شود
         tuition_notes:
           type: string
           maxLength: 1000
@@ -13312,10 +13428,12 @@ components:
               type: string
         entity_type:
           type: string
+          description: Entity type (`subscription`, `tuition_term`, `tuition_payment`)
         entity_id:
           type: integer
         action:
           type: string
+          description: Audit action (`subscription_created_with_fee`, `subscription_default_fee_updated`, `term_created`, `term_updated`, `term_cancelled`, `payment_recorded`, `payment_reversed`)
         before:
           type: object
           nullable: true

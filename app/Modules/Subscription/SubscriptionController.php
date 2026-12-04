@@ -122,11 +122,22 @@ class SubscriptionController
     /**
      * POST /api/v1/subscriptions
      * Students can subscribe themselves (status = 'pending'); staff/admin can create for any student.
+     * Only admin can set monthly_fee (required, explicit integer >= 0; supporter sending monthly_fee -> 403).
      */
     public function create(Request $request, Response $response): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
-        $isStudent = StudentScope::isStudent($request);
+        $actor = $this->extractActor($request);
+        $isStudent = $actor['role'] === 'student';
+        $isAdmin = $actor['role'] === 'admin';
+
+        if ($isAdmin && !$actor['two_fa_verified']) {
+            return $this->forbiddenResponse($response, 'تأیید دو مرحله‌ای برای دسترسی مدیر الزامی است');
+        }
+
+        if (!$isStudent && !$isAdmin && array_key_exists('monthly_fee', $body)) {
+            return $this->forbiddenResponse($response, 'فقط مدیر می‌تواند مبلغ شهریه ماهانه را تعیین یا تغییر دهد');
+        }
 
         $requestedStudentId = isset($body['student_id']) && $body['student_id'] !== ''
             ? (int) $body['student_id']
@@ -165,8 +176,22 @@ class SubscriptionController
                 ->inArray('tuition_status', 'وضعیت شهریه', $body['tuition_status'], SubscriptionService::VALID_TUITION_STATUSES);
         }
 
-        if (!$isStudent && isset($body['monthly_fee']) && $body['monthly_fee'] !== '') {
-            $validator->numeric('monthly_fee', 'شهریه ماهانه', $body['monthly_fee']);
+        if ($isAdmin) {
+            if (!array_key_exists('monthly_fee', $body) || $body['monthly_fee'] === null || $body['monthly_fee'] === '') {
+                $validator->addError('مبلغ شهریه ماهانه (monthly_fee) برای ثبت اشتراک توسط مدیر الزامی است (عدد صحیح نامنفی؛ صفر برای معاف)');
+            } elseif (!is_int($body['monthly_fee']) || $body['monthly_fee'] < 0) {
+                $validator->addError('شهریه ماهانه باید عدد صحیح نامنفی (تومان) باشد');
+            } elseif ($body['monthly_fee'] > SubscriptionService::MAX_LEGACY_INT_FEE) {
+                $validator->addError('مبلغ شهریه ماهانه از سقف مجاز ستون monthly_fee فراتر است');
+            }
+
+            if (array_key_exists('fee_change_reason', $body) && $body['fee_change_reason'] !== null) {
+                if (!is_string($body['fee_change_reason'])) {
+                    $validator->addError('دلیل تغییر شهریه ماهانه باید رشته متنی باشد');
+                } elseif (mb_strlen(trim($body['fee_change_reason'])) > 500) {
+                    $validator->addError('دلیل تغییر شهریه ماهانه نمی‌تواند بیشتر از ۵۰۰ کاراکتر باشد');
+                }
+            }
         }
 
         if (!$validator->passes()) {
@@ -182,7 +207,6 @@ class SubscriptionController
                 'is_active'         => !$isStudent && isset($body['is_active']) && $body['is_active'] !== ''
                     ? (int) $body['is_active']
                     : null,
-                'monthly_fee'       => !$isStudent && isset($body['monthly_fee']) && $body['monthly_fee'] !== '' ? (int) $body['monthly_fee'] : null,
                 'tuition_status'    => !$isStudent && isset($body['tuition_status']) && $body['tuition_status'] !== '' ? (string) $body['tuition_status'] : null,
                 'tuition_due_date'  => !$isStudent && !empty($body['tuition_due_date']) ? (string) $body['tuition_due_date'] : null,
                 'last_payment_date' => !$isStudent && !empty($body['last_payment_date']) ? (string) $body['last_payment_date'] : null,
@@ -191,7 +215,14 @@ class SubscriptionController
                 'end_at'            => !$isStudent ? ($body['end_at'] ?? null) : null,
             ];
 
-            $result = $this->service->create($payload);
+            if ($isAdmin) {
+                $payload['monthly_fee'] = $body['monthly_fee'];
+                if (array_key_exists('fee_change_reason', $body)) {
+                    $payload['fee_change_reason'] = $body['fee_change_reason'];
+                }
+            }
+
+            $result = $this->service->create($payload, $actor);
         } catch (ApiException $e) {
             return $this->errorResponse($response, $e);
         }
@@ -202,10 +233,18 @@ class SubscriptionController
     /**
      * PUT /api/v1/subscriptions/{id}
      * Staff/Admin update of subscription details.
+     * Changing monthly_fee is restricted to admin (supporter -> 403 FORBIDDEN) and requires fee_change_reason.
      */
     public function update(Request $request, Response $response, array $args): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
+        $actor = $this->extractActor($request);
+        $isAdmin = $actor['role'] === 'admin';
+
+        if (!$isAdmin && array_key_exists('monthly_fee', $body)) {
+            return $this->forbiddenResponse($response, 'فقط مدیر می‌تواند مبلغ شهریه ماهانه را تعیین یا تغییر دهد');
+        }
+
         $validator = new Validator();
         $data = [];
 
@@ -231,16 +270,34 @@ class SubscriptionController
             $data['is_active'] = (int) $body['is_active'];
         }
 
-        if (array_key_exists('monthly_fee', $body) && $body['monthly_fee'] !== null && $body['monthly_fee'] !== '') {
-            $validator->numeric('monthly_fee', 'شهریه ماهانه', $body['monthly_fee']);
-            $data['monthly_fee'] = (int) $body['monthly_fee'];
+        if (array_key_exists('monthly_fee', $body)) {
+            if (!is_int($body['monthly_fee']) || $body['monthly_fee'] < 0) {
+                $validator->addError('شهریه ماهانه باید عدد صحیح نامنفی (تومان) باشد');
+            } elseif ($body['monthly_fee'] > SubscriptionService::MAX_LEGACY_INT_FEE) {
+                $validator->addError('مبلغ شهریه ماهانه از سقف مجاز ستون monthly_fee فراتر است');
+            } else {
+                $data['monthly_fee'] = $body['monthly_fee'];
+            }
         }
 
-        if (array_key_exists('tuition_status', $body) && $body['tuition_status'] !== null && $body['tuition_status'] !== '') {
-            $validator
-                ->string('tuition_status', 'وضعیت شهریه', $body['tuition_status'])
-                ->inArray('tuition_status', 'وضعیت شهریه', $body['tuition_status'], SubscriptionService::VALID_TUITION_STATUSES);
-            $data['tuition_status'] = (string) $body['tuition_status'];
+        if (array_key_exists('fee_change_reason', $body)) {
+            if ($body['fee_change_reason'] !== null && !is_string($body['fee_change_reason'])) {
+                $validator->addError('دلیل تغییر شهریه ماهانه باید رشته متنی باشد');
+            } elseif (is_string($body['fee_change_reason']) && mb_strlen(trim($body['fee_change_reason'])) > 500) {
+                $validator->addError('دلیل تغییر شهریه ماهانه نمی‌تواند بیشتر از ۵۰۰ کاراکتر باشد');
+            }
+            $data['fee_change_reason'] = $body['fee_change_reason'];
+        }
+
+        if (array_key_exists('tuition_status', $body)) {
+            if ($body['tuition_status'] !== null && $body['tuition_status'] !== '') {
+                $validator
+                    ->string('tuition_status', 'وضعیت شهریه', $body['tuition_status'])
+                    ->inArray('tuition_status', 'وضعیت شهریه', $body['tuition_status'], SubscriptionService::VALID_TUITION_STATUSES);
+                $data['tuition_status'] = (string) $body['tuition_status'];
+            } else {
+                $data['tuition_status'] = $body['tuition_status'];
+            }
         }
 
         if (array_key_exists('tuition_due_date', $body)) {
@@ -277,7 +334,8 @@ class SubscriptionController
             $data['end_at'] = $body['end_at'];
         }
 
-        if (empty($data)) {
+        $updatableKeys = array_diff(array_keys($data), ['fee_change_reason']);
+        if (empty($updatableKeys)) {
             $validator->addError('حداقل یک فیلد معتبر برای ویرایش اشتراک الزامی است');
         }
 
@@ -286,7 +344,7 @@ class SubscriptionController
         }
 
         try {
-            $result = $this->service->update((int) $args['id'], $data);
+            $result = $this->service->update((int) $args['id'], $data, $actor);
         } catch (ApiException $e) {
             return $this->errorResponse($response, $e);
         }
@@ -296,11 +354,19 @@ class SubscriptionController
 
     /**
      * PATCH|PUT /api/v1/subscriptions/{id}/tuition
-     * Staff/Admin updates monthly tuition and payment status.
+     * Staff/Admin updates tuition notes (and flat tuition fields only when subscription has no terms).
+     * Changing monthly_fee is restricted to admin (supporter -> 403 FORBIDDEN) and requires fee_change_reason.
      */
     public function updateTuition(Request $request, Response $response, array $args): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
+        $actor = $this->extractActor($request);
+        $isAdmin = $actor['role'] === 'admin';
+
+        if (!$isAdmin && array_key_exists('monthly_fee', $body)) {
+            return $this->forbiddenResponse($response, 'فقط مدیر می‌تواند مبلغ شهریه ماهانه را تعیین یا تغییر دهد');
+        }
+
         $validator = new Validator();
 
         if (array_key_exists('tuition_status', $body) && $body['tuition_status'] !== null && $body['tuition_status'] !== '') {
@@ -309,8 +375,20 @@ class SubscriptionController
                 ->inArray('tuition_status', 'وضعیت شهریه', $body['tuition_status'], SubscriptionService::VALID_TUITION_STATUSES);
         }
 
-        if (array_key_exists('monthly_fee', $body) && $body['monthly_fee'] !== null && $body['monthly_fee'] !== '') {
-            $validator->numeric('monthly_fee', 'شهریه ماهانه', $body['monthly_fee']);
+        if (array_key_exists('monthly_fee', $body)) {
+            if (!is_int($body['monthly_fee']) || $body['monthly_fee'] < 0) {
+                $validator->addError('شهریه ماهانه باید عدد صحیح نامنفی (تومان) باشد');
+            } elseif ($body['monthly_fee'] > SubscriptionService::MAX_LEGACY_INT_FEE) {
+                $validator->addError('مبلغ شهریه ماهانه از سقف مجاز ستون monthly_fee فراتر است');
+            }
+        }
+
+        if (array_key_exists('fee_change_reason', $body)) {
+            if ($body['fee_change_reason'] !== null && !is_string($body['fee_change_reason'])) {
+                $validator->addError('دلیل تغییر شهریه ماهانه باید رشته متنی باشد');
+            } elseif (is_string($body['fee_change_reason']) && mb_strlen(trim($body['fee_change_reason'])) > 500) {
+                $validator->addError('دلیل تغییر شهریه ماهانه نمی‌تواند بیشتر از ۵۰۰ کاراکتر باشد');
+            }
         }
 
         if (array_key_exists('tuition_due_date', $body) && $body['tuition_due_date'] !== null && $body['tuition_due_date'] !== '') {
@@ -327,7 +405,16 @@ class SubscriptionController
                 ->maxLength('tuition_notes', 'توضیحات شهریه', $body['tuition_notes'], 1000);
         }
 
-        if (empty($body)) {
+        $tuitionFields = ['tuition_status', 'monthly_fee', 'tuition_due_date', 'last_payment_date', 'tuition_notes'];
+        $hasUpdatableField = false;
+        foreach ($tuitionFields as $field) {
+            if (array_key_exists($field, $body)) {
+                $hasUpdatableField = true;
+                break;
+            }
+        }
+
+        if (!$hasUpdatableField) {
             $validator->addError('حداقل یک فیلد مربوط به شهریه برای ویرایش الزامی است');
         }
 
@@ -336,7 +423,7 @@ class SubscriptionController
         }
 
         try {
-            $result = $this->service->updateTuition((int) $args['id'], $body);
+            $result = $this->service->updateTuition((int) $args['id'], $body, $actor);
         } catch (ApiException $e) {
             return $this->errorResponse($response, $e);
         }
@@ -389,6 +476,56 @@ class SubscriptionController
         }
 
         return ResponseHelper::json($response, null);
+    }
+
+    /**
+     * Extract authenticated actor metadata (id, role, 2FA flag, client IP) from PSR-7 request.
+     *
+     * @return array{id: int, role: string, two_fa_verified: bool, ip_address: ?string}
+     */
+    private function extractActor(Request $request): array
+    {
+        $user = $request->getAttribute('user');
+        $userId = 0;
+        if (is_object($user)) {
+            if (isset($user->sub) && is_numeric($user->sub)) {
+                $userId = (int) $user->sub;
+            } elseif (isset($user->id) && is_numeric($user->id)) {
+                $userId = (int) $user->id;
+            }
+        }
+
+        $role = is_object($user) && isset($user->role) ? strtolower(trim((string) $user->role)) : '';
+        $twoFaVerified = is_object($user) && (($user->two_fa_verified ?? false) === true);
+
+        $serverParams = $request->getServerParams();
+        $ip = isset($serverParams['REMOTE_ADDR']) && is_string($serverParams['REMOTE_ADDR'])
+            ? substr($serverParams['REMOTE_ADDR'], 0, 45)
+            : null;
+
+        return [
+            'id'              => $userId,
+            'role'            => $role,
+            'two_fa_verified' => $twoFaVerified,
+            'ip_address'      => $ip,
+        ];
+    }
+
+    private function forbiddenResponse(Response $response, string $message): Response
+    {
+        $response->getBody()->write(json_encode([
+            'success'    => false,
+            'data'       => null,
+            'pagination' => null,
+            'error'      => [
+                'code'    => 'FORBIDDEN',
+                'message' => $message,
+            ],
+        ], JSON_UNESCAPED_UNICODE));
+
+        return $response
+            ->withStatus(403)
+            ->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
     private function validationErrorResponse(Response $response, ?string $message): Response
