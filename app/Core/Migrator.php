@@ -70,8 +70,14 @@ class Migrator
                         } catch (\PDOException $stmtErr) {
                             $sqlState = (string) ($stmtErr->errorInfo[0] ?? $stmtErr->getCode());
                             $driverCode = (int) ($stmtErr->errorInfo[1] ?? 0);
-                            // Ignore Duplicate column name (MySQL 1060 / SQLSTATE 42S21, PostgreSQL 42701)
-                            if ($driverCode === 1060 || in_array($sqlState, ['42S21', '42701'], true)) {
+                            // Ignore idempotent "already exists" DDL errors when re-running partially/manually applied migrations:
+                            // - MySQL 1060 / SQLSTATE 42S21 / PG 42701: Duplicate column name
+                            // - MySQL 1061 / PG 42P07: Duplicate key / index name
+                            // - MySQL 1826 / PG 42710: Duplicate foreign key / constraint name
+                            if (
+                                in_array($driverCode, [1060, 1061, 1826], true)
+                                || in_array($sqlState, ['42S21', '42701', '42710', '42P07'], true)
+                            ) {
                                 continue;
                             }
                             throw $stmtErr;

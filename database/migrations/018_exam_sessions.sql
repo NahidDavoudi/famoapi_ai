@@ -16,20 +16,18 @@ CREATE TABLE IF NOT EXISTS curriculum_nodes (
 
 ALTER TABLE curriculum_nodes ENGINE=InnoDB;
 
-ALTER TABLE curriculum_nodes
-  ADD COLUMN node_type VARCHAR(24) DEFAULT NULL AFTER level,
-  ADD COLUMN segment_id INT DEFAULT NULL AFTER node_type,
-  ADD COLUMN lesson_id INT DEFAULT NULL AFTER segment_id,
-  ADD COLUMN grade_label VARCHAR(32) DEFAULT NULL AFTER lesson_id,
-  ADD COLUMN group_label VARCHAR(64) DEFAULT NULL AFTER grade_label,
-  ADD COLUMN full_path VARCHAR(500) DEFAULT NULL AFTER group_label,
-  ADD COLUMN normalized_label VARCHAR(255) DEFAULT NULL AFTER full_path;
+ALTER TABLE curriculum_nodes ADD COLUMN node_type VARCHAR(24) DEFAULT NULL AFTER level;
+ALTER TABLE curriculum_nodes ADD COLUMN segment_id INT DEFAULT NULL AFTER node_type;
+ALTER TABLE curriculum_nodes ADD COLUMN lesson_id INT DEFAULT NULL AFTER segment_id;
+ALTER TABLE curriculum_nodes ADD COLUMN grade_label VARCHAR(32) DEFAULT NULL AFTER lesson_id;
+ALTER TABLE curriculum_nodes ADD COLUMN group_label VARCHAR(64) DEFAULT NULL AFTER grade_label;
+ALTER TABLE curriculum_nodes ADD COLUMN full_path VARCHAR(500) DEFAULT NULL AFTER group_label;
+ALTER TABLE curriculum_nodes ADD COLUMN normalized_label VARCHAR(255) DEFAULT NULL AFTER full_path;
 
-ALTER TABLE curriculum_nodes
-  ADD KEY idx_cn_node_type_norm (node_type, normalized_label(100)),
-  ADD KEY idx_cn_lesson_type (lesson_id, node_type),
-  ADD KEY idx_cn_parent_sort (parent_id, sort_order, id),
-  ADD KEY idx_cn_full_path (full_path(191));
+ALTER TABLE curriculum_nodes ADD KEY idx_cn_node_type_norm (node_type, normalized_label(100));
+ALTER TABLE curriculum_nodes ADD KEY idx_cn_lesson_type (lesson_id, node_type);
+ALTER TABLE curriculum_nodes ADD KEY idx_cn_parent_sort (parent_id, sort_order, id);
+ALTER TABLE curriculum_nodes ADD KEY idx_cn_full_path (full_path(191));
 
 -- 2. Panel-owned student <-> shelf assignment (never wiped by Lernito shelf sync)
 CREATE TABLE IF NOT EXISTS student_shelves (
@@ -126,23 +124,21 @@ CREATE TABLE IF NOT EXISTS exam_session_topics (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 6. Backward-compatible upgrade to exam_results: link to exam_session & curriculum_nodes IDs
-ALTER TABLE exam_results
-  MODIFY COLUMN subject VARCHAR(128) NOT NULL,
-  MODIFY COLUMN chapter VARCHAR(255) DEFAULT NULL,
-  ADD COLUMN exam_session_id BIGINT UNSIGNED DEFAULT NULL AFTER file_id,
-  ADD COLUMN exam_session_topic_id BIGINT UNSIGNED DEFAULT NULL AFTER exam_session_id,
-  ADD COLUMN subject_id INT DEFAULT NULL AFTER exam_date,
-  ADD COLUMN topic_ids_json JSON DEFAULT NULL AFTER subject_id;
+ALTER TABLE exam_results MODIFY COLUMN subject VARCHAR(128) NOT NULL;
+ALTER TABLE exam_results MODIFY COLUMN chapter VARCHAR(255) DEFAULT NULL;
+ALTER TABLE exam_results ADD COLUMN exam_session_id BIGINT UNSIGNED DEFAULT NULL AFTER file_id;
+ALTER TABLE exam_results ADD COLUMN exam_session_topic_id BIGINT UNSIGNED DEFAULT NULL AFTER exam_session_id;
+ALTER TABLE exam_results ADD COLUMN subject_id INT DEFAULT NULL AFTER exam_date;
+ALTER TABLE exam_results ADD COLUMN topic_ids_json JSON DEFAULT NULL AFTER subject_id;
 
-ALTER TABLE exam_results
-  ADD KEY idx_exam_results_session (exam_session_id),
-  ADD KEY idx_exam_results_subject_id (subject_id),
-  ADD CONSTRAINT fk_exam_results_session
-    FOREIGN KEY (exam_session_id) REFERENCES exam_sessions (id) ON DELETE SET NULL,
-  ADD CONSTRAINT fk_exam_results_session_topic
-    FOREIGN KEY (exam_session_topic_id) REFERENCES exam_session_topics (id) ON DELETE SET NULL,
-  ADD CONSTRAINT fk_exam_results_subject
-    FOREIGN KEY (subject_id) REFERENCES curriculum_nodes (id) ON DELETE SET NULL;
+ALTER TABLE exam_results ADD KEY idx_exam_results_session (exam_session_id);
+ALTER TABLE exam_results ADD KEY idx_exam_results_subject_id (subject_id);
+ALTER TABLE exam_results ADD CONSTRAINT fk_exam_results_session
+  FOREIGN KEY (exam_session_id) REFERENCES exam_sessions (id) ON DELETE SET NULL;
+ALTER TABLE exam_results ADD CONSTRAINT fk_exam_results_session_topic
+  FOREIGN KEY (exam_session_topic_id) REFERENCES exam_session_topics (id) ON DELETE SET NULL;
+ALTER TABLE exam_results ADD CONSTRAINT fk_exam_results_subject
+  FOREIGN KEY (subject_id) REFERENCES curriculum_nodes (id) ON DELETE SET NULL;
 
 -- 7. Normalized join table kept in sync with exam_results.topic_ids_json for fast indexed SQL analytics
 CREATE TABLE IF NOT EXISTS exam_result_topics (
