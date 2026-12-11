@@ -94,6 +94,7 @@ final class EnvValidator
     private const URL_KEYS = [
         'API_URL',
         'ASSET_URL',
+        'FAMO_SMS_API_URL',
         'LERNITO_SERVICE_URL',
         'PUBLIC_SITE_URL',
         'TELEGRAM_BOT_URL',

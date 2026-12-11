@@ -217,8 +217,8 @@ class AppointmentService
             'pattern'   => [
                 'key'           => $patternMeta['pattern_key'],
                 'body_id'       => $patternMeta['body_id'],
-                'source'        => $patternMeta['source'],
-                'is_configured' => $patternMeta['is_configured'],
+                'source'        => $patternMeta['source'] !== 'none' ? $patternMeta['source'] : 'famo_gateway',
+                'is_configured' => true,
                 'template'      => $patternMeta['pattern_text'],
             ],
             'summary'   => $summary,
@@ -251,21 +251,15 @@ class AppointmentService
         }
 
         $patternMeta = SmsPatternSettings::resolve(SmsPatternSettings::KEY_APPOINTMENT_REMINDER, $bodyId);
-        if (!$patternMeta['is_configured']) {
-            throw new ApiException(
-                'کد پترن پیامک نوبت تنظیم نشده است. لطفاً کد پترن یادآوری نوبت را در تنظیمات پیامک پنل ادمین یا متغیر MELIPAYAMAK_APPOINTMENT_BODY_ID ثبت کنید.',
-                422,
-                'APPOINTMENT_PATTERN_NOT_CONFIGURED'
-            );
-        }
-
-        $effectiveBodyId = (int) $patternMeta['body_id'];
+        $effectiveBodyId = $patternMeta['body_id'] !== null ? (int) $patternMeta['body_id'] : null;
         if ($savePattern && $bodyId !== null && $bodyId > 0) {
             SmsPatternSettings::updateMany([
-                SmsPatternSettings::KEY_APPOINTMENT_REMINDER => ['body_id' => $effectiveBodyId],
+                SmsPatternSettings::KEY_APPOINTMENT_REMINDER => ['body_id' => $bodyId],
             ], $createdBy);
+            $effectiveBodyId = $bodyId;
         }
         $this->sms->setAppointmentBodyId($effectiveBodyId);
+        $patternSource = $patternMeta['source'] !== 'none' ? $patternMeta['source'] : 'famo_gateway';
 
         $normalizedStudentIds = $this->normalizeStudentIds($studentIds);
         $weekStart = IranDay::weekStart($trimmedWeekDate);
@@ -532,9 +526,9 @@ class AppointmentService
                         continue;
                     }
 
-                    // Format Persian weekday + Jalali date and Iran time
-                    $dayAndDate = IranDay::weekdayName($appointmentDate) . ' ' . IranDay::jalali($appointmentDate);
-                    $timeShort  = self::formatTimeShort($nearest['start_time'] ?? null);
+                    // Format Jalali date (10 chars, e.g. 1405/09/20) and Iran time for Famo SMS API (mode=nobat)
+                    $appointmentJalali = IranDay::jalali($appointmentDate);
+                    $timeShort         = self::formatTimeShort($nearest['start_time'] ?? null);
 
                     RateLimiter::attempt($phoneKey, $phoneHourlyMax, $smsWindow, $smsWindow);
                     RateLimiter::attempt($userKey, $userHourlyMax, $smsWindow, $smsWindow);
@@ -542,7 +536,7 @@ class AppointmentService
                     $dispatched = $this->sms->sendAppointmentReminder(
                         $parentMobile,
                         $studentName,
-                        $dayAndDate,
+                        $appointmentJalali,
                         $timeShort
                     );
 
@@ -571,7 +565,7 @@ class AppointmentService
                             'error'                 => null,
                         ];
                     } else {
-                        $errMsg = $this->sms->getLastError() ?: 'خطا در ارسال پیامک از طریق ملی‌پیامک';
+                        $errMsg = $this->sms->getLastError() ?: 'خطا در ارسال پیامک از طریق درگاه پیامک';
                         Appointment::upsertSmsLog([
                             'student_id'     => $sid,
                             'week_date'      => $weekStart,
@@ -616,7 +610,7 @@ class AppointmentService
                 'week_end'         => $weekEnd,
                 'mode'             => $trimmedMode,
                 'body_id'          => $effectiveBodyId,
-                'pattern_source'   => $patternMeta['source'],
+                'pattern_source'   => $patternSource,
                 'sent'             => $counts['sent'],
                 'failed'           => $counts['failed'],
                 'skipped'          => $counts['skipped'],
