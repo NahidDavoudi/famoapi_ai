@@ -7,7 +7,7 @@ use App\Core\PhoneNumber;
 
 class User
 {
-    public const VALID_ROLES = ['admin', 'supporter', 'student', 'teacher'];
+    public const VALID_ROLES = ['admin', 'supporter', 'student', 'teacher', 'internal_manager'];
 
     private const ALLOWED_CREATE_COLUMNS = [
         'id',

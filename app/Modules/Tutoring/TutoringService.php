@@ -51,9 +51,14 @@ class TutoringService
     /**
      * @return array<int, array<string, mixed>>
      */
-    public function students(?string $query): array
+    public function students(object $user, ?string $query): array
     {
-        return Tutoring::searchStudents(trim((string) $query));
+        $trimmed = trim((string) $query);
+        if (strtolower((string) ($user->role ?? '')) === 'teacher') {
+            return Tutoring::searchStudents($trimmed, IranDay::today());
+        }
+
+        return Tutoring::searchStudents($trimmed);
     }
 
     /**
@@ -81,18 +86,44 @@ class TutoringService
             }
         }
 
+        if (!Tutoring::isActiveStudent($studentId)) {
+            throw new ApiException('دانش‌آموز فعال یافت نشد', 422, 'VALIDATION_ERROR');
+        }
+
+        $today = IranDay::today();
+        $instructorId = (int) ($classroom['instructor_id'] ?? $this->resolveInstructorId($user, $data));
+        if (strtolower((string) ($user->role ?? '')) === 'teacher') {
+            if (!$this->isStudentAllowedForTeacher($instructorId, $studentId, $today)) {
+                throw new ApiException('این دانش‌آموز در لیست مجاز امروز نیست', 403, 'FORBIDDEN');
+            }
+        }
+
+        if (Tutoring::hasOpenSessionWithOtherInstructor($studentId, $instructorId)) {
+            throw new ApiException('این دانش‌آموز هم‌اکنون در کلاس مدرس دیگری جلسه باز دارد', 409, 'CONFLICT');
+        }
+
         $enteredAt = $this->normalizeTime($data['entered_at'] ?? $data['started_at'] ?? null) ?? IranDay::nowUtc();
 
         $session = Tutoring::startSession(
             $classroom['id'],
             $studentId,
-            IranDay::today(),
+            $today,
             $enteredAt,
             (int) ($user->sub ?? 0),
             $clientUuid
         );
 
         return ['session' => $session, 'created' => true];
+    }
+
+    /**
+     * Determines whether the student is in this teacher's allowed list for the given day.
+     * Currently checks today's active present daily_attendance; isolated here so it can
+     * later be replaced by a referral/assignment table without changing callers.
+     */
+    private function isStudentAllowedForTeacher(int $instructorId, int $studentId, string $date): bool
+    {
+        return Tutoring::isStudentPresentOnDate($studentId, $date);
     }
 
     /**
@@ -232,6 +263,18 @@ class TutoringService
         }
 
         $instructorId = $this->resolveInstructorId($user, $data);
+
+        if (!empty($data['classroom_id']) && (int) $data['classroom_id'] > 0) {
+            $requested = Tutoring::classroomById((int) $data['classroom_id']);
+            if ($requested === null || !$requested['is_active']) {
+                throw new ApiException('کلاس درس یافت نشد', 404, 'NOT_FOUND');
+            }
+            if ((int) $requested['instructor_id'] !== $instructorId) {
+                throw new ApiException('دسترسی به کلاس مدرس دیگر مجاز نیست', 403, 'FORBIDDEN');
+            }
+            return $requested;
+        }
+
         $classroom = Tutoring::classroomForInstructor($instructorId);
         if ($classroom === null) {
             throw new ApiException('کلاس درس یافت نشد', 404, 'NOT_FOUND');

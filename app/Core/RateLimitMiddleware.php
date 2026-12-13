@@ -149,7 +149,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
         $role = is_object($decoded) && isset($decoded->role) ? strtolower(trim((string) $decoded->role)) : 'student';
 
         $window = $this->windowSeconds ?? (int) ($cfg['api_auth_window'] ?? 60);
-        $staffRoles = ['admin', 'supporter', 'teacher'];
+        $staffRoles = ['admin', 'supporter', 'teacher', 'internal_manager'];
         $max = $this->maxAttempts ?? (
             in_array($role, $staffRoles, true)
                 ? (int) ($cfg['api_staff_max'] ?? 300)

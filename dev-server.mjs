@@ -4364,7 +4364,8 @@ export function handleTutoringClassroomEndpoint(ctx, method, urlObj, body = {}, 
     };
   }
 
-  const allowedRoles = ['admin', 'supporter', 'teacher'];
+  const isWriteMethod = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+  const allowedRoles = isWriteMethod ? ['admin'] : ['admin', 'supporter', 'teacher'];
   if (!allowedRoles.includes(authUser.role)) {
     return {
       status: 403,
@@ -4372,7 +4373,10 @@ export function handleTutoringClassroomEndpoint(ctx, method, urlObj, body = {}, 
         success: false,
         data: null,
         pagination: null,
-        error: { code: 'FORBIDDEN', message: 'شما مجوز دسترسی به این بخش را ندارید' },
+        error: {
+          code: 'FORBIDDEN',
+          message: isWriteMethod ? 'دسترسی محدود به مدیران' : 'شما مجوز دسترسی به این بخش را ندارید',
+        },
       },
     };
   }

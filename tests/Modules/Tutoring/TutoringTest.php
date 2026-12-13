@@ -117,11 +117,28 @@ class TutoringTest extends TestCase
         return $request->withCookieParams(['famo_jwt' => $token]);
     }
 
+    private function markPresentToday(int $studentId, string $status = 'present', bool $removed = false): int
+    {
+        $stmt = $this->db->prepare(
+            'INSERT INTO daily_attendance (attendance_date, student_id, status, removed_at, created_at, updated_at)
+             VALUES (:date, :student_id, :status, :removed_at, NOW(), NOW())'
+        );
+        $stmt->execute([
+            'date'       => IranDay::today(),
+            'student_id' => $studentId,
+            'status'     => $status,
+            'removed_at' => $removed ? IranDay::nowUtc() : null,
+        ]);
+
+        return (int) $this->db->lastInsertId();
+    }
+
     public function testMeReturnsClassroomStatusAndOpenSession(): void
     {
         $teacher = $this->seedTeacher();
         $classroomId = $this->seedClassroom($teacher['instructor_id']);
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Me']);
+        $this->markPresentToday($studentId);
 
         $status = $this->handleRequest(
             $this->teacherRequest('PUT', '/api/v1/tutoring/status', $teacher, ['status' => 'ready'])
@@ -251,9 +268,12 @@ class TutoringTest extends TestCase
         $this->assertJsonResponse($response, 422, null, 'VALIDATION_ERROR');
     }
 
-    public function testStudentsSearchFiltersActiveStudents(): void
+    public function testStudentsSearchFiltersActivePresentStudentsForTeacherAndAllActiveForAdmin(): void
     {
-        $activeId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Ali']);
+        $presentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Ali']);
+        $notPresentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_NotPresent']);
+        $absentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Absent']);
+        $removedId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Removed']);
         $inactiveId = $this->seedStudent([
             'field' => self::FIELD,
             'name' => 'TUT_TST_Inactive',
@@ -261,20 +281,36 @@ class TutoringTest extends TestCase
         ]);
         $this->db->exec("UPDATE students SET is_active = 0 WHERE id = {$inactiveId}");
 
+        $this->markPresentToday($presentId, 'present', false);
+        $this->markPresentToday($absentId, 'absent', false);
+        $this->markPresentToday($removedId, 'present', true);
+        $this->markPresentToday($inactiveId, 'present', false);
+
         $teacher = $this->seedTeacher();
 
-        $response = $this->handleRequest(
+        $teacherRes = $this->handleRequest(
             $this->teacherRequest('GET', '/api/v1/tutoring/students', $teacher, [], ['q' => 'TUT_TST'])
         );
-        $data = $this->assertJsonResponse($response, 200);
+        $teacherData = $this->assertJsonResponse($teacherRes, 200);
 
-        $this->assertIsArray($data['data']);
-        $this->assertNull($data['pagination']);
-        $this->assertCount(1, $data['data']);
-        $this->assertSame($activeId, $data['data'][0]['id']);
-        $this->assertArrayHasKey('name', $data['data'][0]);
-        $this->assertArrayHasKey('grade', $data['data'][0]);
-        $this->assertArrayHasKey('field', $data['data'][0]);
+        $this->assertIsArray($teacherData['data']);
+        $this->assertNull($teacherData['pagination']);
+        $this->assertCount(1, $teacherData['data']);
+        $this->assertSame($presentId, $teacherData['data'][0]['id']);
+        $this->assertArrayHasKey('name', $teacherData['data'][0]);
+        $this->assertArrayHasKey('grade', $teacherData['data'][0]);
+        $this->assertArrayHasKey('field', $teacherData['data'][0]);
+
+        // Admin keeps existing behavior: returns all active students regardless of today's attendance
+        $adminReq = $this->adminRequest('GET', '/api/v1/tutoring/students')
+            ->withQueryParams(['q' => 'TUT_TST']);
+        $adminRes = $this->handleRequest($adminReq);
+        $adminData = $this->assertJsonResponse($adminRes, 200);
+        $adminIds = array_column($adminData['data'], 'id');
+        sort($adminIds);
+        $expectedAdminIds = [$presentId, $notPresentId, $absentId, $removedId];
+        sort($expectedAdminIds);
+        $this->assertSame($expectedAdminIds, $adminIds);
     }
 
     public function testStudentsSearchByPhone(): void
@@ -284,6 +320,7 @@ class TutoringTest extends TestCase
             'name' => 'TUT_TST_PhoneSearch',
             'phone' => '09120000009',
         ]);
+        $this->markPresentToday($studentId);
         $teacher = $this->seedTeacher();
 
         $response = $this->handleRequest(
@@ -300,6 +337,7 @@ class TutoringTest extends TestCase
         $teacher = $this->seedTeacher();
         $classroomId = $this->seedClassroom($teacher['instructor_id']);
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Start']);
+        $this->markPresentToday($studentId);
         $uuid = '22222222-2222-2222-2222-222222222222';
 
         $first = $this->handleRequest(
@@ -361,6 +399,7 @@ class TutoringTest extends TestCase
         $teacher = $this->seedTeacher();
         $this->seedClassroom($teacher['instructor_id']);
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Time']);
+        $this->markPresentToday($studentId);
 
         $response = $this->handleRequest(
             $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, [
@@ -378,6 +417,7 @@ class TutoringTest extends TestCase
         $teacher = $this->seedTeacher();
         $this->seedClassroom($teacher['instructor_id']);
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Duplicate']);
+        $this->markPresentToday($studentId);
 
         $first = $this->handleRequest(
             $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, ['student_id' => $studentId])
@@ -407,11 +447,59 @@ class TutoringTest extends TestCase
         $this->assertJsonResponse($response, 422, null, 'VALIDATION_ERROR');
     }
 
+    public function testStartSessionRejectsUnknownOrInactiveStudentWith422(): void
+    {
+        $teacher = $this->seedTeacher();
+        $classroomId = $this->seedClassroom($teacher['instructor_id']);
+
+        $unknown = $this->handleRequest(
+            $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, ['student_id' => 999999999])
+        );
+        $this->assertJsonResponse($unknown, 422, null, 'VALIDATION_ERROR');
+
+        $inactiveId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_InactiveStart']);
+        $this->db->exec("UPDATE students SET is_active = 0 WHERE id = {$inactiveId}");
+        $this->markPresentToday($inactiveId);
+
+        $inactiveByTeacher = $this->handleRequest(
+            $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, ['student_id' => $inactiveId])
+        );
+        $this->assertJsonResponse($inactiveByTeacher, 422, null, 'VALIDATION_ERROR');
+
+        $inactiveByAdmin = $this->handleRequest(
+            $this->adminRequest('POST', '/api/v1/tutoring/sessions', [
+                'classroom_id' => $classroomId,
+                'student_id'   => $inactiveId,
+            ], ['Origin' => 'http://localhost'])
+        );
+        $this->assertJsonResponse($inactiveByAdmin, 422, null, 'VALIDATION_ERROR');
+    }
+
+    public function testTeacherCannotStartSessionForStudentNotPresentToday(): void
+    {
+        $teacher = $this->seedTeacher();
+        $this->seedClassroom($teacher['instructor_id']);
+
+        $noAttendanceId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_NoAtt']);
+        $resNoAtt = $this->handleRequest(
+            $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, ['student_id' => $noAttendanceId])
+        );
+        $this->assertJsonResponse($resNoAtt, 403, null, 'FORBIDDEN');
+
+        $removedAttendanceId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_RemovedAtt']);
+        $this->markPresentToday($removedAttendanceId, 'present', true);
+        $resRemoved = $this->handleRequest(
+            $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, ['student_id' => $removedAttendanceId])
+        );
+        $this->assertJsonResponse($resRemoved, 403, null, 'FORBIDDEN');
+    }
+
     public function testEndSessionClosesOpenSession(): void
     {
         $teacher = $this->seedTeacher();
         $this->seedClassroom($teacher['instructor_id']);
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_End']);
+        $this->markPresentToday($studentId);
 
         $started = $this->handleRequest(
             $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, ['student_id' => $studentId])
@@ -440,6 +528,7 @@ class TutoringTest extends TestCase
         $owner = $this->seedTeacher();
         $this->seedClassroom($owner['instructor_id']);
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Owner']);
+        $this->markPresentToday($studentId);
 
         $started = $this->handleRequest(
             $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $owner, ['student_id' => $studentId])
@@ -465,6 +554,7 @@ class TutoringTest extends TestCase
             'name' => 'TUT_TST_Board',
             'grade' => 11,
         ]);
+        $this->markPresentToday($studentId);
 
         $this->handleRequest(
             $this->teacherRequest('PUT', '/api/v1/tutoring/status', $teacher, ['status' => 'ready'])
@@ -495,6 +585,7 @@ class TutoringTest extends TestCase
         $teacher = $this->seedTeacher();
         $classroomId = $this->seedClassroom($teacher['instructor_id']);
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_Since']);
+        $this->markPresentToday($studentId);
 
         $this->handleRequest(
             $this->teacherRequest('POST', '/api/v1/tutoring/sessions', $teacher, ['student_id' => $studentId])
@@ -548,8 +639,25 @@ class TutoringTest extends TestCase
         $this->assertNotNull($endedData['data']['ended_at']);
     }
 
-    public function testStaffCanCreateAndDeleteClassroomColumns(): void
+    public function testOnlyAdminCanMutateClassroomColumnsWhileStaffCanRead(): void
     {
+        $teacher = $this->seedTeacher();
+
+        // Teacher and supporter cannot create classrooms
+        $teacherCreate = $this->handleRequest(
+            $this->teacherRequest('POST', '/api/v1/tutoring/classrooms', $teacher, [
+                'name' => 'TUT_TST_ForbiddenTeacher',
+            ])
+        );
+        $this->assertJsonResponse($teacherCreate, 403, null, 'FORBIDDEN');
+
+        $supporterCreate = $this->handleRequest(
+            $this->supporterRequest('POST', '/api/v1/tutoring/classrooms', [
+                'name' => 'TUT_TST_ForbiddenSupporter',
+            ], ['Origin' => 'http://localhost'])
+        );
+        $this->assertJsonResponse($supporterCreate, 403, null, 'FORBIDDEN');
+
         $created = $this->handleRequest(
             $this->adminRequest('POST', '/api/v1/tutoring/classrooms', [
                 'name'         => 'TUT_TST_Column 1',
@@ -564,20 +672,43 @@ class TutoringTest extends TestCase
         $this->assertSame('TUT_TST_Dr_Mohammadi', $createdData['data']['teacher_name']);
         $this->assertSame('تجربی', $createdData['data']['field']);
 
+        // Staff (supporter & teacher) can still read GET endpoints
         $board = $this->handleRequest($this->supporterRequest('GET', '/api/v1/tutoring/board'));
         $boardData = $this->assertJsonResponse($board, 200);
         $entry = $this->findBoardEntry($boardData['data'], $classroomId);
         $this->assertNotNull($entry);
         $this->assertSame('TUT_TST_Dr_Mohammadi', $entry['teacher_name']);
 
-        // Update classroom configuration as teacher
-        $teacher = $this->seedTeacher();
-        $updated = $this->handleRequest(
+        $listAsTeacher = $this->handleRequest($this->teacherRequest('GET', '/api/v1/tutoring/classrooms', $teacher));
+        $this->assertJsonResponse($listAsTeacher, 200);
+
+        // Non-admin cannot PUT, PATCH, or DELETE classrooms
+        $teacherPut = $this->handleRequest(
             $this->teacherRequest('PUT', "/api/v1/tutoring/classrooms/{$classroomId}", $teacher, [
+                'name' => 'TUT_TST_Blocked',
+            ])
+        );
+        $this->assertJsonResponse($teacherPut, 403, null, 'FORBIDDEN');
+
+        $supporterPatch = $this->handleRequest(
+            $this->supporterRequest('PATCH', "/api/v1/tutoring/classrooms/{$classroomId}", [
+                'name' => 'TUT_TST_Blocked',
+            ], ['Origin' => 'http://localhost'])
+        );
+        $this->assertJsonResponse($supporterPatch, 403, null, 'FORBIDDEN');
+
+        $teacherDelete = $this->handleRequest(
+            $this->teacherRequest('DELETE', "/api/v1/tutoring/classrooms/{$classroomId}", $teacher)
+        );
+        $this->assertJsonResponse($teacherDelete, 403, null, 'FORBIDDEN');
+
+        // Admin can update and delete classroom configuration
+        $updated = $this->handleRequest(
+            $this->adminRequest('PUT', "/api/v1/tutoring/classrooms/{$classroomId}", [
                 'name'         => 'TUT_TST_Column 1 Renamed',
                 'teacher_name' => 'TUT_TST_Dr_Hosseini',
                 'field'        => 'ریاضی',
-            ])
+            ], ['Origin' => 'http://localhost'])
         );
         $updatedData = $this->assertJsonResponse($updated, 200);
         $this->assertSame('TUT_TST_Column 1 Renamed', $updatedData['data']['name']);
@@ -595,7 +726,7 @@ class TutoringTest extends TestCase
 
         // Verify classroom configuration audit logs recorded created, updated, and deleted events
         $auditRes = $this->handleRequest(
-            $this->adminRequest('GET', "/api/v1/tutoring/classrooms/{$classroomId}/audit-logs")
+            $this->supporterRequest('GET', "/api/v1/tutoring/classrooms/{$classroomId}/audit-logs")
         );
         $auditData = $this->assertJsonResponse($auditRes, 200);
         $this->assertCount(3, $auditData['data']);
@@ -604,8 +735,7 @@ class TutoringTest extends TestCase
         $this->assertSame('admin', $auditData['data'][0]['actor_role']);
 
         $this->assertSame('updated', $auditData['data'][1]['action']);
-        $this->assertSame($teacher['user_id'], $auditData['data'][1]['actor_user_id']);
-        $this->assertSame($teacher['instructor_id'], $auditData['data'][1]['actor_instructor_id']);
+        $this->assertSame(1, $auditData['data'][1]['actor_user_id']);
         $this->assertSame('TUT_TST_Column 1', $auditData['data'][1]['changes']['diff']['name']['from']);
         $this->assertSame('TUT_TST_Column 1 Renamed', $auditData['data'][1]['changes']['diff']['name']['to']);
 

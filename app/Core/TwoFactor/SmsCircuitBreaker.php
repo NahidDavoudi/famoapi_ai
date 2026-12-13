@@ -17,8 +17,8 @@ final class SmsCircuitBreaker
     public const FAILURE_THRESHOLD = 3;
     public const OPEN_SECONDS = 600;
 
-    private const REDIS_FAILURES_KEY = '2fa:cb:sms:failures';
-    private const REDIS_OPEN_UNTIL_KEY = '2fa:cb:sms:open_until';
+    private const REDIS_FAILURES_KEY = '2fa:cb:sms:v2:failures';
+    private const REDIS_OPEN_UNTIL_KEY = '2fa:cb:sms:v2:open_until';
 
     private static ?string $statePathOverride = null;
     /** @var (callable(): int)|null */
@@ -148,7 +148,7 @@ final class SmsCircuitBreaker
             return self::$statePathOverride;
         }
 
-        return dirname(__DIR__, 3) . '/storage/logs/sms_2fa_circuit_breaker.json';
+        return dirname(__DIR__, 3) . '/storage/logs/sms_2fa_circuit_breaker_v2.json';
     }
 
     /** @return array{failures: int, open_until: int} */

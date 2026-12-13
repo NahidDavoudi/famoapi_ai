@@ -79,7 +79,12 @@ class AttendanceController
         }
 
         try {
-            return $this->ok($response, $this->service->upsertEntry($body));
+            $user = $request->getAttribute('user');
+            $actorUserId = (is_object($user) && isset($user->sub) && (int) $user->sub > 0)
+                ? (int) $user->sub
+                : null;
+
+            return $this->ok($response, $this->service->upsertEntry($body, $actorUserId));
         } catch (ApiException $e) {
             return $this->fail($response, $e);
         }

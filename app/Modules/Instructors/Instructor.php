@@ -36,16 +36,18 @@ class Instructor
     {
         $db = Database::getConnection();
         $stmt = $db->prepare(
-            'INSERT INTO instructors (name, title, description, image_url, initial_letter, display_order)
-             VALUES (:name, :title, :description, :image_url, :initial_letter, :display_order)'
+            'INSERT INTO instructors (name, phone, title, description, image_url, initial_letter, display_order, is_active)
+             VALUES (:name, :phone, :title, :description, :image_url, :initial_letter, :display_order, :is_active)'
         );
         $stmt->execute([
             'name'           => $data['name'],
-            'title'          => $data['title'] ?? null,
+            'phone'          => $data['phone'] ?? null,
+            'title'          => $data['title'] ?? 'مدرس',
             'description'    => $data['description'] ?? null,
             'image_url'      => $data['image_url'] ?? null,
             'initial_letter' => $data['initial_letter'],
             'display_order'  => $data['display_order'] ?? 0,
+            'is_active'      => isset($data['is_active']) ? ((int) (bool) $data['is_active']) : 1,
         ]);
         return (int) $db->lastInsertId();
     }
@@ -54,7 +56,7 @@ class Instructor
     {
         $sets = [];
         $params = ['id' => $id];
-        $allowed = ['name', 'title', 'description', 'image_url', 'initial_letter', 'display_order'];
+        $allowed = ['name', 'phone', 'title', 'description', 'image_url', 'initial_letter', 'display_order', 'is_active'];
 
         foreach ($allowed as $field) {
             if (array_key_exists($field, $data)) {
@@ -63,7 +65,9 @@ class Instructor
             }
         }
 
-        if (empty($sets)) return 0;
+        if (empty($sets)) {
+            return 0;
+        }
 
         $stmt = Database::getConnection()->prepare('UPDATE instructors SET ' . implode(', ', $sets) . ' WHERE id = :id');
         $stmt->execute($params);

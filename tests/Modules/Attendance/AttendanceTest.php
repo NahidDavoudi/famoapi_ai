@@ -117,6 +117,7 @@ class AttendanceTest extends TestCase
 
         $row = $this->fetchOne('daily_attendance', ['attendance_date' => self::DATE, 'student_id' => $studentId]);
         $this->assertNotNull($row['removed_at']);
+        $this->assertSame(2, (int) $row['removed_by']);
 
         $response = $this->handleRequest(
             $this->supporterRequest('GET', '/api/v1/attendance?date=' . self::DATE . '&field=' . self::FIELD)
@@ -125,6 +126,37 @@ class AttendanceTest extends TestCase
         $this->assertCount(1, $data['data']['entries']);
         $this->assertNull($data['data']['entries'][0]['id']);
         $this->assertNull($data['data']['entries'][0]['status']);
+    }
+
+    public function testUpsertRemovedTrueRecordsRemovedByAndRestoreClearsIt(): void
+    {
+        $studentId = $this->seedAttendanceStudent('Removed By Student');
+
+        // Direct insert with removed=true as admin (user id 1)
+        $removed = $this->handleRequest(
+            $this->adminRequest('PUT', '/api/v1/attendance/entries', [
+                'date' => self::DATE,
+                'student_id' => $studentId,
+                'removed' => true,
+            ], ['Origin' => 'http://localhost'])
+        );
+        $this->assertJsonResponse($removed, 200);
+
+        $row = $this->fetchOne('daily_attendance', ['attendance_date' => self::DATE, 'student_id' => $studentId]);
+        $this->assertNotNull($row['removed_at']);
+        $this->assertSame(1, (int) $row['removed_by']);
+
+        // Restoring with removed=false clears removed_at and removed_by
+        $restored = $this->handleRequest($this->supporterWrite('PUT', '/api/v1/attendance/entries', [
+            'date' => self::DATE,
+            'student_id' => $studentId,
+            'removed' => false,
+        ]));
+        $this->assertJsonResponse($restored, 200);
+
+        $rowAfter = $this->fetchOne('daily_attendance', ['attendance_date' => self::DATE, 'student_id' => $studentId]);
+        $this->assertNull($rowAfter['removed_at']);
+        $this->assertNull($rowAfter['removed_by']);
     }
 
     public function testUpsertUnknownStudentReturns404(): void
@@ -228,6 +260,30 @@ class AttendanceTest extends TestCase
             ])
         );
         $this->assertJsonResponse($response, 404, null, 'NOT_FOUND');
+    }
+
+    public function testSetTimeOnRemovedRowReturns404AndDoesNotUpdateTimestamp(): void
+    {
+        $studentId = $this->seedAttendanceStudent('Removed Time Student');
+        $entryId = $this->upsertPresent($studentId);
+
+        $removed = $this->handleRequest($this->supporterWrite('PUT', '/api/v1/attendance/entries', [
+            'date' => self::DATE,
+            'student_id' => $studentId,
+            'removed' => true,
+        ]));
+        $this->assertJsonResponse($removed, 200);
+
+        $response = $this->handleRequest(
+            $this->supporterWrite('PATCH', "/api/v1/attendance/{$entryId}/times", [
+                'field' => 'arrived_at',
+                'value' => 'now',
+            ])
+        );
+        $this->assertJsonResponse($response, 404, null, 'NOT_FOUND');
+
+        $row = $this->fetchOne('daily_attendance', ['id' => $entryId]);
+        $this->assertNull($row['arrived_at']);
     }
 
     public function testAddGuestAppearsInList(): void

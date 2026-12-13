@@ -66,6 +66,16 @@ use App\Modules\Curriculum\CurriculumController;
 use App\Modules\Exams\ExamSessionController;
 use App\Modules\Lernito\LernitoController;
 use App\Modules\Tuition\TuitionController;
+use App\Modules\InternalManagers\InternalManagerController;
+use App\Modules\InternalManagers\InternalManagerService;
+use App\Modules\DailySessions\SessionTemplateController;
+use App\Modules\DailySessions\SessionTemplateService;
+use App\Modules\DailySessions\DailySessionController;
+use App\Modules\DailySessions\DailySessionService;
+use App\Modules\DailySessions\ReferralController;
+use App\Modules\DailySessions\ReferralService;
+use App\Modules\DailySessions\CheckinController;
+use App\Modules\DailySessions\CheckinService;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Slim\App;
@@ -82,6 +92,7 @@ return function (App $app) {
     $smsShareIpLimit = \App\Core\RateLimitMiddleware::forSmsEndpoint('send_sms');
     $requireAdmin = new Authorization('admin');
     $requireSupporter = new Authorization('supporter');
+    $requireInternal = new Authorization('internal');
     $requireTeacher = new Authorization('teacher');
     $requireStaff = new Authorization('staff');
 
@@ -120,6 +131,11 @@ return function (App $app) {
     $curriculumController = new CurriculumController();
     $examSessionController = new ExamSessionController();
     $tuitionController = new TuitionController();
+    $internalManagerController = new InternalManagerController(new InternalManagerService());
+    $sessionTemplateController = new SessionTemplateController(new SessionTemplateService());
+    $dailySessionController = new DailySessionController(new DailySessionService());
+    $referralController = new ReferralController(new ReferralService());
+    $checkinController = new CheckinController(new CheckinService());
     $requireContentAccess = new ContentAccessMiddleware();
 
     // Health
@@ -278,6 +294,8 @@ return function (App $app) {
     $app->patch('/api/v1/instructors/{id:[0-9]+}', [$instructorController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/instructors/{id:[0-9]+}', [$instructorController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/instructors/{id:[0-9]+}', [$instructorController, 'delete'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/instructors/{id:[0-9]+}/account', [$instructorController, 'createAccount'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/instructors/{id:[0-9]+}/account/reset-password', [$instructorController, 'resetAccountPassword'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Supporters (protected)
     $app->get('/api/v1/supporters', [$supporterController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
@@ -467,11 +485,44 @@ return function (App $app) {
     $app->post('/api/v1/tutoring/sessions/{id:[0-9]+}/end', [$tutoringController, 'endSession'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/board', [$tutoringController, 'board'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms', [$tutoringController, 'listClassrooms'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/tutoring/classrooms', [$tutoringController, 'createClassroom'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tutoring/classrooms', [$tutoringController, 'createClassroom'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms/{id:[0-9]+}/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->map(['PUT', 'PATCH'], '/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'updateClassroom'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'deleteClassroom'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'updateClassroom'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'deleteClassroom'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+
+    // Session Templates (weekday templates for daily remedial sessions; admin & internal_manager)
+    $app->get('/api/v1/session-templates', [$sessionTemplateController, 'list'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/session-templates', [$sessionTemplateController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/session-templates/{id:[0-9]+}', [$sessionTemplateController, 'get'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/session-templates/{id:[0-9]+}', [$sessionTemplateController, 'update'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/session-templates/{id:[0-9]+}', [$sessionTemplateController, 'delete'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+
+    // Daily Remedial Sessions, Referrals & Check-ins (internal_manager + admin)
+    $app->post('/api/v1/daily-sessions', [$dailySessionController, 'openOrGet'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/daily-sessions/{id:[0-9]+}/board', [$dailySessionController, 'board'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/students', [$dailySessionController, 'addStudent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/daily-sessions/{id:[0-9]+}/students/{student_id:[0-9]+}', [$dailySessionController, 'removeStudent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/classrooms', [$dailySessionController, 'addClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/daily-sessions/{id:[0-9]+}/classrooms/{classroom_id:[0-9]+}', [$dailySessionController, 'removeClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/referrals', [$referralController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/referrals/{id:[0-9]+}/cancel', [$referralController, 'cancel'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/close', [$dailySessionController, 'close'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/daily-sessions/{id:[0-9]+}/checkin-qr', [$checkinController, 'getQr'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/checkins/manual', [$checkinController, 'manualCheckin'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+
+    // Teacher Panel: QR Check-in & Own Referrals (teacher + admin)
+    $app->post('/api/v1/checkin', [$checkinController, 'checkinQr'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/teacher/referrals', [$referralController, 'teacherReferrals'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/referrals/{id:[0-9]+}/start', [$referralController, 'start'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/referrals/{id:[0-9]+}/end', [$referralController, 'end'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+
+    // Admin Teacher Check-ins Report & Internal Manager Accounts (admin only)
+    $app->get('/api/v1/checkins', [$checkinController, 'list'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/internal-managers', [$internalManagerController, 'list'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/internal-managers', [$internalManagerController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/admin/internal-managers/{id:[0-9]+}', [$internalManagerController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/internal-managers/{id:[0-9]+}/reset-password', [$internalManagerController, 'resetPassword'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Admin activity logs (monitor actions of admins, supporters, and teachers)
     $app->get('/api/v1/admin/activity-logs', [$activityLogController, 'list'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);

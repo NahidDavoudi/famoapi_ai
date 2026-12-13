@@ -19,9 +19,11 @@ class Tutoring
     public static function classroomForInstructor(int $instructorId): ?array
     {
         $stmt = Database::getConnection()->prepare(
-            'SELECT id, name, sort_order, is_active
+            'SELECT id, name, instructor_id, sort_order, is_active
                FROM tutoring_classrooms
               WHERE instructor_id = :instructor_id
+                AND is_active = 1
+              ORDER BY sort_order ASC, id ASC
               LIMIT 1'
         );
         $stmt->execute(['instructor_id' => $instructorId]);
@@ -34,10 +36,63 @@ class Tutoring
         return [
             'id'            => (int) $row['id'],
             'name'          => $row['name'],
-            'instructor_id' => isset($row['instructor_id']) ? (int) $row['instructor_id'] : $instructorId,
+            'instructor_id' => (int) $row['instructor_id'],
             'sort_order'    => (int) $row['sort_order'],
             'is_active'     => (bool) $row['is_active'],
         ];
+    }
+
+    /**
+     * All active classrooms owned by an instructor.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function classroomsForInstructor(int $instructorId): array
+    {
+        $stmt = Database::getConnection()->prepare(
+            'SELECT id, name, instructor_id, sort_order, is_active
+               FROM tutoring_classrooms
+              WHERE instructor_id = :instructor_id
+                AND is_active = 1
+              ORDER BY sort_order ASC, id ASC'
+        );
+        $stmt->execute(['instructor_id' => $instructorId]);
+
+        $items = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $items[] = [
+                'id'            => (int) $row['id'],
+                'name'          => $row['name'],
+                'instructor_id' => (int) $row['instructor_id'],
+                'sort_order'    => (int) $row['sort_order'],
+                'is_active'     => (bool) $row['is_active'],
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * Checks whether the student currently has an open tutoring session
+     * in a classroom belonging to a DIFFERENT instructor.
+     */
+    public static function hasOpenSessionWithOtherInstructor(int $studentId, int $instructorId): bool
+    {
+        $stmt = Database::getConnection()->prepare(
+            'SELECT 1
+               FROM tutoring_sessions s
+               INNER JOIN tutoring_classrooms c ON c.id = s.classroom_id
+              WHERE s.student_id = :student_id
+                AND s.ended_at IS NULL
+                AND c.instructor_id != :instructor_id
+              LIMIT 1'
+        );
+        $stmt->execute([
+            'student_id'    => $studentId,
+            'instructor_id' => $instructorId,
+        ]);
+
+        return $stmt->fetchColumn() !== false;
     }
 
     /**
@@ -92,9 +147,8 @@ class Tutoring
     }
 
     /**
-     * Create or reactivate a tutoring classroom column.
-     * If instructor_id is not provided, resolves or creates an instructor record
-     * so uq_classroom_instructor and board joins work without schema changes.
+     * Create a tutoring classroom column. One instructor may own multiple classrooms
+     * (e.g. ادبیات and عربی).
      *
      * @param array<string, mixed> $data
      * @return array<string, mixed>
@@ -133,41 +187,7 @@ class Tutoring
                     throw new ApiException('مدرس مورد نظر یافت نشد', 404, 'NOT_FOUND');
                 }
             } else {
-                $instructorId = self::resolveOrCreateInstructorForClassroom($db, $teacherName, $name, $field);
-            }
-
-            $existingStmt = $db->prepare(
-                'SELECT id, is_active FROM tutoring_classrooms WHERE instructor_id = :instructor_id LIMIT 1'
-            );
-            $existingStmt->execute(['instructor_id' => $instructorId]);
-            $existingRoom = $existingStmt->fetch();
-
-            if ($existingRoom !== false) {
-                if ((int) $existingRoom['is_active'] === 0) {
-                    $roomId = (int) $existingRoom['id'];
-                    $before = self::classroomDetailById($roomId);
-                    $upd = $db->prepare(
-                        'UPDATE tutoring_classrooms
-                            SET name = :name, sort_order = :sort_order, is_active = 1
-                          WHERE id = :id'
-                    );
-                    $upd->execute([
-                        'name'       => $name,
-                        'sort_order' => $sortOrder,
-                        'id'         => $roomId,
-                    ]);
-                    if ($teacherName !== '' || $field !== '') {
-                        self::updateInstructorMetadata($db, $instructorId, $teacherName, $field);
-                    }
-                    $after = self::classroomDetailById($roomId);
-                    self::recordClassroomAuditLog($db, $roomId, $instructorId, $actor, 'reactivated', $before, $after);
-                    $db->commit();
-                    return $after;
-                }
-
-                // Active classroom already exists for this instructor_id: create a dedicated instructor entry
-                // so a new classroom column can always be added without hitting uq_classroom_instructor.
-                $instructorId = self::createDedicatedInstructor($db, $teacherName !== '' ? $teacherName : $name, $field);
+                $instructorId = self::resolveOrCreateInstructorForClassroom($db, $teacherName !== '' ? $teacherName : $name, $field);
             }
 
             $ins = $db->prepare(
@@ -520,19 +540,34 @@ class Tutoring
 
     /**
      * Active students matching a name/phone fragment.
+     * When $presentDate is provided, restricts results to students who are marked
+     * present on that date in daily_attendance with removed_at IS NULL.
      *
      * @return array<int, array<string, mixed>>
      */
-    public static function searchStudents(string $query): array
+    public static function searchStudents(string $query, ?string $presentDate = null): array
     {
-        $sql = 'SELECT id, name, grade, field FROM students WHERE is_active = 1';
         $params = [];
+        if ($presentDate !== null) {
+            $sql = "SELECT DISTINCT s.id, s.name, s.grade, s.field
+                      FROM students s
+                      INNER JOIN daily_attendance a
+                         ON a.student_id = s.id
+                        AND a.attendance_date = :attendance_date
+                        AND a.status = 'present'
+                        AND a.removed_at IS NULL
+                     WHERE s.is_active = 1";
+            $params['attendance_date'] = $presentDate;
+        } else {
+            $sql = 'SELECT s.id, s.name, s.grade, s.field FROM students s WHERE s.is_active = 1';
+        }
+
         if ($query !== '') {
-            $sql .= ' AND (name LIKE :name_q OR phone LIKE :phone_q)';
+            $sql .= ' AND (s.name LIKE :name_q OR s.phone LIKE :phone_q)';
             $params['name_q'] = '%' . $query . '%';
             $params['phone_q'] = '%' . $query . '%';
         }
-        $sql .= ' ORDER BY name ASC, id ASC';
+        $sql .= ' ORDER BY s.name ASC, s.id ASC';
 
         $stmt = Database::getConnection()->prepare($sql);
         $stmt->execute($params);
@@ -548,6 +583,21 @@ class Tutoring
         }
 
         return $students;
+    }
+
+    public static function isActiveStudent(int $studentId): bool
+    {
+        $stmt = Database::getConnection()->prepare(
+            'SELECT 1 FROM students WHERE id = :id AND is_active = 1 LIMIT 1'
+        );
+        $stmt->execute(['id' => $studentId]);
+
+        return $stmt->fetchColumn() !== false;
+    }
+
+    public static function isStudentPresentOnDate(int $studentId, string $date): bool
+    {
+        return self::findPresentAttendanceId($date, $studentId) !== null;
     }
 
     /**
@@ -612,7 +662,7 @@ class Tutoring
             }
 
             if (str_contains($e->getMessage(), 'uq_sess_one_open_per_student')) {
-                throw new ApiException('این دانش‌آموز در حال حاضر یک جلسه باز دارد', 409, 'CONFLICT');
+                throw new ApiException('این دانش‌آموز در حال حاضر در این کلاس یک جلسه باز دارد', 409, 'CONFLICT');
             }
 
             throw $e;
@@ -835,19 +885,11 @@ class Tutoring
     private static function resolveOrCreateInstructorForClassroom(
         PDO $db,
         string $teacherName,
-        string $classroomName,
         string $field
     ): int {
         if ($teacherName !== '') {
-            // Prefer an existing instructor with the same name who does not currently have an active classroom
             $stmt = $db->prepare(
-                'SELECT i.id
-                   FROM instructors i
-                   LEFT JOIN tutoring_classrooms c ON c.instructor_id = i.id
-                  WHERE i.name = :name
-                    AND (c.id IS NULL OR c.is_active = 0)
-                  ORDER BY i.id ASC
-                  LIMIT 1'
+                'SELECT id FROM instructors WHERE name = :name ORDER BY id ASC LIMIT 1'
             );
             $stmt->execute(['name' => $teacherName]);
             $foundId = $stmt->fetchColumn();
@@ -859,11 +901,6 @@ class Tutoring
             }
         }
 
-        return self::createDedicatedInstructor($db, $teacherName, $field);
-    }
-
-    private static function createDedicatedInstructor(PDO $db, string $teacherName, string $field): int
-    {
         $title = $field !== '' ? $field : 'مدرس';
         $initial = $teacherName !== '' ? mb_substr($teacherName, 0, 1) : null;
 

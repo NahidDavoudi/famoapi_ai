@@ -94,7 +94,7 @@ class ActivityLog
         if ($userId > 0) {
             try {
                 $db = Database::getConnection();
-                $stmt = $db->prepare('SELECT id, username, role, linked_id FROM users WHERE id = :id LIMIT 1');
+                $stmt = $db->prepare('SELECT id, full_name, username, role, linked_id FROM users WHERE id = :id LIMIT 1');
                 $stmt->execute([':id' => $userId]);
                 $userRow = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -105,7 +105,7 @@ class ActivityLog
                     if ($resolvedLinkedId === null && isset($userRow['linked_id']) && $userRow['linked_id'] !== null) {
                         $resolvedLinkedId = (int) $userRow['linked_id'];
                     }
-                    $resolvedName = (string) ($userRow['username'] ?? '');
+                    $resolvedName = (string) ($userRow['full_name'] ?? $userRow['username'] ?? '');
                 }
 
                 if ($resolvedLinkedId !== null && $resolvedLinkedId > 0) {
@@ -249,7 +249,7 @@ class ActivityLog
         object $user
     ): void {
         $role = strtolower((string) ($user->role ?? ''));
-        if (!in_array($role, ['admin', 'supporter', 'teacher'], true)) {
+        if (!in_array($role, ['admin', 'supporter', 'teacher', 'internal_manager'], true)) {
             return;
         }
 
@@ -747,6 +747,65 @@ class ActivityLog
             ];
         }
 
+        if ($first === 'admin' && $second === 'internal-managers') {
+            return [
+                'module'      => 'internal_managers',
+                'action'      => $third === 'reset-password' || ($segments[3] ?? '') === 'reset-password' ? 'reset_password' : strtolower($method),
+                'target_type' => 'user',
+                'target_id'   => $extractId($third),
+                'summary'     => 'مدیریت حساب مدیر داخلی',
+            ];
+        }
+
+        if ($first === 'session-templates') {
+            return [
+                'module'      => 'session_templates',
+                'action'      => strtolower($method),
+                'target_type' => 'session_template',
+                'target_id'   => $extractId($second),
+                'summary'     => 'مدیریت الگوی جلسات رفع اشکال',
+            ];
+        }
+
+        if ($first === 'daily-sessions') {
+            if ($third === 'checkins' && ($segments[3] ?? '') === 'manual') {
+                return [
+                    'module'      => 'teacher_checkins',
+                    'action'      => 'manual_checkin',
+                    'target_type' => 'daily_session',
+                    'target_id'   => $second,
+                    'summary'     => sprintf('ثبت دستی ورود مدرس در جلسه روزانه #%s', $second ?? ''),
+                ];
+            }
+            return [
+                'module'      => 'daily_sessions',
+                'action'      => $third ?? strtolower($method),
+                'target_type' => 'daily_session',
+                'target_id'   => $extractId($second),
+                'summary'     => 'عملیات جلسه روزانه رفع اشکال',
+            ];
+        }
+
+        if ($first === 'referrals') {
+            return [
+                'module'      => 'remedial_referrals',
+                'action'      => $third ?? strtolower($method),
+                'target_type' => 'remedial_referral',
+                'target_id'   => $extractId($second),
+                'summary'     => sprintf('تغییر وضعیت ارجاع رفع اشکال #%s', $second ?? ''),
+            ];
+        }
+
+        if ($first === 'checkin') {
+            return [
+                'module'      => 'teacher_checkins',
+                'action'      => 'qr_checkin',
+                'target_type' => 'teacher_checkin',
+                'target_id'   => $extractId(null),
+                'summary'     => 'ثبت ورود مدرس با QR',
+            ];
+        }
+
         return [
             'module'      => $first,
             'action'      => strtolower($method),
@@ -771,7 +830,7 @@ class ActivityLog
 
         if (!empty($filters['role']) && is_string($filters['role'])) {
             $role = strtolower(trim($filters['role']));
-            if (in_array($role, ['admin', 'supporter', 'teacher'], true)) {
+            if (in_array($role, ['admin', 'supporter', 'teacher', 'internal_manager'], true)) {
                 $where[] = 'actor_role = :actor_role';
                 $params[':actor_role'] = $role;
             }
@@ -882,9 +941,10 @@ class ActivityLog
         $todayLogs = (int) $todayStmt->fetchColumn();
 
         $byRole = [
-            'admin'     => 0,
-            'supporter' => 0,
-            'teacher'   => 0,
+            'admin'            => 0,
+            'supporter'        => 0,
+            'teacher'          => 0,
+            'internal_manager' => 0,
         ];
         $roleStmt = $db->query('SELECT actor_role, COUNT(*) AS cnt FROM staff_activity_logs GROUP BY actor_role');
         foreach ($roleStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
@@ -936,7 +996,11 @@ class ActivityLog
             'password',
             'current_password',
             'new_password',
+            'initial_password',
+            'generated_password',
+            'temporary_password',
             'token',
+            'qr_token',
             'challenge_token',
             'code',
             'otp',
@@ -973,10 +1037,11 @@ class ActivityLog
 
         $role = (string) ($row['actor_role'] ?? 'admin');
         $roleLabel = match ($role) {
-            'admin'     => 'ادمین',
-            'supporter' => 'پشتیبان',
-            'teacher'   => 'استاد / مدرس',
-            default     => $role,
+            'admin'            => 'ادمین',
+            'supporter'        => 'پشتیبان',
+            'teacher'          => 'استاد / مدرس',
+            'internal_manager' => 'مدیر داخلی',
+            default            => $role,
         };
 
         return [

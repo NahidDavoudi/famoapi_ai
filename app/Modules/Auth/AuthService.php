@@ -238,7 +238,7 @@ class AuthService
             return $this->admin2fa->initiateChallenge($user, $ip);
         }
 
-        if ($role === 'supporter' || $role === 'teacher') {
+        if ($role === 'supporter' || $role === 'teacher' || $role === 'internal_manager') {
             $rawMobile = !empty($user['phone']) ? (string) $user['phone'] : (string) $user['username'];
             $mobile = PhoneNumber::normalize($rawMobile) ?? $rawMobile;
             $this->enforceSmsRateLimits($mobile, $ip);
@@ -913,7 +913,7 @@ class AuthService
         $phoneChanged = ($normalizedPhone !== $effectiveOldPhone);
 
         $role = (string) ($user['role'] ?? '');
-        $twoFaRoles = ['admin', 'supporter', 'teacher'];
+        $twoFaRoles = ['admin', 'supporter', 'teacher', 'internal_manager'];
 
         if ($phoneChanged && in_array($role, $twoFaRoles, true)) {
             $currentPassword = isset($data['current_password']) && is_string($data['current_password'])
@@ -979,8 +979,8 @@ class AuthService
                     $stmt = $db->prepare('UPDATE students SET name = :name, phone = :phone WHERE id = :id');
                     $stmt->execute(['name' => $fullName, 'phone' => $normalizedPhone, 'id' => $linkedId]);
                 } elseif ($role === 'teacher') {
-                    $stmt = $db->prepare('UPDATE instructors SET name = :name WHERE id = :id');
-                    $stmt->execute(['name' => $fullName, 'id' => $linkedId]);
+                    $stmt = $db->prepare('UPDATE instructors SET name = :name, phone = :phone WHERE id = :id');
+                    $stmt->execute(['name' => $fullName, 'phone' => $normalizedPhone, 'id' => $linkedId]);
                 }
             }
 

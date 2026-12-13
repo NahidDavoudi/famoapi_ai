@@ -279,11 +279,11 @@ test('Phase 1 Step 1 — Auth change-password and profile endpoints (PHP impleme
   assert.match(authSvc, /public function updateProfile\(int \$userId,\s*array \$data\): array/);
   assert.match(authSvc, /INVALID_PASSWORD/);
   assert.match(authSvc, /DUPLICATE_PHONE/);
-  assert.match(authSvc, /\$twoFaRoles = \['admin', 'supporter', 'teacher'\]/);
+  assert.match(authSvc, /\$twoFaRoles = \['admin', 'supporter', 'teacher', 'internal_manager'\]/);
   assert.match(authSvc, /UPDATE admins SET name = :name, phone = :phone WHERE id = :id/);
   assert.match(authSvc, /UPDATE supporters SET name = :name, phone = :phone WHERE id = :id/);
   assert.match(authSvc, /UPDATE students SET name = :name, phone = :phone WHERE id = :id/);
-  assert.match(authSvc, /UPDATE instructors SET name = :name WHERE id = :id/);
+  assert.match(authSvc, /UPDATE instructors SET name = :name, phone = :phone WHERE id = :id/);
   assert.match(routesPhp, /\$app->post\('\/api\/v1\/auth\/change-password',\s*\[\$authController,\s*'changePassword'\]\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
   assert.match(routesPhp, /\$app->put\('\/api\/v1\/auth\/profile',\s*\[\$authController,\s*'updateProfile'\]\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
 
@@ -1322,10 +1322,27 @@ test('Tutoring classrooms endpoints (POST/PUT/DELETE /api/v1/tutoring/classrooms
   assert.match(tutoringCtrlPhp, /public function updateClassroom\(Request \$request, Response \$response, array \$args\): Response/);
   assert.match(tutoringCtrlPhp, /public function deleteClassroom\(Request \$request, Response \$response, array \$args\): Response/);
   assert.match(tutoringCtrlPhp, /public function listClassroomAuditLogs\(Request \$request, Response \$response, array \$args = \[\]\): Response/);
-  assert.match(routesPhp, /\$app->post\('\/api\/v1\/tutoring\/classrooms',\s*\[\$tutoringController,\s*'createClassroom'\]\)->add\(\$requireStaff\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
+  assert.match(routesPhp, /\$app->get\('\/api\/v1\/tutoring\/classrooms',\s*\[\$tutoringController,\s*'listClassrooms'\]\)->add\(\$requireStaff\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
+  assert.match(routesPhp, /\$app->post\('\/api\/v1\/tutoring\/classrooms',\s*\[\$tutoringController,\s*'createClassroom'\]\)->add\(\$requireAdmin\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
   assert.match(routesPhp, /\$app->get\('\/api\/v1\/tutoring\/classrooms\/audit-logs',\s*\[\$tutoringController,\s*'listClassroomAuditLogs'\]\)->add\(\$requireStaff\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
   assert.match(routesPhp, /\$app->get\('\/api\/v1\/tutoring\/classrooms\/\{id:\[0-9\]\+\}\/audit-logs',\s*\[\$tutoringController,\s*'listClassroomAuditLogs'\]\)->add\(\$requireStaff\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
-  assert.match(routesPhp, /\$app->delete\('\/api\/v1\/tutoring\/classrooms\/\{id:\[0-9\]\+\}',\s*\[\$tutoringController,\s*'deleteClassroom'\]\)->add\(\$requireStaff\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
+  assert.match(routesPhp, /\$app->map\(\['PUT',\s*'PATCH'\],\s*'\/api\/v1\/tutoring\/classrooms\/\{id:\[0-9\]\+\}',\s*\[\$tutoringController,\s*'updateClassroom'\]\)->add\(\$requireAdmin\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
+  assert.match(routesPhp, /\$app->delete\('\/api\/v1\/tutoring\/classrooms\/\{id:\[0-9\]\+\}',\s*\[\$tutoringController,\s*'deleteClassroom'\]\)->add\(\$requireAdmin\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/);
+  assert.match(tutoringPhp, /public static function isActiveStudent\(int \$studentId\): bool/);
+  assert.match(tutoringPhp, /public static function isStudentPresentOnDate\(int \$studentId, string \$date\): bool/);
+  assert.match(tutoringPhp, /INNER JOIN daily_attendance a/);
+  assert.match(tutoringSvcPhp, /private function isStudentAllowedForTeacher\(int \$instructorId, int \$studentId, string \$date\): bool/);
+  assert.match(tutoringSvcPhp, /public function students\(object \$user, \?string \$query\): array/);
+  assert.match(tutoringCtrlPhp, /\$this->service->students\(\$this->caller\(\$request\), \$params\['q'\] \?\? null\)/);
+
+  const attendancePhp = fs.readFileSync('app/Modules/Attendance/Attendance.php', 'utf8');
+  const attendanceSvcPhp = fs.readFileSync('app/Modules/Attendance/AttendanceService.php', 'utf8');
+  const attendanceCtrlPhp = fs.readFileSync('app/Modules/Attendance/AttendanceController.php', 'utf8');
+  assert.match(attendancePhp, /removed_by = :removed_by/);
+  assert.match(attendancePhp, /WHERE id = :id AND removed_at IS NULL/);
+  assert.match(attendanceSvcPhp, /public function upsertEntry\(array \$data, \?int \$actorUserId = null\): array/);
+  assert.match(attendanceCtrlPhp, /\$this->service->upsertEntry\(\$body, \$actorUserId\)/);
+
   assert.match(rootSpec, /\/api\/v1\/tutoring\/classrooms:/);
   assert.match(rootSpec, /\/api\/v1\/tutoring\/classrooms\/\{id\}:/);
   assert.match(rootSpec, /\/api\/v1\/tutoring\/classrooms\/audit-logs:/);
@@ -1333,22 +1350,28 @@ test('Tutoring classrooms endpoints (POST/PUT/DELETE /api/v1/tutoring/classrooms
   assert.match(rootSpec, /operationId:\s*tutoringCreateClassroom/);
   assert.match(rootSpec, /operationId:\s*tutoringDeleteClassroom/);
   assert.match(rootSpec, /operationId:\s*tutoringListClassroomAuditLogs/);
+  assert.match(rootSpec, /Allowed roles: `admin` only\./);
   assert.match(rootSpec, /TutoringClassroomAuditLogItem:/);
 
   // 3. Behavioral verification via simulator
   const ctx = createAppContext();
   const classroomsUrl = new URL('http://localhost:3000/api/v1/tutoring/classrooms');
-  const auditLogsUrl = new URL('http://localhost:3000/api/v1/tutoring/classrooms/audit-logs');
 
-  // 3a. Student gets 403 FORBIDDEN
-  const studentForbidden = handleTutoringClassroomEndpoint(
-    ctx,
-    'POST',
-    classroomsUrl,
-    { name: 'کلاس غیرمجاز' },
-    { sub: 3, role: 'student' }
-  );
-  assert.equal(studentForbidden.status, 403);
+  // 3a. Non-admin roles (student, supporter, teacher) get 403 FORBIDDEN on POST
+  for (const user of [
+    { sub: 3, role: 'student' },
+    { sub: 2, role: 'supporter' },
+    { sub: 4, role: 'teacher', instructor_id: 30 },
+  ]) {
+    const forbiddenRes = handleTutoringClassroomEndpoint(
+      ctx,
+      'POST',
+      classroomsUrl,
+      { name: 'کلاس غیرمجاز' },
+      user
+    );
+    assert.equal(forbiddenRes.status, 403);
+  }
 
   // 3b. Admin creates classroom -> 201 and audit log records timestamp, admin ID, and created configuration
   const createRes = handleTutoringClassroomEndpoint(
@@ -1367,8 +1390,36 @@ test('Tutoring classrooms endpoints (POST/PUT/DELETE /api/v1/tutoring/classrooms
   const newId = createRes.body.data.id;
   assert.equal(createRes.body.data.name, 'کلاس شیمی کنکور');
 
-  // 3c. Instructor updates classroom -> 200 and audit log records instructor ID and field-level diff
+  // 3c. Teacher and supporter can still GET classrooms, but cannot PUT/PATCH/DELETE
   const itemUrl = new URL(`http://localhost:3000/api/v1/tutoring/classrooms/${newId}`);
+  const teacherGetRes = handleTutoringClassroomEndpoint(
+    ctx,
+    'GET',
+    classroomsUrl,
+    {},
+    { sub: 4, role: 'teacher', instructor_id: 30 }
+  );
+  assert.equal(teacherGetRes.status, 200);
+
+  const teacherUpdateForbidden = handleTutoringClassroomEndpoint(
+    ctx,
+    'PUT',
+    itemUrl,
+    { name: 'کلاس غیرمجاز' },
+    { sub: 4, role: 'teacher', instructor_id: 30 }
+  );
+  assert.equal(teacherUpdateForbidden.status, 403);
+
+  const supporterDeleteForbidden = handleTutoringClassroomEndpoint(
+    ctx,
+    'DELETE',
+    itemUrl,
+    {},
+    { sub: 2, role: 'supporter' }
+  );
+  assert.equal(supporterDeleteForbidden.status, 403);
+
+  // Admin updates classroom -> 200 and audit log records admin ID and field-level diff
   const updateRes = handleTutoringClassroomEndpoint(
     ctx,
     'PUT',
@@ -1378,7 +1429,7 @@ test('Tutoring classrooms endpoints (POST/PUT/DELETE /api/v1/tutoring/classrooms
       teacher_name: 'استاد نصرالله‌زاده',
       field: 'ریاضی',
     },
-    { sub: 4, role: 'teacher', instructor_id: 30 }
+    { sub: 1, role: 'admin' }
   );
   assert.equal(updateRes.status, 200);
   assert.equal(updateRes.body.data.name, 'کلاس شیمی جامع');
@@ -1402,7 +1453,7 @@ test('Tutoring classrooms endpoints (POST/PUT/DELETE /api/v1/tutoring/classrooms
     'GET',
     itemAuditUrl,
     {},
-    { sub: 1, role: 'admin' }
+    { sub: 2, role: 'supporter' }
   );
   assert.equal(logsRes.status, 200);
   assert.equal(logsRes.body.data.length, 3);
@@ -1415,9 +1466,8 @@ test('Tutoring classrooms endpoints (POST/PUT/DELETE /api/v1/tutoring/classrooms
   assert.equal(delLog.changes.after, null);
 
   assert.equal(updLog.action, 'updated');
-  assert.equal(updLog.actor_user_id, 4);
-  assert.equal(updLog.actor_instructor_id, 30);
-  assert.equal(updLog.admin_or_instructor_id, 30);
+  assert.equal(updLog.actor_user_id, 1);
+  assert.equal(updLog.admin_or_instructor_id, 1);
   assert.deepEqual(updLog.changes.diff.name, {
     from: 'کلاس شیمی کنکور',
     to: 'کلاس شیمی جامع',
@@ -2837,6 +2887,133 @@ test('Multi-channel Admin 2FA PHP architecture, migration 016, OpenAPI sync, .en
 
   assert.match(loginHtml, /Didn't receive it\? Send via email/);
   assert.match(loginHtml, /Use authenticator app instead/);
+});
+
+test('internal manager and teacher daily tutoring session infrastructure (migrations 023 & 024) matches contract', () => {
+  const requiredFiles = [
+    './database/migrations/023_internal_manager_and_classroom_identity.sql',
+    './database/migrations/024_daily_sessions_and_referrals.sql',
+    './app/Core/PasswordGenerator.php',
+    './app/Modules/InternalManagers/InternalManagerService.php',
+    './app/Modules/InternalManagers/InternalManagerController.php',
+    './app/Modules/DailySessions/SessionTemplateService.php',
+    './app/Modules/DailySessions/SessionTemplateController.php',
+    './app/Modules/DailySessions/DailySessionService.php',
+    './app/Modules/DailySessions/DailySessionController.php',
+    './app/Modules/DailySessions/ReferralService.php',
+    './app/Modules/DailySessions/ReferralController.php',
+    './app/Modules/DailySessions/CheckinService.php',
+    './app/Modules/DailySessions/CheckinController.php',
+    './tests/Modules/DailySessions/DailySessionsAndReferralsTest.php',
+  ];
+  for (const relPath of requiredFiles) {
+    assert.ok(fs.existsSync(new URL(relPath, import.meta.url)), `Expected file to exist: ${relPath}`);
+  }
+
+  const m023 = fs.readFileSync(new URL('./database/migrations/023_internal_manager_and_classroom_identity.sql', import.meta.url), 'utf8');
+  const m024 = fs.readFileSync(new URL('./database/migrations/024_daily_sessions_and_referrals.sql', import.meta.url), 'utf8');
+  const userPhp = fs.readFileSync(new URL('./app/Modules/Auth/User.php', import.meta.url), 'utf8');
+  const authzPhp = fs.readFileSync(new URL('./app/Core/Authorization.php', import.meta.url), 'utf8');
+  const authServicePhp = fs.readFileSync(new URL('./app/Modules/Auth/AuthService.php', import.meta.url), 'utf8');
+  const tutoringPhp = fs.readFileSync(new URL('./app/Modules/Tutoring/Tutoring.php', import.meta.url), 'utf8');
+  const tutoringServicePhp = fs.readFileSync(new URL('./app/Modules/Tutoring/TutoringService.php', import.meta.url), 'utf8');
+  const instructorServicePhp = fs.readFileSync(new URL('./app/Modules/Instructors/InstructorService.php', import.meta.url), 'utf8');
+  const passwordGenPhp = fs.readFileSync(new URL('./app/Core/PasswordGenerator.php', import.meta.url), 'utf8');
+  const internalMgrServicePhp = fs.readFileSync(new URL('./app/Modules/InternalManagers/InternalManagerService.php', import.meta.url), 'utf8');
+  const dailySessionServicePhp = fs.readFileSync(new URL('./app/Modules/DailySessions/DailySessionService.php', import.meta.url), 'utf8');
+  const referralServicePhp = fs.readFileSync(new URL('./app/Modules/DailySessions/ReferralService.php', import.meta.url), 'utf8');
+  const checkinServicePhp = fs.readFileSync(new URL('./app/Modules/DailySessions/CheckinService.php', import.meta.url), 'utf8');
+  const routesApi = fs.readFileSync(new URL('./routes/api.php', import.meta.url), 'utf8');
+  const envExample = fs.readFileSync(new URL('./.env.example', import.meta.url), 'utf8');
+  const rootSpec = fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8');
+  const publicSpec = fs.readFileSync(new URL('./public/openapi.yaml', import.meta.url), 'utf8');
+  const phpUnitTest = fs.readFileSync(new URL('./tests/Modules/DailySessions/DailySessionsAndReferralsTest.php', import.meta.url), 'utf8');
+
+  // Migration 023 checks
+  assert.match(m023, /internal_manager/);
+  assert.match(m023, /ADD COLUMN phone VARCHAR\(20\) (?:DEFAULT )?NULL/);
+  assert.match(m023, /uq_classroom_instructor/);
+  assert.match(m023, /uq_sess_one_open_per_student/);
+  assert.match(m023, /open_student_classroom_key/);
+  assert.match(m023, /uq_sess_one_open_per_student_classroom/);
+
+  // Migration 024 checks (8 tables)
+  for (const tbl of [
+    'session_templates',
+    'template_students',
+    'template_classrooms',
+    'daily_sessions',
+    'daily_session_students',
+    'daily_session_classrooms',
+    'remedial_referrals',
+    'teacher_checkins',
+  ]) {
+    assert.match(m024, new RegExp(`CREATE TABLE IF NOT EXISTS ${tbl}\\b`), `Missing table ${tbl} in 024`);
+  }
+
+  // Roles, auth, and password generation
+  assert.match(userPhp, /'internal_manager'/);
+  assert.match(authzPhp, /'internal'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'internal_manager'\]/);
+  assert.match(authServicePhp, /'internal_manager'/);
+  assert.match(passwordGenPhp, /random_int\(/);
+  assert.doesNotMatch(instructorServicePhp, /'1234'/);
+  assert.doesNotMatch(internalMgrServicePhp, /'1234'/);
+
+  // createDedicatedInstructor completely removed
+  assert.doesNotMatch(tutoringPhp, /createDedicatedInstructor/);
+  assert.doesNotMatch(tutoringServicePhp, /createDedicatedInstructor/);
+  assert.match(tutoringPhp, /hasOpenSessionWithOtherInstructor/);
+
+  // Daily sessions, referrals, checkins core contracts
+  assert.match(dailySessionServicePhp, /IranDay::/);
+  assert.match(dailySessionServicePhp, /report_card_ready/);
+  assert.match(dailySessionServicePhp, /needs_review\s*=\s*1/);
+  assert.doesNotMatch(dailySessionServicePhp, /UPDATE\s+daily_attendance/i);
+  assert.doesNotMatch(referralServicePhp, /UPDATE\s+daily_attendance/i);
+  assert.match(referralServicePhp, /hasOpenSessionWithOtherInstructor/);
+  assert.match(checkinServicePhp, /hash_equals\(/);
+  assert.match(checkinServicePhp, /hash_hmac\('sha256'/);
+  assert.match(checkinServicePhp, /CHECKIN_QR_SECRET/);
+  assert.match(envExample, /^CHECKIN_QR_SECRET=/m);
+
+  // Explicit role guards on all new Phase B & C routes (never $requireStaff)
+  const newRoutePatterns = [
+    /\/instructors\/\{id:\[0-9\]\+\}\/account/,
+    /\/admin\/internal-managers/,
+    /\/session-templates/,
+    /\/daily-sessions/,
+    /\/referrals/,
+    /\/checkin\b|\/checkins\b/,
+  ];
+  const routeLines = routesApi.split(/\r?\n/);
+  for (const pat of newRoutePatterns) {
+    const matched = routeLines.filter((line) => pat.test(line));
+    assert.ok(matched.length > 0, `Expected routes matching ${pat} in routes/api.php`);
+    for (const line of matched) {
+      assert.doesNotMatch(line, /\$requireStaff/, `New route must not use $requireStaff: ${line}`);
+    }
+  }
+
+  // OpenAPI synced and includes cookieAuth + new endpoints
+  assert.equal(rootSpec, publicSpec);
+  assert.match(rootSpec, /cookieAuth:/);
+  assert.match(rootSpec, /\/api\/v1\/instructors\/\{id\}\/account:/);
+  assert.match(rootSpec, /\/api\/v1\/admin\/internal-managers:/);
+  assert.match(rootSpec, /\/api\/v1\/session-templates:/);
+  assert.match(rootSpec, /\/api\/v1\/daily-sessions:/);
+  assert.match(rootSpec, /\/api\/v1\/daily-sessions\/\{id\}\/board:/);
+  assert.match(rootSpec, /\/api\/v1\/referrals\/\{id\}\/start:/);
+  assert.match(rootSpec, /\/api\/v1\/daily-sessions\/\{id\}\/checkin-qr:/);
+  assert.match(rootSpec, /\/api\/v1\/checkin:/);
+  assert.match(rootSpec, /\/api\/v1\/daily-sessions\/\{id\}\/checkins\/manual:/);
+  assert.match(rootSpec, /\/api\/v1\/checkins:/);
+
+  // PHPUnit coverage assertions
+  assert.match(phpUnitTest, /testSameInstructorDualClassroomConcurrencyAllowedAndOtherInstructorRejectedWith409/);
+  assert.match(phpUnitTest, /testTeacherCannotStartOrEndAnotherTeachersReferralAndSeesOnlyOwnReferrals/);
+  assert.match(phpUnitTest, /testIdempotentDailySessionAndTemplateSnapshotIsolation/);
+  assert.match(phpUnitTest, /testCloseSessionQrCheckinManualAuditAndInstructorAccounts/);
+  assert.match(phpUnitTest, /testCheckinQrAcceptsPrevious30SecondBucketAndRejectsOlder/);
 });
 
 

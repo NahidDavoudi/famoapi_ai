@@ -11,12 +11,12 @@ use App\Core\SmsService;
  *
  * - Skips immediately without waiting for timeout when ADMIN_SMS_ENABLED=false.
  * - Skips immediately when SmsCircuitBreaker is open (3 consecutive failures -> 10m open).
- * - Enforces a hard 4-second timeout on the SMS provider call.
+ * - Enforces a hard 8-second timeout on the SMS provider call.
  * - Never leaks OTP codes, API keys, or SMS passwords in error messages.
  */
 final class SmsChannel implements TwoFactorChannelInterface
 {
-    public const HARD_TIMEOUT_SECONDS = 4;
+    public const HARD_TIMEOUT_SECONDS = 8;
 
     private SmsService $sms;
 

@@ -90,7 +90,7 @@ class AuthController
         $token = $result['token'] ?? null;
         if (is_string($token) && isset($result['user']) && is_array($result['user'])) {
             $uRole = strtolower((string) ($result['user']['role'] ?? ''));
-            if (in_array($uRole, ['admin', 'supporter', 'teacher'], true)) {
+            if (in_array($uRole, ['admin', 'supporter', 'teacher', 'internal_manager'], true)) {
                 try {
                     \App\Modules\ActivityLogs\ActivityLog::record([
                         'actor_user_id'   => (int) ($result['user']['id'] ?? 0),
@@ -224,7 +224,7 @@ class AuthController
         $token = $result['token'] ?? null;
         if (is_string($token) && isset($result['user']) && is_array($result['user'])) {
             $uRole = strtolower((string) ($result['user']['role'] ?? ''));
-            if (in_array($uRole, ['admin', 'supporter', 'teacher'], true)) {
+            if (in_array($uRole, ['admin', 'supporter', 'teacher', 'internal_manager'], true)) {
                 try {
                     \App\Modules\ActivityLogs\ActivityLog::record([
                         'actor_user_id'   => (int) ($result['user']['id'] ?? $userId),

@@ -5327,6 +5327,7 @@ paths:
     get:
       tags: [DailyAttendance]
       summary: List the attendance board for a Tehran day
+      description: "Allowed roles: `admin`, `supporter`."
       operationId: attendanceList
       security:
         - bearerAuth: []
@@ -5366,6 +5367,10 @@ paths:
     put:
       tags: [DailyAttendance]
       summary: Create or update a attendance entry for a student
+      description: >
+        Allowed roles: `admin`, `supporter`. When `removed` is `true`, the row is
+        soft-removed (`removed_at` set and `removed_by` populated with the acting
+        user ID).
       operationId: attendanceUpsertEntry
       security:
         - bearerAuth: []
@@ -5413,6 +5418,10 @@ paths:
     patch:
       tags: [DailyAttendance]
       summary: Set one timestamp column of an attendance entry
+      description: >
+        Allowed roles: `admin`, `supporter`. Only active (non-removed,
+        `removed_at IS NULL`) attendance rows can be updated; soft-removed rows
+        return `404 NOT_FOUND`.
       operationId: attendanceSetTime
       security:
         - bearerAuth: []
@@ -5462,6 +5471,7 @@ paths:
     post:
       tags: [DailyAttendance]
       summary: Add a guest attendance row
+      description: "Allowed roles: `admin`, `supporter`."
       operationId: attendanceAddGuest
       security:
         - bearerAuth: []
@@ -5502,6 +5512,7 @@ paths:
     get:
       tags: [DailyAttendance]
       summary: Attendance day for printing (timestamp columns omitted)
+      description: "Allowed roles: `admin`, `supporter`."
       operationId: attendancePrint
       security:
         - bearerAuth: []
@@ -5540,6 +5551,7 @@ paths:
     get:
       tags: [Tutoring]
       summary: Current teacher classroom, status and open session
+      description: "Allowed roles: `admin`, `teacher`."
       operationId: tutoringMe
       security:
         - bearerAuth: []
@@ -5585,6 +5597,7 @@ paths:
     put:
       tags: [Tutoring]
       summary: Change the teacher's current status
+      description: "Allowed roles: `admin`, `teacher`."
       operationId: tutoringSetStatus
       security:
         - bearerAuth: []
@@ -5621,6 +5634,10 @@ paths:
     get:
       tags: [Tutoring]
       summary: Search active students by name/phone
+      description: >
+        Allowed roles: `admin`, `teacher`. For `teacher`, results are restricted
+        to active students marked `present` today in `daily_attendance`
+        (`removed_at IS NULL`). For `admin`, searches all active students.
       operationId: tutoringStudents
       security:
         - bearerAuth: []
@@ -5663,6 +5680,11 @@ paths:
     post:
       tags: [Tutoring]
       summary: Start a tutoring session
+      description: >
+        Allowed roles: `admin`, `teacher`. Verifies that `student_id` is an
+        active student (`422` otherwise). For `teacher`, also requires the
+        student to be in the teacher's allowed list for today (present in
+        `daily_attendance` with `removed_at IS NULL`; `403` otherwise).
       operationId: tutoringStartSession
       security:
         - bearerAuth: []
@@ -5720,6 +5742,7 @@ paths:
     post:
       tags: [Tutoring]
       summary: End an open tutoring session
+      description: "Allowed roles: `admin`, `teacher` (teachers may only end sessions in their own classroom)."
       operationId: tutoringEndSession
       security:
         - bearerAuth: []
@@ -5764,6 +5787,7 @@ paths:
     get:
       tags: [Tutoring]
       summary: Live tutoring board across active classrooms
+      description: "Allowed roles: `admin`, `supporter`, `teacher` (staff)."
       operationId: tutoringBoard
       security:
         - bearerAuth: []
@@ -5797,6 +5821,7 @@ paths:
     get:
       tags: [Tutoring]
       summary: List active tutoring classrooms
+      description: "Allowed roles: `admin`, `supporter`, `teacher` (staff)."
       operationId: tutoringListClassrooms
       security:
         - bearerAuth: []
@@ -5820,6 +5845,7 @@ paths:
     post:
       tags: [Tutoring]
       summary: Create a tutoring classroom column
+      description: "Allowed roles: `admin` only."
       operationId: tutoringCreateClassroom
       security:
         - bearerAuth: []
@@ -5876,6 +5902,7 @@ paths:
     put:
       tags: [Tutoring]
       summary: Update a tutoring classroom column
+      description: "Allowed roles: `admin` only."
       operationId: tutoringUpdateClassroom
       security:
         - bearerAuth: []
@@ -5925,6 +5952,7 @@ paths:
     patch:
       tags: [Tutoring]
       summary: Partially update a tutoring classroom column
+      description: "Allowed roles: `admin` only."
       operationId: tutoringPatchClassroom
       security:
         - bearerAuth: []
@@ -5974,6 +6002,7 @@ paths:
     delete:
       tags: [Tutoring]
       summary: Delete a tutoring classroom column
+      description: "Allowed roles: `admin` only."
       operationId: tutoringDeleteClassroom
       security:
         - bearerAuth: []
@@ -6004,6 +6033,7 @@ paths:
     get:
       tags: [Tutoring]
       summary: List classroom configuration audit logs
+      description: "Allowed roles: `admin`, `supporter`, `teacher` (staff)."
       operationId: tutoringListClassroomAuditLogs
       security:
         - bearerAuth: []
@@ -6063,6 +6093,7 @@ paths:
     get:
       tags: [Tutoring]
       summary: List configuration audit logs for a specific classroom
+      description: "Allowed roles: `admin`, `supporter`, `teacher` (staff)."
       operationId: tutoringListClassroomAuditLogsById
       security:
         - bearerAuth: []
@@ -9979,6 +10010,878 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  # ─────────── Instructor Accounts & Internal Managers (Phase B) ───────────
+  /api/v1/instructors/{id}/account:
+    post:
+      tags: [Instructors]
+      summary: Create teacher user account from instructor phone
+      description: "Allowed roles: admin. Creates a users row (role=teacher, linked_id=instructors.id) from instructors.phone and returns a one-time random 8-character password (never logged). Returns 422 if phone is empty, 409 if account or phone already exists."
+      operationId: createInstructorAccount
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "201":
+          description: Teacher account created with one-time initial password
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Teacher account already exists or phone is taken
+        "422":
+          description: Instructor phone is missing or invalid
+
+  /api/v1/instructors/{id}/account/reset-password:
+    post:
+      tags: [Instructors]
+      summary: Reset teacher account password
+      description: "Allowed roles: admin. Generates a random 8-character password or applies an optional admin-supplied password (6-100 chars), revokes existing JWTs, and returns the password once (never logged)."
+      operationId: resetInstructorAccountPassword
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+                  minLength: 6
+                  maxLength: 100
+      responses:
+        "200":
+          description: Password reset and returned once
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Invalid password
+
+  /api/v1/admin/internal-managers:
+    get:
+      tags: [InternalManagers]
+      summary: List internal manager accounts
+      description: "Allowed roles: admin. Lists all users with role=internal_manager."
+      operationId: listInternalManagers
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: List of internal manager accounts
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [InternalManagers]
+      summary: Create internal manager account
+      description: "Allowed roles: admin. Creates an internal_manager account using phone as username and returns a one-time random 8-character password (never logged)."
+      operationId: createInternalManager
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [full_name, phone]
+              properties:
+                full_name:
+                  type: string
+                phone:
+                  type: string
+      responses:
+        "201":
+          description: Internal manager account created
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Duplicate phone
+        "422":
+          description: Validation error
+
+  /api/v1/admin/internal-managers/{id}:
+    patch:
+      tags: [InternalManagers]
+      summary: Update or deactivate an internal manager account
+      description: "Allowed roles: admin. Updates full_name, phone, or is_active. Deactivating revokes all active JWTs."
+      operationId: updateInternalManager
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                full_name:
+                  type: string
+                phone:
+                  type: string
+                is_active:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated internal manager account
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/internal-managers/{id}/reset-password:
+    post:
+      tags: [InternalManagers]
+      summary: Reset internal manager password
+      description: "Allowed roles: admin. Resets password (random 8-char or admin-supplied) and returns it once without logging."
+      operationId: resetInternalManagerPassword
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+                  minLength: 6
+                  maxLength: 100
+      responses:
+        "200":
+          description: Password reset
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ─────────── Session Templates, Daily Sessions, Referrals & Check-ins (Phase C) ───────────
+  /api/v1/session-templates:
+    get:
+      tags: [DailySessions]
+      summary: List remedial session weekday templates
+      description: "Allowed roles: admin, internal_manager. Lists reusable weekday templates (ISO weekday: Thu=4, Fri=5)."
+      operationId: listSessionTemplates
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: weekday
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 7
+        - name: is_active
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Session templates list
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [DailySessions]
+      summary: Create a weekday session template
+      description: "Allowed roles: admin, internal_manager. Creates a weekday template with optional student_ids and classrooms."
+      operationId: createSessionTemplate
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, weekday]
+              properties:
+                name:
+                  type: string
+                weekday:
+                  type: integer
+                  minimum: 1
+                  maximum: 7
+                is_active:
+                  type: boolean
+                student_ids:
+                  type: array
+                  items:
+                    type: integer
+                classrooms:
+                  type: array
+                  items:
+                    type: object
+                    required: [classroom_id]
+                    properties:
+                      field:
+                        type: string
+                      classroom_id:
+                        type: integer
+                      sort_order:
+                        type: integer
+      responses:
+        "201":
+          description: Template created
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: Validation error
+
+  /api/v1/session-templates/{id}:
+    get:
+      tags: [DailySessions]
+      summary: Get a session template
+      description: "Allowed roles: admin, internal_manager."
+      operationId: getSessionTemplate
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Session template details
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [DailySessions]
+      summary: Update a session template
+      description: "Allowed roles: admin, internal_manager. Template edits never mutate already-opened daily sessions."
+      operationId: updateSessionTemplate
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                weekday:
+                  type: integer
+                  minimum: 1
+                  maximum: 7
+                is_active:
+                  type: boolean
+                student_ids:
+                  type: array
+                  items:
+                    type: integer
+                classrooms:
+                  type: array
+                  items:
+                    type: object
+      responses:
+        "200":
+          description: Template updated
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [DailySessions]
+      summary: Partially update a session template
+      description: "Allowed roles: admin, internal_manager. Template edits never mutate already-opened daily sessions."
+      operationId: patchSessionTemplate
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Template updated
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [DailySessions]
+      summary: Delete a session template
+      description: "Allowed roles: admin, internal_manager."
+      operationId: deleteSessionTemplate
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Template deleted
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/daily-sessions:
+    post:
+      tags: [DailySessions]
+      summary: Open or retrieve today's daily remedial session (idempotent)
+      description: "Allowed roles: admin, internal_manager. Idempotent per session_date (defaults to IranDay::today()). On creation, snapshots students and classrooms from the active weekday template."
+      operationId: openDailySession
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                session_date:
+                  type: string
+                  format: date
+                template_id:
+                  type: integer
+      responses:
+        "200":
+          description: Existing daily session returned idempotently
+        "201":
+          description: Daily session opened and snapshotted from template
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/daily-sessions/{id}/board:
+    get:
+      tags: [DailySessions]
+      summary: Get live daily session board with incremental polling
+      description: "Allowed roles: admin, internal_manager. Returns active students (with computed report_card_ready boolean), active classrooms, referrals (filtered by updated_at >= since), checkins (filtered by checked_in_at >= since), and server_time."
+      operationId: getDailySessionBoard
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: since
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: "Optional UTC/ISO timestamp for incremental polling across referrals (updated_at) and checkins (checked_in_at)."
+      responses:
+        "200":
+          description: Daily session board payload
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/daily-sessions/{id}/students:
+    post:
+      tags: [DailySessions]
+      summary: Add a student to an open daily session
+      description: "Allowed roles: admin, internal_manager. Adds or restores a student in daily_session_students (source=manual). Never mutates templates or daily_attendance."
+      operationId: addDailySessionStudent
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [student_id]
+              properties:
+                student_id:
+                  type: integer
+      responses:
+        "200":
+          description: Student already present in session
+        "201":
+          description: Student added to session
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Daily session is closed
+        "422":
+          description: Student not found or inactive
+
+  /api/v1/daily-sessions/{id}/students/{student_id}:
+    delete:
+      tags: [DailySessions]
+      summary: Soft-remove a student from an open daily session
+      description: "Allowed roles: admin, internal_manager. Marks removed_at and removed_by in daily_session_students. Never mutates daily_attendance or templates."
+      operationId: removeDailySessionStudent
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Student removed from session
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Daily session is closed
+
+  /api/v1/daily-sessions/{id}/classrooms:
+    post:
+      tags: [DailySessions]
+      summary: Add a classroom to an open daily session
+      description: "Allowed roles: admin, internal_manager. Never mutates templates."
+      operationId: addDailySessionClassroom
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [classroom_id]
+              properties:
+                classroom_id:
+                  type: integer
+                field:
+                  type: string
+                sort_order:
+                  type: integer
+      responses:
+        "200":
+          description: Classroom already present in session
+        "201":
+          description: Classroom added to session
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Daily session is closed
+
+  /api/v1/daily-sessions/{id}/classrooms/{classroom_id}:
+    delete:
+      tags: [DailySessions]
+      summary: Soft-remove a classroom from an open daily session
+      description: "Allowed roles: admin, internal_manager. Never mutates templates."
+      operationId: removeDailySessionClassroom
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: classroom_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: field
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Classroom removed from session
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Daily session is closed
+
+  /api/v1/daily-sessions/{id}/referrals:
+    post:
+      tags: [DailySessions]
+      summary: Refer a student to a classroom in an open daily session
+      description: "Allowed roles: admin, internal_manager. Requires student in active daily_session_students and classroom in active daily_session_classrooms. Rejects duplicate active referral with 409. Never modifies daily_attendance."
+      operationId: createRemedialReferral
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [student_id, classroom_id]
+              properties:
+                student_id:
+                  type: integer
+                classroom_id:
+                  type: integer
+      responses:
+        "201":
+          description: Referral created with status=referred
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Duplicate active referral or session closed
+        "422":
+          description: Student or classroom not active in this daily session
+
+  /api/v1/referrals/{id}/cancel:
+    post:
+      tags: [DailySessions]
+      summary: Cancel a pending remedial referral
+      description: "Allowed roles: admin, internal_manager. Allowed only from status=referred; sets cancelled_by to real users.id and cancelled_at."
+      operationId: cancelRemedialReferral
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Referral cancelled
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Referral is not in referred state
+
+  /api/v1/daily-sessions/{id}/close:
+    post:
+      tags: [DailySessions]
+      summary: Close a daily session transactionally
+      description: "Allowed roles: admin, internal_manager. Marks all referred referrals as no_show, closes open tutoring_sessions with needs_review=1, completes in_progress referrals, and sets closed_by to real users.id."
+      operationId: closeDailySession
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Daily session closed
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Daily session already closed
+
+  /api/v1/daily-sessions/{id}/checkin-qr:
+    get:
+      tags: [DailySessions]
+      summary: Get rotating 30-second stateless HMAC QR token for teacher check-in
+      description: "Allowed roles: admin, internal_manager. Token formula: HMAC-SHA256(secret, daily_session_id|floor(time()/30))."
+      operationId: getDailySessionCheckinQr
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Rotating QR token payload
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Daily session is closed
+
+  /api/v1/daily-sessions/{id}/checkins/manual:
+    post:
+      tags: [DailySessions]
+      summary: Manually check in a teacher (audited)
+      description: "Allowed roles: admin, internal_manager. Records method=manual, recorded_by=real users.id, optional reason, and writes a dedicated ActivityLog entry."
+      operationId: manualTeacherCheckin
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instructor_id]
+              properties:
+                instructor_id:
+                  type: integer
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          description: Manual check-in recorded
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Teacher already checked in or daily session closed
+
+  /api/v1/checkin:
+    post:
+      tags: [DailySessions]
+      summary: Teacher QR check-in
+      description: "Allowed roles: teacher, admin. Validates HMAC-SHA256 QR token against current and previous 30-second buckets using constant-time comparison."
+      operationId: teacherQrCheckin
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [daily_session_id, token]
+              properties:
+                daily_session_id:
+                  type: integer
+                token:
+                  type: string
+      responses:
+        "200":
+          description: Already checked in (idempotent)
+        "201":
+          description: Teacher checked in via QR
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Daily session is closed
+        "422":
+          description: Invalid or expired QR token
+
+  /api/v1/teacher/referrals:
+    get:
+      tags: [DailySessions]
+      summary: List referrals for teacher's own classrooms in today's daily session
+      description: "Allowed roles: teacher, admin. Strictly scoped to authenticated teacher's classrooms and today's daily session."
+      operationId: listTeacherReferrals
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Teacher referrals for today
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/referrals/{id}/start:
+    post:
+      tags: [DailySessions]
+      summary: Start a remedial referral session
+      description: "Allowed roles: teacher, admin. Enforces classroom ownership (403 for other teachers), rejects if student has an open session with a different instructor (409), allows concurrent open sessions across multiple classrooms of the same instructor, creates tutoring_sessions row, and sets status=in_progress."
+      operationId: startRemedialReferral
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Referral started (status=in_progress)
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Student already has an open session with another instructor, or invalid state
+
+  /api/v1/referrals/{id}/end:
+    post:
+      tags: [DailySessions]
+      summary: End an in-progress remedial referral session
+      description: "Allowed roles: teacher, admin. Enforces classroom ownership (403), sets tutoring_sessions.ended_at, and sets referral status=completed."
+      operationId: endRemedialReferral
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Referral completed
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Referral is not in_progress
+
+  /api/v1/checkins:
+    get:
+      tags: [DailySessions]
+      summary: Query teacher check-ins (filterable by manual check-ins and date range)
+      description: "Allowed roles: admin. Supports filtering by method (qr or manual), date_from, date_to, instructor_id, and daily_session_id."
+      operationId: listTeacherCheckins
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: method
+          in: query
+          schema:
+            type: string
+            enum: [qr, manual]
+        - name: date_from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: date_to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: instructor_id
+          in: query
+          schema:
+            type: integer
+        - name: daily_session_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Filtered teacher check-ins list
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -9986,6 +10889,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: JWT token obtained from POST /api/v1/auth/login
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: famo_jwt
+      description: "HttpOnly JWT cookie set on .famoacademy.ir when authenticating with X-Auth-Mode: cookie (state-changing requests require an allowed Origin header)."
     botKey:
       type: apiKey
       in: header
@@ -13706,7 +14614,7 @@ tags:
   - name: DailyAttendance
     description: Daily attendance board (admin & supporter)
   - name: Tutoring
-    description: Tutoring classroom, teacher status & sessions
+    description: Tutoring classroom, teacher status & sessions (teacher/admin for sessions, staff for read/board, admin only for classroom writes)
   - name: Assignments
     description: Canonical student → supporter assignments (admin)
   - name: AdminStats

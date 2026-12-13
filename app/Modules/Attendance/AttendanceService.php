@@ -48,7 +48,7 @@ class AttendanceService
      * @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    public function upsertEntry(array $data): array
+    public function upsertEntry(array $data, ?int $actorUserId = null): array
     {
         $date = $this->resolveDate($data['date'] ?? null);
         $studentId = (int) ($data['student_id'] ?? 0);
@@ -74,7 +74,8 @@ class AttendanceService
             $studentId,
             $status,
             $this->resolveRemoved($data['removed'] ?? null),
-            $clientUuid
+            $clientUuid,
+            $actorUserId
         );
     }
 

@@ -122,6 +122,7 @@ class SmsService
             CURLOPT_POSTFIELDS     => $postData,
             CURLOPT_TIMEOUT        => 15,
             CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
         ]);
@@ -341,7 +342,7 @@ class SmsService
         }
 
         $timeout = $timeoutSeconds !== null ? max(1, $timeoutSeconds) : 15;
-        $connectTimeout = $timeoutSeconds !== null ? min($timeout, 4) : 10;
+        $connectTimeout = $timeoutSeconds !== null ? min($timeout, 5) : 10;
 
         $result = $this->executeHttpPost($this->gatewayUrl, $fields, $timeout, $connectTimeout);
         $httpCode = (int) ($result['http_code'] ?? 0);
@@ -433,6 +434,7 @@ class SmsService
             CURLOPT_POSTFIELDS     => http_build_query($fields),
             CURLOPT_TIMEOUT        => $timeout,
             CURLOPT_CONNECTTIMEOUT => $connectTimeout,
+            CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
         ]);
