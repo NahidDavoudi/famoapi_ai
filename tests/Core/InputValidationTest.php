@@ -102,6 +102,10 @@ class InputValidationTest extends TestCase
         $this->assertSame(422, $response->getStatusCode());
         $this->assertFalse($data['success']);
         $this->assertSame('VALIDATION_ERROR', $data['error']['code']);
+        $this->assertSame(
+            ['body' => ['بدنه درخواست الزامی است و نمی‌تواند خالی باشد']],
+            $data['error']['errors'] ?? null
+        );
     }
 
     public function testRequestValidationMiddlewareRejectsMalformedRawJsonBody(): void
@@ -118,6 +122,27 @@ class InputValidationTest extends TestCase
         $this->assertSame(422, $response->getStatusCode());
         $this->assertFalse($data['success']);
         $this->assertSame('VALIDATION_ERROR', $data['error']['code']);
+        $this->assertSame(
+            ['body' => ['فرمت JSON بدنه درخواست نامعتبر است']],
+            $data['error']['errors'] ?? null
+        );
+    }
+
+    public function testRequestValidationMiddlewareRejectsSequentialJsonArrayBody(): void
+    {
+        $factory = new ServerRequestFactory();
+        $stream = (new StreamFactory())->createStream('[1, 2, 3]');
+        $request = $factory->createServerRequest('POST', '/api/v1/auth/login')
+            ->withHeader('Content-Type', 'application/json')
+            ->withBody($stream);
+
+        $response = $this->app->handle($request);
+        $data = $this->getResponseData($response);
+
+        $this->assertSame(422, $response->getStatusCode());
+        $this->assertFalse($data['success']);
+        $this->assertSame('VALIDATION_ERROR', $data['error']['code']);
+        $this->assertArrayHasKey('body', $data['error']['errors'] ?? []);
     }
 
     public function testRequestValidationMiddlewareAllowsEmptyBodyOnLogout(): void

@@ -3016,6 +3016,87 @@ test('internal manager and teacher daily tutoring session infrastructure (migrat
   assert.match(phpUnitTest, /testCheckinQrAcceptsPrevious30SecondBucketAndRejectsOlder/);
 });
 
+test('ApiException preserves ?Throwable $previous as arg 4, supports optional field errors as arg 5, and zero callers pass an array as arg 4', () => {
+  const apiExceptionPhp = fs.readFileSync(new URL('./app/Core/ApiException.php', import.meta.url), 'utf8');
+  const exceptionHandlerPhp = fs.readFileSync(new URL('./app/Core/ExceptionHandler.php', import.meta.url), 'utf8');
+  const validationMiddlewarePhp = fs.readFileSync(new URL('./app/Core/RequestValidationMiddleware.php', import.meta.url), 'utf8');
+  const apiExceptionTestPhp = fs.readFileSync(new URL('./tests/Core/ApiExceptionTest.php', import.meta.url), 'utf8');
+  const inputValidationTestPhp = fs.readFileSync(new URL('./tests/Core/InputValidationTest.php', import.meta.url), 'utf8');
+  const rootSpec = fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8');
+  const publicSpec = fs.readFileSync(new URL('./public/openapi.yaml', import.meta.url), 'utf8');
+
+  // 1. ApiException signature keeps ?Throwable $previous at arg 4 and appends ?array $errors at arg 5
+  assert.match(
+    apiExceptionPhp,
+    /public function __construct\(\s*string \$message,\s*private int \$httpStatus,\s*private string \$errorCode,\s*\?Throwable \$previous = null,\s*private \?array \$errors = null\s*\)/
+  );
+  assert.match(apiExceptionPhp, /public function getErrors\(\): \?array/);
+
+  // 2. ExceptionHandler serializes error.errors when present
+  assert.match(exceptionHandlerPhp, /\$exception->getErrors\(\)/);
+  assert.match(exceptionHandlerPhp, /\$errorPayload\['errors'\] = \$errorDetails/);
+
+  // 3. Scan every `new ApiException(` call in app/, routes/, bootstrap/, tests/ to guarantee none pass an array as arg 4
+  const scanDirs = ['app', 'routes', 'bootstrap', 'tests'];
+  const phpFiles = [];
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.php')) phpFiles.push(full);
+    }
+  };
+  for (const d of scanDirs) walk(d);
+
+  const badCalls = [];
+  for (const file of phpFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    const re = /new\s+(?:\\App\\Core\\)?ApiException\s*\(/g;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      let i = m.index + m[0].length;
+      let depth = 1, inS = false, inD = false, esc = false;
+      const args = [];
+      let cur = '';
+      for (; i < src.length && depth > 0; i++) {
+        const c = src[i];
+        if (inS) { cur += c; if (esc) esc = false; else if (c === '\\') esc = true; else if (c === "'") inS = false; continue; }
+        if (inD) { cur += c; if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inD = false; continue; }
+        if (c === "'") { inS = true; cur += c; continue; }
+        if (c === '"') { inD = true; cur += c; continue; }
+        if (c === '(' || c === '[') { depth++; cur += c; continue; }
+        if (c === ')' || c === ']') {
+          depth--;
+          if (depth === 0) { if (cur.trim()) args.push(cur.trim()); break; }
+          cur += c; continue;
+        }
+        if (c === ',' && depth === 1) { args.push(cur.trim()); cur = ''; continue; }
+        cur += c;
+      }
+      if (args.length >= 4 && (/^\[/.test(args[3]) || /^array\s*\(/i.test(args[3]))) {
+        const line = src.slice(0, m.index).split('\n').length;
+        badCalls.push(`${file}:${line} -> arg4=${args[3]}`);
+      }
+    }
+  }
+  assert.deepEqual(badCalls, [], `Found ApiException calls passing array as arg 4 ($previous): ${badCalls.join('; ')}`);
+
+  // 4. RequestValidationMiddleware allows legitimate empty-body POST routes
+  assert.match(validationMiddlewarePhp, /daily-sessions\$/);
+  assert.match(validationMiddlewarePhp, /daily-sessions\/\\d\+\/close\$/);
+  assert.match(validationMiddlewarePhp, /referrals\/\\d\+\/\(cancel\|start\|end\)\$/);
+  assert.match(validationMiddlewarePhp, /instructors\/\\d\+\/account/);
+
+  // 5. OpenAPI synced & ErrorResponse documents error.errors
+  assert.equal(rootSpec, publicSpec);
+  assert.match(rootSpec, /ErrorResponse:[\s\S]*?errors:\s*\n\s*type:\s*object/);
+
+  // 6. PHPUnit tests cover 422 structured field errors
+  assert.match(apiExceptionTestPhp, /testValidationApiExceptionIncludesFieldErrorsAndPreservesPrevious/);
+  assert.match(inputValidationTestPhp, /testRequestValidationMiddlewareRejectsSequentialJsonArrayBody/);
+});
+
 
 
 

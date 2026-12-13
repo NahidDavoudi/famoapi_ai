@@ -11082,6 +11082,13 @@ components:
             message:
               type: string
               description: Human-readable error message in Persian
+            errors:
+              type: object
+              description: Optional map of field names to lists of validation error messages
+              additionalProperties:
+                type: array
+                items:
+                  type: string
           required: [code, message]
       required: [success, data, pagination, error]
 
@@ -14452,7 +14459,10 @@ components:
             pagination: null
             error:
               code: VALIDATION_ERROR
-              message: نام دانش‌آموز الزامی است
+              message: بدنه درخواست الزامی است و نمی‌تواند خالی باشد
+              errors:
+                body:
+                  - بدنه درخواست الزامی است و نمی‌تواند خالی باشد
     InternalError:
       description: Internal server error
       content:

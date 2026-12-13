@@ -45,5 +45,32 @@ class ApiExceptionTest extends TestCase
         self::assertSame('INTERNAL_ERROR', $body['error']['code']);
         self::assertSame('خطای داخلی سرور', $body['error']['message']);
         self::assertStringNotContainsString('database failed', (string) $response->getBody());
+        self::assertArrayNotHasKey('errors', $body['error']);
+    }
+
+    public function testValidationApiExceptionIncludesFieldErrorsAndPreservesPrevious(): void
+    {
+        $request = (new ServerRequestFactory())->createServerRequest('POST', '/api/v1/auth/login');
+        $previous = new \RuntimeException('root cause');
+        $fieldErrors = ['body' => ['بدنه درخواست الزامی است و نمی‌تواند خالی باشد']];
+        $exception = new ApiException(
+            'بدنه درخواست الزامی است و نمی‌تواند خالی باشد',
+            422,
+            'VALIDATION_ERROR',
+            $previous,
+            $fieldErrors
+        );
+
+        self::assertSame($previous, $exception->getPrevious());
+        self::assertSame($fieldErrors, $exception->getErrors());
+
+        $response = (new ExceptionHandler())($request, $exception, false, false, false);
+        $body = json_decode((string) $response->getBody(), true);
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertFalse($body['success']);
+        self::assertSame('VALIDATION_ERROR', $body['error']['code']);
+        self::assertSame('بدنه درخواست الزامی است و نمی‌تواند خالی باشد', $body['error']['message']);
+        self::assertSame($fieldErrors, $body['error']['errors']);
     }
 }

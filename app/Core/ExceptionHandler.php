@@ -19,6 +19,7 @@ class ExceptionHandler
         $message = 'خطای داخلی سرور';
         $errorCode = 'INTERNAL_ERROR';
         $retryAfter = null;
+        $errorDetails = null;
 
         $databaseException = $this->findDatabaseException($exception);
         if ($databaseException !== null) {
@@ -30,6 +31,7 @@ class ExceptionHandler
             $statusCode = $exception->getHttpStatus();
             $message = $exception->getMessage();
             $errorCode = $exception->getErrorCode();
+            $errorDetails = $exception->getErrors();
             if ($exception instanceof RateLimitedException) {
                 $retryAfter = $exception->getRetryAfter();
             }
@@ -60,15 +62,20 @@ class ExceptionHandler
             }
         }
 
+        $errorPayload = [
+            'code'    => $errorCode,
+            'message' => $message,
+        ];
+        if ($errorDetails !== null && $errorDetails !== []) {
+            $errorPayload['errors'] = $errorDetails;
+        }
+
         $response = new \Slim\Psr7\Response();
         $response->getBody()->write(json_encode([
             'success'    => false,
             'data'       => null,
             'pagination' => null,
-            'error'      => [
-                'code'    => $errorCode,
-                'message' => $message,
-            ],
+            'error'      => $errorPayload,
         ], JSON_UNESCAPED_UNICODE));
 
         $response = $response

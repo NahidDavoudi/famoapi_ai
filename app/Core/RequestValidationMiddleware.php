@@ -18,10 +18,19 @@ class RequestValidationMiddleware implements MiddlewareInterface
     private const OPTIONAL_BODY_ROUTE_PATTERNS = [
         '#^/api/v1/auth/logout$#',
         '#^/api/v1/students/\d+/(create-account|reset-password|toggle-status)$#',
+        '#^/api/v1/courses/\d+/enroll$#',
+        '#^/api/v1/instructors/\d+/account(?:/reset-password)?$#',
+        '#^/api/v1/admin/internal-managers/\d+/reset-password$#',
         '#^/api/v1/assignments/initial-fill$#',
         '#^/api/v1/bot/outbox/claim$#',
-        '#^/api/v1/bot/threads/mark-read$#',
+        '#^/api/v1/bot/threads/(?:mark-)?read$#',
+        '#^/api/v1/exams/share-links/\d+/revoke$#',
+        '#^/api/v1/exam-sessions/\d+/recalculate$#',
         '#^/api/v1/tutoring/sessions/\d+/end$#',
+        '#^/api/v1/daily-sessions$#',
+        '#^/api/v1/daily-sessions/\d+/close$#',
+        '#^/api/v1/referrals/\d+/(cancel|start|end)$#',
+        '#^/api/v1/admin/lernito/sync$#',
     ];
 
     public function process(Request $request, RequestHandler $handler): Response
@@ -49,6 +58,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
                         'فرمت JSON بدنه درخواست نامعتبر است',
                         422,
                         'VALIDATION_ERROR',
+                        null,
                         ['body' => ['فرمت JSON بدنه درخواست نامعتبر است']]
                     );
                 }
@@ -57,6 +67,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
                         'بدنه درخواست باید یک شیء JSON معتبر باشد',
                         422,
                         'VALIDATION_ERROR',
+                        null,
                         ['body' => ['بدنه درخواست باید یک شیء JSON معتبر باشد']]
                     );
                 }
@@ -71,6 +82,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
                 'بدنه درخواست باید یک شیء معتبر باشد',
                 422,
                 'VALIDATION_ERROR',
+                null,
                 ['body' => ['بدنه درخواست باید یک شیء معتبر باشد']]
             );
         }
@@ -80,6 +92,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
                 'بدنه درخواست باید یک شیء کلید-مقدار معتبر باشد',
                 422,
                 'VALIDATION_ERROR',
+                null,
                 ['body' => ['بدنه درخواست باید یک شیء کلید-مقدار معتبر باشد']]
             );
         }
@@ -97,6 +110,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
                 'بدنه درخواست الزامی است و نمی‌تواند خالی باشد',
                 422,
                 'VALIDATION_ERROR',
+                null,
                 ['body' => ['بدنه درخواست الزامی است و نمی‌تواند خالی باشد']]
             );
         }
