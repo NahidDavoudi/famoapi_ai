@@ -254,8 +254,21 @@ class ExamController
             return $response->withStatus(422)->withHeader('Content-Type', 'application/json; charset=utf-8');
         }
 
+        $decoded = $request->getAttribute('user');
+        $actor = null;
+        if (is_object($decoded)) {
+            $actor = [
+                'id'          => isset($decoded->sub) ? (int) $decoded->sub : (isset($decoded->id) ? (int) $decoded->id : 0),
+                'role'        => strtolower(trim((string) ($decoded->role ?? ''))),
+                'linked_id'   => isset($decoded->linked_id) && $decoded->linked_id !== null ? (int) $decoded->linked_id : null,
+                'ip_address'  => \App\Core\ClientIp::fromRequest($request),
+                'http_method' => strtoupper($request->getMethod()),
+                'endpoint'    => $request->getUri()->getPath(),
+            ];
+        }
+
         try {
-            $updated = $this->service->update($id, $payload);
+            $updated = $this->service->update($id, $payload, $actor);
         } catch (\App\Core\ApiException $e) {
             $response->getBody()->write(json_encode([
                 'success' => false, 'data' => null, 'pagination' => null,

@@ -93,6 +93,7 @@ class SubscriptionController
     public function get(Request $request, Response $response, array $args): Response
     {
         try {
+            StudentScope::assertAllowedRole($request);
             $scopedStudentId = StudentScope::isStudent($request)
                 ? (int) StudentScope::studentId($request, null, true)
                 : null;
@@ -128,6 +129,9 @@ class SubscriptionController
     {
         $body = (array) ($request->getParsedBody() ?? []);
         $actor = $this->extractActor($request);
+        if (!in_array($actor['role'], ['admin', 'supporter', 'student'], true)) {
+            return $this->forbiddenResponse($response, 'دسترسی غیرمجاز');
+        }
         $isStudent = $actor['role'] === 'student';
         $isAdmin = $actor['role'] === 'admin';
 
@@ -466,6 +470,7 @@ class SubscriptionController
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {
+            StudentScope::assertAllowedRole($request, ['admin', 'supporter', 'student']);
             $scopedStudentId = StudentScope::isStudent($request)
                 ? (int) StudentScope::studentId($request, null, true)
                 : null;

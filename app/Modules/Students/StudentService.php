@@ -8,6 +8,7 @@ use App\Core\JwtRevocation;
 use App\Core\Pagination;
 use App\Core\PhoneNumber;
 use App\Core\Sorting;
+use App\Modules\ActivityLogs\ActivityLog;
 use App\Modules\Supporters\Supporter;
 
 class StudentService
@@ -89,7 +90,7 @@ class StudentService
         return $student;
     }
 
-    public function update(int $id, array $data): array
+    public function update(int $id, array $data, ?array $actor = null): array
     {
         $student = Student::findById($id);
         if (!$student) {
@@ -102,7 +103,9 @@ class StudentService
 
         Student::update($id, $data);
 
-        if (isset($data['phone']) && $data['phone'] !== $student['phone']) {
+        $phoneChanged = isset($data['phone']) && $data['phone'] !== $student['phone'];
+        $syncedUserRows = 0;
+        if ($phoneChanged) {
             $stmt = Database::getConnection()->prepare(
                 'UPDATE users SET username = :username, phone = :phone WHERE linked_id = :linked_id AND role = :role'
             );
@@ -112,9 +115,56 @@ class StudentService
                 'linked_id' => $id,
                 'role'      => 'student',
             ]);
+            $syncedUserRows = $stmt->rowCount();
         }
 
-        return $this->get($id);
+        $updated = $this->get($id);
+
+        $actorUserId = isset($actor['id']) ? (int) $actor['id'] : 0;
+        $actorRole = strtolower(trim((string) ($actor['role'] ?? '')));
+        if ($actorUserId > 0 && in_array($actorRole, ['admin', 'supporter', 'teacher', 'internal_manager'], true)) {
+            $trackedFields = ['name', 'phone', 'grade', 'field', 'national_id'];
+            $before = [];
+            $after = [];
+            foreach ($trackedFields as $field) {
+                if (array_key_exists($field, $data)) {
+                    $before[$field] = $student[$field] ?? null;
+                    $after[$field] = $updated[$field] ?? $data[$field];
+                }
+            }
+            try {
+                ActivityLog::record([
+                    'actor_user_id'   => $actorUserId,
+                    'actor_role'      => $actorRole,
+                    'actor_linked_id' => $actor['linked_id'] ?? null,
+                    'module'          => 'students',
+                    'action'          => $phoneChanged ? 'update_phone_synced' : 'update',
+                    'target_type'     => 'student',
+                    'target_id'       => (string) $id,
+                    'summary'         => sprintf(
+                        'ویرایش اطلاعات دانش‌آموز #%d%s%s',
+                        $id,
+                        !empty($updated['name']) ? ' (' . $updated['name'] . ')' : '',
+                        $phoneChanged ? ' + همگام‌سازی شماره کاربری' : ''
+                    ),
+                    'http_method'     => (string) ($actor['http_method'] ?? 'PUT'),
+                    'endpoint'        => (string) ($actor['endpoint'] ?? ('/api/v1/students/' . $id)),
+                    'status_code'     => 200,
+                    'ip_address'      => $actor['ip_address'] ?? null,
+                    'details'         => [
+                        'before'            => $before,
+                        'after'             => $after,
+                        'synced_user_phone' => $phoneChanged,
+                        'synced_user_rows'  => $syncedUserRows,
+                    ],
+                ]);
+                ActivityLog::markRequestRecorded();
+            } catch (\Throwable) {
+                // Never fail student updates if activity log storage is unavailable in unit tests
+            }
+        }
+
+        return $updated;
     }
 
     public function delete(int $id): void

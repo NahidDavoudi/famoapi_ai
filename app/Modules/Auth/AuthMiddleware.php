@@ -53,6 +53,7 @@ class AuthMiddleware implements MiddlewareInterface
 
         $request = $request->withAttribute('user', $decoded);
 
+        ActivityLog::beginRequest();
         $response = $handler->handle($request);
 
         try {

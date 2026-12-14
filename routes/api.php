@@ -95,6 +95,11 @@ return function (App $app) {
     $requireInternal = new Authorization('internal');
     $requireTeacher = new Authorization('teacher');
     $requireStaff = new Authorization('staff');
+    $requireStudent = new Authorization('student');
+    $requireOps = new Authorization('ops');
+    $requireStaffOps = new Authorization('staff_ops');
+    $requireExamEditor = new Authorization('exam_editor');
+    $requireFileDelete = new Authorization('file_delete');
 
     $authController = new AuthController(new AuthService());
     $telegramAuthController = new TelegramAuthController(new TelegramAuthService());
@@ -230,30 +235,30 @@ return function (App $app) {
     $app->delete('/api/v1/blog/posts/{id:[0-9]+}', [$blogController, 'deletePost'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Students (protected)
-    $app->get('/api/v1/students/list', [$studentController, 'getList'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/students/overview', [$studentController, 'overview'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/students', [$studentController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/students', [$studentController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/students/list', [$studentController, 'getList'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/students/overview', [$studentController, 'overview'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/students', [$studentController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/students', [$studentController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}', [$studentController, 'get'])->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/students/{id:[0-9]+}', [$studentController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/students/{id:[0-9]+}', [$studentController, 'update'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/students/{id:[0-9]+}', [$studentController, 'delete'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/students/{id:[0-9]+}/create-account', [$studentController, 'createAccount'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/students/{id:[0-9]+}/reset-password', [$studentController, 'resetPassword'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/students/{id:[0-9]+}/toggle-status', [$studentController, 'toggleStatus'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/students/{id:[0-9]+}/toggle-status', [$studentController, 'toggleStatus'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/summary', [$studentController, 'analyticsSummary'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/week-detail', [$studentController, 'analyticsWeekDetail'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/subject-stats', [$studentController, 'analyticsSubjectStats'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/exam-trend', [$studentController, 'analyticsExamTrend'])->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'delete'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'listStudentShelves'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'assignStudentShelf'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/students/{id:[0-9]+}/shelves/{shelfId:[0-9]+}', [$examSessionController, 'unassignStudentShelf'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'update'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'delete'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'listStudentShelves'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'assignStudentShelf'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/students/{id:[0-9]+}/shelves/{shelfId:[0-9]+}', [$examSessionController, 'unassignStudentShelf'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Courses (protected)
-    $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/courses', [$courseController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/courses/{id:[0-9]+}', [$courseController, 'get'])->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/courses/{id:[0-9]+}', [$courseController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
@@ -262,29 +267,29 @@ return function (App $app) {
     // Course Subscriptions (protected)
     $app->get('/api/v1/subscriptions', [$subscriptionController, 'list'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/subscriptions/me', [$subscriptionController, 'mySubscriptions'])->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/subscriptions', [$subscriptionController, 'create'])->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/courses/{id:[0-9]+}/enroll', [$subscriptionController, 'enrollCourse'])->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/subscriptions', [$subscriptionController, 'create'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/courses/{id:[0-9]+}/enroll', [$subscriptionController, 'enrollCourse'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'get'])->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'update'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
     $app->patch('/api/v1/subscriptions/{id:[0-9]+}/status', [$subscriptionController, 'updateStatus'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/subscriptions/{id:[0-9]+}/status', [$subscriptionController, 'updateStatus'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
     $app->map(['PUT', 'PATCH'], '/api/v1/subscriptions/{id:[0-9]+}/tuition', [$subscriptionController, 'updateTuition'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'delete'])->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'delete'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/subscriptions', [$subscriptionController, 'studentSubscriptions'])->add($authRateLimit)->add($authMiddleware);
 
-    // Tuition Management v1 (supporter+ read/payments/export/receipt; admin-only term creation/edit/reverse/audit)
+    // Tuition Management v1 (ops read/payments/export/receipt; supporter+ suggestions; admin-only term creation/edit/reverse/audit)
     $app->get('/api/v1/tuition/term-suggestions', [$tuitionController, 'termSuggestions'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tuition/terms/bulk', [$tuitionController, 'createTermsBulk'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tuition/terms', [$tuitionController, 'listTerms'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tuition/summary', [$tuitionController, 'summary'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tuition/terms/{id:[0-9]+}', [$tuitionController, 'getTerm'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/terms', [$tuitionController, 'listTerms'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/summary', [$tuitionController, 'summary'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/terms/{id:[0-9]+}', [$tuitionController, 'getTerm'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->patch('/api/v1/tuition/terms/{id:[0-9]+}', [$tuitionController, 'updateTerm'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/tuition/terms/{id:[0-9]+}/payments', [$tuitionController, 'recordPayment'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tuition/terms/{id:[0-9]+}/payments', [$tuitionController, 'recordPayment'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tuition/payments/{id:[0-9]+}/reverse', [$tuitionController, 'reversePayment'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tuition/students/{student_id:[0-9]+}/statement', [$tuitionController, 'studentStatement'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/students/{student_id:[0-9]+}/statement', [$tuitionController, 'studentStatement'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tuition/audit-log', [$tuitionController, 'auditLog'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tuition/export', [$tuitionController, 'export'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tuition/payments/{id:[0-9]+}/receipt', [$tuitionController, 'paymentReceipt'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/export', [$tuitionController, 'export'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/payments/{id:[0-9]+}/receipt', [$tuitionController, 'paymentReceipt'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
 
     // Instructors (protected)
     $app->get('/api/v1/instructors', [$instructorController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
@@ -405,28 +410,28 @@ return function (App $app) {
     // Exams (protected)
     $app->get('/api/v1/exams', [$examController, 'getAll'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/exams/dates', [$examController, 'getDates'])->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/exams/students', [$examController, 'getStudents'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exams/students', [$examController, 'getStudents'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/exams/details', [$examController, 'getDetails'])->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/exams/comments', [$examController, 'upsertComment'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/exams/share-links', [$examController, 'listShareLinks'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exams/share-links', [$examController, 'createShareLink'])->add($smsShareIpLimit)->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exams/share-links/send-sms', [$examController, 'sendShareLinkSms'])->add($smsIpLimit)->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/exams/share-links/{id:[0-9]+}', [$examController, 'revokeShareLink'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exams/share-links/{id:[0-9]+}/revoke', [$examController, 'revokeShareLink'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exams', [$examController, 'save'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->map(['PUT', 'PATCH'], '/api/v1/exams/{id:[0-9]+}', [$examController, 'update'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/exams/comments', [$examController, 'upsertComment'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exams/share-links', [$examController, 'listShareLinks'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exams/share-links', [$examController, 'createShareLink'])->add($smsShareIpLimit)->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exams/share-links/send-sms', [$examController, 'sendShareLinkSms'])->add($smsIpLimit)->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/exams/share-links/{id:[0-9]+}', [$examController, 'revokeShareLink'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exams/share-links/{id:[0-9]+}/revoke', [$examController, 'revokeShareLink'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exams', [$examController, 'save'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/exams/{id:[0-9]+}', [$examController, 'update'])->add($requireExamEditor)->add($authRateLimit)->add($authMiddleware);
 
     // Exam Sessions (Phase 2: Lernito shelf -> smart pre-filled exam entry form)
-    $app->get('/api/v1/exam-sessions', [$examSessionController, 'listSessions'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exam-sessions', [$examSessionController, 'createSession'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/exam-sessions/{id:[0-9]+}', [$examSessionController, 'getSession'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/exam-sessions/{id:[0-9]+}/topics', [$examSessionController, 'updateTopics'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exam-sessions/{id:[0-9]+}/recalculate', [$examSessionController, 'recalculateTopics'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-sessions', [$examSessionController, 'listSessions'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-sessions', [$examSessionController, 'createSession'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-sessions/{id:[0-9]+}', [$examSessionController, 'getSession'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/exam-sessions/{id:[0-9]+}/topics', [$examSessionController, 'updateTopics'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-sessions/{id:[0-9]+}/recalculate', [$examSessionController, 'recalculateTopics'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Curriculum Tree & Smart Autocomplete (backed by canonical `curriculum_nodes`)
-    $app->get('/api/v1/curriculum/autocomplete', [$curriculumController, 'autocomplete'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/curriculum/nodes', [$curriculumController, 'listNodes'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/curriculum/nodes/{id:[0-9]+}/path', [$curriculumController, 'getNodePath'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/curriculum/autocomplete', [$curriculumController, 'autocomplete'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/curriculum/nodes', [$curriculumController, 'listNodes'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/curriculum/nodes/{id:[0-9]+}/path', [$curriculumController, 'getNodePath'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
 
     // Weekly Plans (temporary: admin-only while the planner is being migrated)
     $app->get('/api/v1/plans', [$planController, 'get'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
@@ -449,7 +454,7 @@ return function (App $app) {
     $app->get('/api/v1/files', [$fileController, 'list'])->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/files/upload', [$fileController, 'upload'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/files/{id:[0-9]+}/download', [$fileController, 'download'])->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/files/{id:[0-9]+}', [$fileController, 'delete'])->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/files/{id:[0-9]+}', [$fileController, 'delete'])->add($requireFileDelete)->add($authRateLimit)->add($authMiddleware);
 
     // Topics (protected)
     $app->get('/api/v1/topics', [$topicController, 'getChildren'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
@@ -459,16 +464,16 @@ return function (App $app) {
     $app->get('/api/v1/subjects/{grade:[0-9]+}', [$topicController, 'getSubjectsForGrade'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
 
     // Appointments (protected)
-    $app->get('/api/v1/appointments', [$appointmentController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/appointments', [$appointmentController, 'create'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->map(['PUT', 'PATCH'], '/api/v1/appointments/{id:[0-9]+}', [$appointmentController, 'update'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/appointments/{id:[0-9]+}/status', [$appointmentController, 'updateStatus'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/appointments/{id:[0-9]+}', [$appointmentController, 'delete'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/appointments', [$appointmentController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/appointments', [$appointmentController, 'create'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/appointments/{id:[0-9]+}', [$appointmentController, 'update'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/appointments/{id:[0-9]+}/status', [$appointmentController, 'updateStatus'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/appointments/{id:[0-9]+}', [$appointmentController, 'delete'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
 
-    // Appointment Weekly SMS Reminders (admin only)
-    $app->get('/api/v1/appointments/sms/preview', [$appointmentController, 'previewSms'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/appointments/sms/send', [$appointmentController, 'sendSms'])->add($smsIpLimit)->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/appointments/sms/log', [$appointmentController, 'smsLog'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    // Appointment Weekly SMS Reminders (admin & internal_manager)
+    $app->get('/api/v1/appointments/sms/preview', [$appointmentController, 'previewSms'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/appointments/sms/send', [$appointmentController, 'sendSms'])->add($smsIpLimit)->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/appointments/sms/log', [$appointmentController, 'smsLog'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Attendance (protected)
     $app->get('/api/v1/attendance', [$attendanceController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
@@ -533,7 +538,7 @@ return function (App $app) {
     $app->map(['PUT', 'PATCH'], '/api/v1/admin/sms/patterns', [$smsSettingsController, 'updatePatterns'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Admin Lernito Question Bank Sync & Shelf Search
-    $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/sync', [$lernitoController, 'triggerSync'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/sync/status', [$lernitoController, 'syncStatus'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/missing/retry', [$lernitoController, 'retryMissing'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);

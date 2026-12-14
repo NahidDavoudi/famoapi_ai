@@ -1673,9 +1673,11 @@ paths:
     get:
       tags: [Students]
       summary: Get simple list of all students
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: studentGetList
       security:
         - bearerAuth: []
+        - cookieAuth: []
       responses:
         "200":
           description: Students list
@@ -1699,9 +1701,11 @@ paths:
       description: >-
         Student list enriched with plan_count, total_events and
         last_week_date. Temporary admin-only while the planner is migrated.
+        Allowed roles: admin, internal_manager.
       operationId: studentOverview
       security:
         - bearerAuth: []
+        - cookieAuth: []
       responses:
         "200":
           description: Students with planner statistics
@@ -1727,9 +1731,11 @@ paths:
     get:
       tags: [Students]
       summary: List students (paginated, filterable)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: studentList
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
@@ -1788,9 +1794,11 @@ paths:
     post:
       tags: [Students]
       summary: Create student (admin only)
+      description: "Allowed roles: admin, internal_manager."
       operationId: studentCreate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -1838,9 +1846,11 @@ paths:
     get:
       tags: [Students]
       summary: Get single student
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own record only)."
       operationId: studentGet
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -1865,9 +1875,11 @@ paths:
     put:
       tags: [Students]
       summary: Update student (admin only)
+      description: "Allowed roles: admin, internal_manager. Updating phone automatically syncs users.username and users.phone and records before/after audit details."
       operationId: studentUpdate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -1913,9 +1925,11 @@ paths:
     delete:
       tags: [Students]
       summary: Delete student (admin only)
+      description: "Allowed roles: admin."
       operationId: studentDelete
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -1940,9 +1954,11 @@ paths:
     post:
       tags: [Students]
       summary: Create user account for student (admin only)
+      description: "Allowed roles: admin."
       operationId: studentCreateAccount
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -1980,9 +1996,11 @@ paths:
         Generates a cryptographically random temporary password (`temporary_password`, shown once
         to the admin), updates the student's `password_hash`, and revokes all prior JWT sessions
         for the linked user via Redis (`jwt:user_epoch:{user_id}`).
+        Allowed roles: admin.
       operationId: studentResetPassword
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2026,9 +2044,11 @@ paths:
       description: >
         Toggles `students.is_active` and synchronizes `users.is_active` in both directions
         (`0` and `1`). When deactivated (`0`), revokes all active JWT sessions via Redis.
+        Allowed roles: admin, internal_manager.
       operationId: studentToggleStatus
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2064,9 +2084,11 @@ paths:
     get:
       tags: [Students, Analytics]
       summary: Get student analytics summary
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own record only)."
       operationId: studentAnalyticsSummary
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2093,9 +2115,11 @@ paths:
     get:
       tags: [Students, Analytics]
       summary: Get student weekly detail
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own record only)."
       operationId: studentAnalyticsWeekDetail
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2122,9 +2146,11 @@ paths:
     get:
       tags: [Students, Analytics]
       summary: Get student subject statistics
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own record only)."
       operationId: studentAnalyticsSubjectStats
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2151,9 +2177,11 @@ paths:
     get:
       tags: [Students, Analytics]
       summary: Get student exam trend data
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own record only)."
       operationId: studentAnalyticsExamTrend
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2181,9 +2209,11 @@ paths:
     get:
       tags: [Students, ParentContacts]
       summary: List a student's parent/guardian contacts (admin or supporter)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: parentContactList
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: studentId
           in: path
@@ -2212,9 +2242,11 @@ paths:
     post:
       tags: [Students, ParentContacts]
       summary: Add a parent/guardian contact (admin only)
+      description: "Allowed roles: admin, internal_manager."
       operationId: parentContactCreate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: studentId
           in: path
@@ -2251,9 +2283,11 @@ paths:
     put:
       tags: [Students, ParentContacts]
       summary: Update a parent/guardian contact (admin only)
+      description: "Allowed roles: admin, internal_manager."
       operationId: parentContactUpdate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: studentId
           in: path
@@ -2293,9 +2327,11 @@ paths:
     delete:
       tags: [Students, ParentContacts]
       summary: Delete a parent/guardian contact (admin only)
+      description: "Allowed roles: admin, internal_manager."
       operationId: parentContactDelete
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: studentId
           in: path
@@ -2326,9 +2362,11 @@ paths:
     get:
       tags: [Courses]
       summary: List courses (paginated)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: courseList
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
@@ -2351,9 +2389,11 @@ paths:
     post:
       tags: [Courses]
       summary: Create course (admin only)
+      description: "Allowed roles: admin."
       operationId: courseCreate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -2402,9 +2442,11 @@ paths:
     get:
       tags: [Courses]
       summary: Get single course
+      description: "Allowed roles: authenticated users (read-only for internal_manager)."
       operationId: courseGet
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2429,9 +2471,11 @@ paths:
     put:
       tags: [Courses]
       summary: Update course (admin only)
+      description: "Allowed roles: admin."
       operationId: courseUpdate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2482,9 +2526,11 @@ paths:
     delete:
       tags: [Courses]
       summary: Delete course (admin only)
+      description: "Allowed roles: admin."
       operationId: courseDelete
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2515,9 +2561,11 @@ paths:
         - **Admin**: Must explicitly send `monthly_fee` (integer >= 0; `0` means exempt; omitting it returns `422 VALIDATION_ERROR` with no fallback to `courses.price`).
         - **Supporter**: Sending `monthly_fee` returns `403 FORBIDDEN`.
         - Records a `subscription_created_with_fee` entry in `tuition_audit_log` inside the same transaction.
+        Allowed roles: admin, supporter, student (internal_manager forbidden: 403).
       operationId: courseEnrollStudent
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2591,9 +2639,11 @@ paths:
         Returns a paginated list of course subscriptions joined with `course` and `student` details.
         - **Admin / Supporter**: Can list all subscriptions and filter by `student_id`, `course_id`, `status`, `is_active`, and `search`.
         - **Student**: Automatically scoped to their own `student_id` via `StudentScope`.
+        Allowed roles: admin, supporter, teacher, internal_manager, student (own records only).
       operationId: subscriptionList
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
@@ -2658,9 +2708,11 @@ paths:
         - **Supporter**: Must provide `student_id` and `course_id`. Sending `monthly_fee` returns `403 FORBIDDEN` (never silently ignored).
         - Atomically writes a `tuition_audit_log` row (`entity_type: "subscription"`, `action: "subscription_created_with_fee"`) in the same DB transaction.
         - Rejects duplicate active or pending subscriptions for the same `(student_id, course_id)` with `409 ALREADY_SUBSCRIBED`.
+        Allowed roles: admin, supporter, student (internal_manager forbidden: 403).
       operationId: subscriptionCreate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -2711,9 +2763,11 @@ paths:
     get:
       tags: [Subscriptions]
       summary: Get current authenticated student's subscriptions
+      description: "Allowed roles: student (own records)."
       operationId: subscriptionGetMine
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: only_active
           in: query
@@ -2742,9 +2796,11 @@ paths:
     get:
       tags: [Subscriptions]
       summary: Get single subscription by ID
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own record only)."
       operationId: subscriptionGetById
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2775,9 +2831,11 @@ paths:
         Updates subscription details.
         - **`monthly_fee`**: Admin-only (`supporter` sending `monthly_fee` returns `403 FORBIDDEN`). Changing `monthly_fee` requires a non-empty `fee_change_reason` (max 500 chars) and atomically writes a `subscription_default_fee_updated` (`entity_type: "subscription"`, `before`/`after`) entry to `tuition_audit_log`.
         - **Flat tuition columns (`tuition_status`, `last_payment_date`, `tuition_due_date`)**: If the subscription has at least one row in `tuition_terms`, manual edits to these fields are rejected with `409 TUITION_MANAGED_BY_TERMS` (`وضعیت شهریه از روی ترم‌ها محاسبه می‌شود`). Subscriptions with no terms retain legacy behavior.
+        Allowed roles: admin, supporter (internal_manager forbidden: 403).
       operationId: subscriptionUpdate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2839,9 +2897,11 @@ paths:
       description: |
         - **Admin / Supporter**: Can delete any subscription.
         - **Student**: Can only delete their own subscription when its `status` is `pending` (returns `400 CANNOT_DELETE_SUBSCRIPTION` otherwise).
+        Allowed roles: admin, supporter, student (internal_manager forbidden: 403).
       operationId: subscriptionDelete
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2868,9 +2928,11 @@ paths:
     patch:
       tags: [Subscriptions]
       summary: Update subscription status (supporter/admin only)
+      description: "Allowed roles: admin, supporter (internal_manager forbidden: 403)."
       operationId: subscriptionPatchStatus
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2907,9 +2969,11 @@ paths:
     put:
       tags: [Subscriptions]
       summary: Update subscription status via PUT (supporter/admin only)
+      description: "Allowed roles: admin, supporter (internal_manager forbidden: 403)."
       operationId: subscriptionPutStatus
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -2953,9 +3017,11 @@ paths:
         - **`monthly_fee`**: Admin-only (`supporter` sending `monthly_fee` returns `403 FORBIDDEN`). Changing `monthly_fee` requires `fee_change_reason` (max 500 chars) and atomically writes `subscription_default_fee_updated` (`entity_type: "subscription"`, `before`/`after`) to `tuition_audit_log`.
         - **Flat tuition columns (`tuition_status`, `last_payment_date`, `tuition_due_date`)**: If the subscription has at least one term in `tuition_terms`, manual editing is rejected with `409 TUITION_MANAGED_BY_TERMS` (`وضعیت شهریه از روی ترم‌ها محاسبه می‌شود`). These columns are kept in sync exclusively by the Tuition module. Subscriptions with no terms retain legacy behavior.
         - **`tuition_notes`**: Editable by admin and supporter regardless of whether terms exist.
+        Allowed roles: admin, supporter (internal_manager forbidden: 403).
       operationId: subscriptionUpdateTuition
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -3019,9 +3085,11 @@ paths:
         Same behavior and access rules as `PATCH /api/v1/subscriptions/{id}/tuition`:
         - `monthly_fee` is admin-only (`403 FORBIDDEN` for supporter) and requires `fee_change_reason` with transactional `tuition_audit_log`.
         - Manual edits to `tuition_status`, `last_payment_date`, or `tuition_due_date` are rejected with `409 TUITION_MANAGED_BY_TERMS` when the subscription has terms in `tuition_terms`.
+        Allowed roles: admin, supporter (internal_manager forbidden: 403).
       operationId: subscriptionPutTuition
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -3083,9 +3151,11 @@ paths:
     get:
       tags: [Students, Subscriptions]
       summary: List subscriptions for a specific student
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own records only)."
       operationId: studentGetSubscriptions
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -3608,9 +3678,11 @@ paths:
     get:
       tags: [Exams]
       summary: List exam results (filterable, paginated)
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own records only)."
       operationId: examGetAll
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: query
@@ -3670,9 +3742,11 @@ paths:
     post:
       tags: [Exams]
       summary: Bulk save exam results (admin only)
+      description: "Allowed roles: admin, internal_manager."
       operationId: examSave
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -3760,9 +3834,11 @@ paths:
         Validates non-negative counts (`correct`, `wrong`, `skipped`), requires `total_q >= 1`,
         and enforces `correct + wrong + skipped <= total_q` against the merged record.
         The `percentage` metric is automatically recomputed server-side as `ROUND((correct / total_q) * 100, 2)`.
+        Allowed roles: admin, teacher, internal_manager. Records before/after score audit entry with actor user id and role; percentage is DB-generated.
       operationId: examUpdate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -3806,9 +3882,11 @@ paths:
         Partially updates an existing student exam result row by ID. Accessible to `teacher` and `admin` roles.
         Merged performance metrics are validated (`total_q >= 1`, `correct/wrong/skipped >= 0`,
         and `correct + wrong + skipped <= total_q`), and `percentage` is recomputed server-side.
+        Allowed roles: admin, teacher, internal_manager. Records before/after score audit entry with actor user id and role; percentage is DB-generated.
       operationId: examPatch
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -3850,13 +3928,16 @@ paths:
     get:
       tags: [Exams]
       summary: Get distinct exam dates with stats
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own records only)."
       operationId: examGetDates
       description: |
         Distinct exam dates with aggregate stats. Students are automatically
         scoped to their own results (a `student_id` different from the token's
         linked student returns 403).
+        Allowed roles: admin, supporter, teacher, internal_manager, student (own records only).
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: query
@@ -3900,10 +3981,12 @@ paths:
     get:
       tags: [Exams]
       summary: Get students for a specific exam date (supporter+)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: examGetStudents
-      description: Staff-only listing of all students who took an exam on a date.
+      description: "Staff-only listing of all students who took an exam on a date. Allowed roles: admin, supporter, internal_manager."
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: exam_date
           in: query
@@ -3970,12 +4053,15 @@ paths:
     get:
       tags: [Exams]
       summary: Get per-subject breakdown for a student on a date
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own records only)."
       operationId: examGetDetails
       description: |
         Per-subject breakdown for one student on one exam date. Students may
         only query their own `student_id` (otherwise 403); staff can query any.
+        Allowed roles: admin, supporter, teacher, internal_manager, student (own records only).
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: exam_date
           in: query
@@ -4079,9 +4165,11 @@ paths:
         Creates or updates a comment for `(student_id, exam_date, teacher_user_id)`
         using MySQL `ON DUPLICATE KEY UPDATE` on `(student_id, exam_date, teacher_user_id)`.
         Accessible by `teacher`, `supporter`, and `admin` roles.
+        Allowed roles: admin, supporter, teacher, internal_manager.
       operationId: examUpsertComment
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -4124,9 +4212,11 @@ paths:
         Returns shareable exam result links (filtered by optional `student_id` and `exam_date`)
         including `status` (`active`, `expired`, `revoked`), `sms_sent_at`, and `last_viewed_at`.
         Never exposes `token_hash`.
+        Allowed roles: admin, supporter, internal_manager.
       operationId: examListShareLinks
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: query
@@ -4170,9 +4260,11 @@ paths:
         in MySQL (`exam_result_links`) with a 14-day expiration (`expires_at`), and optionally
         dispatches the link via Melipayamak pattern SMS when `send_sms: true` is passed (enforcing
         per-phone, per-IP, and cooldown rate limits). Accessible by `supporter` and `admin`.
+        Allowed roles: admin, supporter, internal_manager.
       operationId: examCreateShareLink
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -4210,9 +4302,11 @@ paths:
         (from explicit `phone`, `parent_contact_id`, or primary `parent_contacts` record), enforces
         rate limits (`exam_sms:cooldown`, `exam_sms:phone`, `exam_sms:ip`), dispatches the link
         through Melipayamak (`BaseServiceNumber`), and records `sms_sent_at`.
+        Allowed roles: admin, supporter, internal_manager.
       operationId: examSendShareLinkSms
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -4245,10 +4339,11 @@ paths:
     delete:
       tags: [Exams]
       summary: Revoke an exam result share link (supporter/admin)
-      description: Sets `revoked_at = CURRENT_TIMESTAMP` so the public token immediately returns 404.
+      description: "Sets `revoked_at = CURRENT_TIMESTAMP` so the public token immediately returns 404. Allowed roles: admin, supporter, internal_manager."
       operationId: examRevokeShareLink
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -4281,9 +4376,11 @@ paths:
     post:
       tags: [Exams]
       summary: Revoke an exam result share link via POST (supporter/admin)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: examRevokeShareLinkPost
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -4729,9 +4826,11 @@ paths:
     get:
       tags: [Files]
       summary: List files (filterable by student)
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own files only)."
       operationId: fileList
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: query
@@ -4760,9 +4859,11 @@ paths:
     post:
       tags: [Files]
       summary: Upload a file
+      description: "Allowed roles: admin, supporter, teacher, internal_manager, student (own files only)."
       operationId: fileUpload
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -4802,9 +4903,11 @@ paths:
     delete:
       tags: [Files]
       summary: Delete a file
+      description: "Allowed roles: admin, supporter, teacher, student (own files only). Forbidden for internal_manager (403)."
       operationId: fileDelete
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -4972,9 +5075,11 @@ paths:
     get:
       tags: [Appointments]
       summary: List appointments (supporter+)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: appointmentList
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
@@ -5015,9 +5120,11 @@ paths:
     post:
       tags: [Appointments]
       summary: Create appointment (supporter+)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: appointmentCreate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -5064,9 +5171,11 @@ paths:
     put:
       tags: [Appointments]
       summary: Update appointment status (supporter+)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: appointmentUpdateStatus
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -5106,9 +5215,11 @@ paths:
     put:
       tags: [Appointments]
       summary: Update appointment by ID (supporter+)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: appointmentUpdate
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -5165,9 +5276,11 @@ paths:
     delete:
       tags: [Appointments]
       summary: Delete appointment (supporter+)
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: appointmentDelete
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -5198,9 +5311,11 @@ paths:
         - If a student has more than one active appointment in the week, selects the nearest (`appointment_date ASC, start_time ASC, id ASC`) and sets `multiple_appointments: true`.
         - Resolves recipient strictly from the student's primary parent contact (`parent_contacts` ordered by `is_primary DESC, id ASC LIMIT 1`), never falling back to the student's own phone.
         - Status per student: `will_send`, `already_sent`, `changed_since_sent`, `failed`, `no_phone`, `no_appointment`.
+        Allowed roles: admin, internal_manager.
       operationId: appointmentSmsPreview
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: week_date
           in: query
@@ -5237,9 +5352,11 @@ paths:
         - Supports `mode`: `unsent` (not yet sent for this week), `failed` (retry failed logs), `changed` (send updated time when `appointment_at` changed after `status=sent`).
         - Each student is processed in an isolated `try/catch` block so one failure does not abort the batch.
         - Protected by a concurrent/double-click lock per `week_date` (`409 CONCURRENT_SEND_LOCKED`) and dedicated rate limits (`appointment_sms:phone` default 3/hr, `appointment_sms:user` default 200/hr).
+        Allowed roles: admin, internal_manager.
       operationId: appointmentSmsSend
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -5272,9 +5389,11 @@ paths:
     get:
       tags: [Appointments]
       summary: List weekly appointment reminder SMS logs (admin only)
+      description: "Allowed roles: admin, internal_manager."
       operationId: appointmentSmsLog
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: week_date
           in: query
@@ -7780,9 +7899,11 @@ paths:
         پروسس پس‌زمینه `scripts/lernito_sync.php` را با قفل مشترک Redis (`lock:lernito_sync`) اجرا می‌کند
         و بلافاصله وضعیت `202 Accepted` برمی‌گرداند. اگر قفل همگام‌سازی فعال باشد `409 Conflict` برمی‌گردد.
         زمانی که `LERNITO_SEND_ACCOUNT_PARAM=false` است، ارسال دقیقاً یک اکانت در فیلد `account` الزامی است.
+        Allowed roles: admin.
       operationId: triggerAdminLernitoSync
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: false
         content:
@@ -7830,9 +7951,11 @@ paths:
     get:
       tags: [AdminStats]
       summary: دریافت وضعیت قفل، پیشرفت و آخرین خطای همگام‌سازی لرنیتو (ادمین)
+      description: "Allowed roles: admin."
       operationId: getAdminLernitoSyncStatus
       security:
         - bearerAuth: []
+        - cookieAuth: []
       responses:
         "200":
           description: وضعیت فعلی یا آخرین اجرای همگام‌سازی به همراه آمار دیتابیس
@@ -7849,9 +7972,11 @@ paths:
     post:
       tags: [AdminStats]
       summary: بازنشانی دستی سوالات غایب لرنیتو (پس از سقف تلاش) و اجرای اختیاری همگام‌سازی (ادمین)
+      description: "Allowed roles: admin."
       operationId: retryAdminLernitoMissing
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -7897,9 +8022,11 @@ paths:
     get:
       tags: [AdminStats, Exams]
       summary: جستجو و لیست شلف‌های لرنیتو برای انتخاب در فرم آزمون (ادمین)
+      description: "Allowed roles: admin, internal_manager."
       operationId: listAdminLernitoShelves
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: account
           in: query
@@ -7948,9 +8075,11 @@ paths:
     get:
       tags: [Students, Exams]
       summary: لیست شلف‌های لرنیتو منتسب به دانش‌آموز
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: listStudentShelves
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -7971,9 +8100,11 @@ paths:
     post:
       tags: [Students, Exams]
       summary: انتساب شلف لرنیتو به دانش‌آموز (ادمین)
+      description: "Allowed roles: admin, internal_manager."
       operationId: assignStudentShelf
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -8009,9 +8140,11 @@ paths:
     delete:
       tags: [Students, Exams]
       summary: حذف انتساب شلف لرنیتو از دانش‌آموز (ادمین)
+      description: "Allowed roles: admin, internal_manager."
       operationId: unassignStudentShelf
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -8037,9 +8170,11 @@ paths:
     get:
       tags: [Exams]
       summary: لیست جلسات آزمون متصل به شلف لرنیتو
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: listExamSessions
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: query
@@ -8076,9 +8211,11 @@ paths:
         به‌صورت یک ردیف برای هر درس + آرایه `topic_ids` در `exam_session_topics` آماده می‌کند.
         بر اساس رشته‌ی دانش‌آموز (`students.field`)، دروس قرض‌گرفته‌شده از سایر رشته‌ها (مثلاً حسابان، هندسه، گسسته و آمار و احتمال
         برای دانش‌آموز تجربی زیر درس «ریاضی»، و نودهای مشترک فیزیک/شیمی) به‌صورت خودکار تجمیع شده و در فیلد `merged_sources` گزارش می‌شوند.
+        Allowed roles: admin, internal_manager.
       operationId: createExamSession
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -8116,9 +8253,11 @@ paths:
     get:
       tags: [Exams]
       summary: دریافت جزئیات جلسه آزمون، پیشنهاد دروس/مباحث و نتایج ثبت‌شده آن
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: getExamSession
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -8139,9 +8278,11 @@ paths:
     put:
       tags: [Exams]
       summary: ویرایش دستی ردیف‌های پیشنهادی درس/مبحث جلسه آزمون توسط ادمین
+      description: "Allowed roles: admin, internal_manager."
       operationId: updateExamSessionTopics
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -8200,9 +8341,11 @@ paths:
     post:
       tags: [Exams]
       summary: بازمحاسبه ردیف‌های خودکار جلسه آزمون (با تجمیع هوشمند دروس هم‌ارز رشته و بدون دست‌زدن به ردیف‌های دستی)
+      description: "Allowed roles: admin, internal_manager."
       operationId: recalculateExamSessionTopics
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -8223,9 +8366,11 @@ paths:
     get:
       tags: [Topics, Exams]
       summary: جستجوی هوشمند و اتوکامپلیت روی درخت استاندارد مباحث (curriculum_nodes)
+      description: "Allowed roles: admin, supporter, teacher, internal_manager."
       operationId: curriculumAutocomplete
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: q
           in: query
@@ -8267,9 +8412,11 @@ paths:
     get:
       tags: [Topics, Exams]
       summary: مرور سلسله‌مراتبی فرزندان یک نود در جدول curriculum_nodes
+      description: "Allowed roles: admin, supporter, teacher, internal_manager."
       operationId: listCurriculumNodes
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: parent_id
           in: query
@@ -8297,9 +8444,11 @@ paths:
     get:
       tags: [Topics, Exams]
       summary: دریافت مسیر کامل (breadcrumb) یک نود از ریشه تا خود نود
+      description: "Allowed roles: admin, supporter, teacher, internal_manager."
       operationId: getCurriculumNodePath
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -9307,10 +9456,11 @@ paths:
     get:
       tags: [Tuition]
       summary: Suggest next 28-day tuition terms for active subscriptions
-      description: Returns active subscriptions of active students that have no non-cancelled terms yet or whose latest non-cancelled term ends within `within_days` of IranDay::today(). Supporter or Admin only.
+      description: "Returns active subscriptions of active students that have no non-cancelled terms yet or whose latest non-cancelled term ends within `within_days` of IranDay::today(). Supporter or Admin only. Allowed roles: admin, supporter (internal_manager forbidden: 403)."
       operationId: tuitionTermSuggestions
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: within_days
           in: query
@@ -9359,10 +9509,11 @@ paths:
     post:
       tags: [Tuition]
       summary: Bulk-create 28-day tuition terms (admin only)
-      description: Idempotently creates tuition terms inside a single database transaction. Existing (subscription_id, term_number) pairs are skipped with ALREADY_EXISTS. Any validation/FK/audit failure rolls back the entire batch.
+      description: "Idempotently creates tuition terms inside a single database transaction. Existing (subscription_id, term_number) pairs are skipped with ALREADY_EXISTS. Any validation/FK/audit failure rolls back the entire batch. Allowed roles: admin."
       operationId: tuitionCreateTermsBulk
       security:
         - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -9439,9 +9590,11 @@ paths:
     get:
       tags: [Tuition]
       summary: List tuition terms with filters and pagination
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: tuitionListTerms
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: query
@@ -9528,10 +9681,11 @@ paths:
     get:
       tags: [Tuition]
       summary: Aggregate tuition totals across all filtered terms (no pagination)
-      description: Accepts the exact same filters as GET /api/v1/tuition/terms and returns aggregate totals across the entire matching non-cancelled dataset (cancelled terms are excluded, matching student statement totals). Supporter or Admin only.
+      description: "Accepts the exact same filters as GET /api/v1/tuition/terms and returns aggregate totals across the entire matching non-cancelled dataset (cancelled terms are excluded, matching student statement totals). Supporter or Admin only. Allowed roles: admin, supporter, internal_manager."
       operationId: tuitionSummary
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: query
@@ -9593,9 +9747,11 @@ paths:
     get:
       tags: [Tuition]
       summary: Get single tuition term with its payment ledger
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: tuitionGetTerm
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -9623,10 +9779,11 @@ paths:
     patch:
       tags: [Tuition]
       summary: Update or cancel a tuition term (admin only)
-      description: Updates amount, start_date (recalculates end_date = start_date + 27d), due_date, or status. Reason is required when amount or status changes. Rejects amount < paid_total or cancelling a term with paid_total > 0 with 422 AMOUNT_BELOW_PAID.
+      description: "Updates amount, start_date (recalculates end_date = start_date + 27d), due_date, or status. Reason is required when amount or status changes. Rejects amount < paid_total or cancelling a term with paid_total > 0 with 422 AMOUNT_BELOW_PAID. Allowed roles: admin."
       operationId: tuitionUpdateTerm
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -9682,10 +9839,11 @@ paths:
     post:
       tags: [Tuition]
       summary: Record a payment against a tuition term (supporter or admin)
-      description: Idempotent via `client_uuid` (duplicate returns existing payment with HTTP 200). Rejects overpayment (422 OVERPAYMENT) and cancelled terms (422 TERM_CANCELLED).
+      description: "Idempotent via `client_uuid` (duplicate returns existing payment with HTTP 200). Rejects overpayment (422 OVERPAYMENT) and cancelled terms (422 TERM_CANCELLED). Allowed roles: admin, supporter, internal_manager."
       operationId: tuitionRecordPayment
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -9757,10 +9915,11 @@ paths:
     post:
       tags: [Tuition]
       summary: Reverse an existing payment (admin only)
-      description: Inserts a compensating negative reversal entry (`kind=reversal`) referencing the original payment. Reversing an already-reversed payment returns 409 ALREADY_REVERSED.
+      description: "Inserts a compensating negative reversal entry (`kind=reversal`) referencing the original payment. Reversing an already-reversed payment returns 409 ALREADY_REVERSED. Allowed roles: admin."
       operationId: tuitionReversePayment
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path
@@ -9805,9 +9964,11 @@ paths:
     get:
       tags: [Tuition]
       summary: Get student financial statement across all subscriptions and terms
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: tuitionStudentStatement
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: student_id
           in: path
@@ -9837,9 +9998,11 @@ paths:
     get:
       tags: [Tuition]
       summary: List immutable tuition audit log entries (admin only)
+      description: "Allowed roles: admin."
       operationId: tuitionAuditLog
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: entity_type
           in: query
@@ -9899,9 +10062,11 @@ paths:
     get:
       tags: [Tuition]
       summary: Export filtered tuition terms as CSV (UTF-8 BOM) or XLSX
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: tuitionExport
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: format
           in: query
@@ -9982,9 +10147,11 @@ paths:
     get:
       tags: [Tuition]
       summary: Get printable receipt JSON payload for a payment
+      description: "Allowed roles: admin, supporter, internal_manager."
       operationId: tuitionPaymentReceipt
       security:
         - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: id
           in: path

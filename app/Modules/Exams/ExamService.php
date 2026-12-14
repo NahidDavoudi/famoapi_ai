@@ -9,6 +9,7 @@ use App\Core\RateLimitedException;
 use App\Core\RateLimiter;
 use App\Core\SmsService;
 use App\Core\Sorting;
+use App\Modules\ActivityLogs\ActivityLog;
 use App\Modules\Curriculum\CurriculumRepository;
 use App\Modules\ParentContacts\ParentContact;
 
@@ -203,7 +204,7 @@ class ExamService
         ];
     }
 
-    public function update(int $id, array $data): array
+    public function update(int $id, array $data, ?array $actor = null): array
     {
         if ($id <= 0) {
             throw new \App\Core\ApiException('شناسه نتیجه آزمون نامعتبر است', 422, 'VALIDATION_ERROR');
@@ -213,6 +214,18 @@ class ExamService
         if (!$existing) {
             throw new \App\Core\ApiException('نتیجه آزمون یافت نشد', 404, 'NOT_FOUND');
         }
+
+        $beforeSnapshot = [
+            'student_id' => (int) $existing['student_id'],
+            'exam_date'  => (string) $existing['exam_date'],
+            'subject'    => (string) $existing['subject'],
+            'chapter'    => $existing['chapter'] !== null ? (string) $existing['chapter'] : null,
+            'total_q'    => (int) $existing['total_q'],
+            'correct'    => (int) $existing['correct'],
+            'wrong'      => (int) $existing['wrong'],
+            'skipped'    => (int) $existing['skipped'],
+            'percentage' => isset($existing['percentage']) ? round((float) $existing['percentage'], 2) : null,
+        ];
 
         $updates = [];
 
@@ -373,7 +386,7 @@ class ExamService
 
         $computedPercentage = round(($effectiveCorrect / $effectiveTotal) * 100, 2);
 
-        return [
+        $result = [
             'id'                    => (int) $updated['id'],
             'student_id'            => (int) $updated['student_id'],
             'file_id'               => isset($updated['file_id']) && $updated['file_id'] !== null ? (int) $updated['file_id'] : null,
@@ -391,6 +404,49 @@ class ExamService
             'percentage'            => isset($updated['percentage']) ? round((float) $updated['percentage'], 2) : $computedPercentage,
             'created_at'            => $updated['created_at'] ?? null,
         ];
+
+        $actorUserId = isset($actor['id']) ? (int) $actor['id'] : 0;
+        $actorRole = strtolower(trim((string) ($actor['role'] ?? '')));
+        if ($actorUserId > 0 && in_array($actorRole, ['admin', 'supporter', 'teacher', 'internal_manager'], true)) {
+            try {
+                ActivityLog::record([
+                    'actor_user_id'   => $actorUserId,
+                    'actor_role'      => $actorRole,
+                    'actor_linked_id' => $actor['linked_id'] ?? null,
+                    'module'          => 'exams',
+                    'action'          => 'update_exam',
+                    'target_type'     => 'exam',
+                    'target_id'       => (string) $id,
+                    'summary'         => sprintf('ویرایش نمره آزمون #%d (دانش‌آموز #%d)', $id, $result['student_id']),
+                    'http_method'     => (string) ($actor['http_method'] ?? 'PATCH'),
+                    'endpoint'        => (string) ($actor['endpoint'] ?? ('/api/v1/exams/' . $id)),
+                    'status_code'     => 200,
+                    'ip_address'      => $actor['ip_address'] ?? null,
+                    'details'         => [
+                        'student_id' => $result['student_id'],
+                        'exam_date'  => $result['exam_date'],
+                        'subject'    => $result['subject'],
+                        'before'     => $beforeSnapshot,
+                        'after'      => [
+                            'student_id' => $result['student_id'],
+                            'exam_date'  => $result['exam_date'],
+                            'subject'    => $result['subject'],
+                            'chapter'    => $result['chapter'],
+                            'total_q'    => $result['total_q'],
+                            'correct'    => $result['correct'],
+                            'wrong'      => $result['wrong'],
+                            'skipped'    => $result['skipped'],
+                            'percentage' => $result['percentage'],
+                        ],
+                    ],
+                ]);
+                ActivityLog::markRequestRecorded();
+            } catch (\Throwable) {
+                // Never fail score updates if activity log storage is unavailable in unit tests
+            }
+        }
+
+        return $result;
     }
 
     private function parseStrictInt(mixed $value, string $label, int $min): int

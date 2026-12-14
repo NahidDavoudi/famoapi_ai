@@ -104,6 +104,7 @@ class FileController
     public function download(Request $request, Response $response, array $args): Response
     {
         try {
+            StudentScope::assertAllowedRole($request);
             $enforceStudentId = StudentScope::isStudent($request) ? StudentScope::selfId($request) : null;
             $download = $this->service->getDownload((int) $args['id'], $enforceStudentId);
         } catch (\App\Core\ApiException $e) {
@@ -132,6 +133,7 @@ class FileController
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {
+            StudentScope::assertAllowedRole($request, ['admin', 'supporter', 'teacher', 'student']);
             $enforceStudentId = StudentScope::isStudent($request) ? StudentScope::selfId($request) : null;
             $this->service->deleteFile((int) $args['id'], $enforceStudentId);
         } catch (\App\Core\ApiException $e) {

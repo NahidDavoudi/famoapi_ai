@@ -35,6 +35,22 @@ class Authorization implements MiddlewareInterface
             'roles'   => ['admin', 'supporter', 'student'],
             'message' => 'دسترسی غیرمجاز',
         ],
+        'ops' => [
+            'roles'   => ['admin', 'supporter', 'internal_manager'],
+            'message' => 'دسترسی محدود به مدیر، پشتیبان و مدیر داخلی',
+        ],
+        'staff_ops' => [
+            'roles'   => ['admin', 'supporter', 'teacher', 'internal_manager'],
+            'message' => 'دسترسی محدود به کادر آموزشی و اجرایی',
+        ],
+        'exam_editor' => [
+            'roles'   => ['admin', 'teacher', 'internal_manager'],
+            'message' => 'دسترسی محدود به مدیر، مدرس و مدیر داخلی',
+        ],
+        'file_delete' => [
+            'roles'   => ['admin', 'supporter', 'teacher', 'student'],
+            'message' => 'حذف فایل برای این نقش مجاز نیست',
+        ],
     ];
 
     private string $requiredRole;

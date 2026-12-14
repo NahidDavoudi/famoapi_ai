@@ -14,8 +14,20 @@ class ActivityLog
 {
     private static bool $tableEnsured = false;
 
+    private static bool $recordedForCurrentRequest = false;
+
     /** @var array<int, array{name: ?string, role: string, linked_id: ?int}> */
     private static array $actorCache = [];
+
+    public static function beginRequest(): void
+    {
+        self::$recordedForCurrentRequest = false;
+    }
+
+    public static function markRequestRecorded(): void
+    {
+        self::$recordedForCurrentRequest = true;
+    }
 
     private static function ensureTable(PDO $db): void
     {
@@ -248,6 +260,11 @@ class ActivityLog
         ResponseInterface $response,
         object $user
     ): void {
+        if (self::$recordedForCurrentRequest) {
+            self::$recordedForCurrentRequest = false;
+            return;
+        }
+
         $role = strtolower((string) ($user->role ?? ''));
         if (!in_array($role, ['admin', 'supporter', 'teacher', 'internal_manager'], true)) {
             return;
@@ -546,6 +563,22 @@ class ActivityLog
                     'summary'     => sprintf('%s برای دانش‌آموز #%s', $labelMap[$method] ?? 'مدیریت شماره والدین', $second),
                 ];
             }
+            if ($second !== null && ctype_digit($second) && $third === 'shelves') {
+                $shelfId = $segments[3] ?? (isset($body['shelf_id']) ? (string) $body['shelf_id'] : null);
+                $isDelete = $method === 'DELETE';
+                return [
+                    'module'      => 'exams',
+                    'action'      => $isDelete ? 'unassign_student_shelf' : 'assign_student_shelf',
+                    'target_type' => 'student_shelf',
+                    'target_id'   => $shelfId ?? $second,
+                    'summary'     => sprintf(
+                        '%s قفسه لرنیتو%s برای دانش‌آموز #%s',
+                        $isDelete ? 'حذف تخصیص' : 'تخصیص',
+                        $shelfId !== null ? " #{$shelfId}" : '',
+                        $second
+                    ),
+                ];
+            }
             $studentName = (string) ($body['name'] ?? $responseData['name'] ?? '');
             if ($method === 'POST') {
                 return [
@@ -615,6 +648,15 @@ class ActivityLog
                     'summary'     => sprintf('لغو لینک اشتراک‌گذاری کارنامه #%s', $third ?? ''),
                 ];
             }
+            if ($second !== null && ctype_digit($second) && ($method === 'PUT' || $method === 'PATCH')) {
+                return [
+                    'module'      => 'exams',
+                    'action'      => 'update_exam',
+                    'target_type' => 'exam',
+                    'target_id'   => $second,
+                    'summary'     => sprintf('ویرایش نمره آزمون #%s', $second),
+                ];
+            }
             return [
                 'module'      => 'exams',
                 'action'      => 'save_exam',
@@ -622,6 +664,75 @@ class ActivityLog
                 'target_id'   => $extractId($second),
                 'summary'     => 'ثبت/بروزرسانی نتایج آزمون',
             ];
+        }
+
+        // 5b. Exam Sessions
+        if ($first === 'exam-sessions') {
+            if ($second !== null && ctype_digit($second) && $third === 'topics') {
+                return [
+                    'module'      => 'exams',
+                    'action'      => 'update_exam_session_topics',
+                    'target_type' => 'exam_session',
+                    'target_id'   => $second,
+                    'summary'     => sprintf('ویرایش مباحث جلسه آزمون #%s', $second),
+                ];
+            }
+            if ($second !== null && ctype_digit($second) && $third === 'recalculate') {
+                return [
+                    'module'      => 'exams',
+                    'action'      => 'recalculate_exam_session',
+                    'target_type' => 'exam_session',
+                    'target_id'   => $second,
+                    'summary'     => sprintf('بازمحاسبه بودجه‌بندی جلسه آزمون #%s', $second),
+                ];
+            }
+            return [
+                'module'      => 'exams',
+                'action'      => 'create_exam_session',
+                'target_type' => 'exam_session',
+                'target_id'   => $extractId($second),
+                'summary'     => 'ایجاد جلسه آزمون جدید',
+            ];
+        }
+
+        // 5c. Tuition
+        if ($first === 'tuition') {
+            if ($second === 'terms' && $third !== null && ctype_digit($third) && ($segments[3] ?? '') === 'payments') {
+                return [
+                    'module'      => 'tuition',
+                    'action'      => 'record_payment',
+                    'target_type' => 'tuition_term',
+                    'target_id'   => $third,
+                    'summary'     => sprintf('ثبت پرداخت شهریه برای ترم #%s', $third),
+                ];
+            }
+            if ($second === 'payments' && $third !== null && ctype_digit($third) && ($segments[3] ?? '') === 'reverse') {
+                return [
+                    'module'      => 'tuition',
+                    'action'      => 'reverse_payment',
+                    'target_type' => 'tuition_payment',
+                    'target_id'   => $third,
+                    'summary'     => sprintf('ابطال پرداخت شهریه #%s', $third),
+                ];
+            }
+            if ($second === 'terms' && $third === 'bulk') {
+                return [
+                    'module'      => 'tuition',
+                    'action'      => 'create_terms_bulk',
+                    'target_type' => 'tuition_term',
+                    'target_id'   => null,
+                    'summary'     => 'ایجاد دسته‌جمعی ترم‌های شهریه',
+                ];
+            }
+            if ($second === 'terms' && $third !== null && ctype_digit($third)) {
+                return [
+                    'module'      => 'tuition',
+                    'action'      => 'update_term',
+                    'target_type' => 'tuition_term',
+                    'target_id'   => $third,
+                    'summary'     => sprintf('ویرایش ترم شهریه #%s', $third),
+                ];
+            }
         }
 
         // 6. Assignments (Student -> Supporter)

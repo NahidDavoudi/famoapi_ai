@@ -14,6 +14,24 @@ use Psr\Http\Message\ServerRequestInterface as Request;
  */
 class StudentScope
 {
+    public const PRIVILEGED_ROLES = ['admin', 'supporter', 'teacher', 'internal_manager'];
+    public const ALL_KNOWN_ROLES = ['admin', 'supporter', 'teacher', 'internal_manager', 'student'];
+
+    /**
+     * Ensure the authenticated user has one of the explicitly allowed roles.
+     * Fails closed with 403 FORBIDDEN for missing or unknown roles.
+     *
+     * @param string[] $allowed
+     */
+    public static function assertAllowedRole(Request $request, array $allowed = self::ALL_KNOWN_ROLES): string
+    {
+        $role = self::role($request);
+        if ($role === '' || !in_array($role, $allowed, true)) {
+            throw new ApiException('دسترسی غیرمجاز', 403, 'FORBIDDEN');
+        }
+        return $role;
+    }
+
     /**
      * Resolve the effective student id for the current request.
      *
@@ -24,8 +42,9 @@ class StudentScope
     public static function studentId(Request $request, ?int $requested, bool $required = false): ?int
     {
         $requested = ($requested === 0) ? null : $requested;
+        $role = self::assertAllowedRole($request, self::ALL_KNOWN_ROLES);
 
-        if (self::role($request) === 'student') {
+        if ($role === 'student') {
             $selfId = self::selfId($request);
             if ($selfId <= 0) {
                 throw new ApiException('حساب کاربری به دانش‌آموزی متصل نیست', 403, 'FORBIDDEN');
@@ -34,6 +53,10 @@ class StudentScope
                 throw new ApiException('دسترسی غیرمجاز', 403, 'FORBIDDEN');
             }
             return $selfId;
+        }
+
+        if (!in_array($role, self::PRIVILEGED_ROLES, true)) {
+            throw new ApiException('دسترسی غیرمجاز', 403, 'FORBIDDEN');
         }
 
         if ($requested === null && $required) {
@@ -58,7 +81,7 @@ class StudentScope
     public static function role(Request $request): string
     {
         $user = $request->getAttribute('user');
-        return is_object($user) ? (string) ($user->role ?? '') : '';
+        return is_object($user) ? strtolower(trim((string) ($user->role ?? ''))) : '';
     }
 
     public static function isStudent(Request $request): bool

@@ -429,7 +429,7 @@ test('Exam Comments & Share Links Stage 1 — Migration 006, PUT /api/v1/exams/c
   assert.match(examCtrlPhp, /public function upsertComment\(Request \$request,\s*Response \$response\): Response/);
   assert.match(
     routesPhp,
-    /\$app->put\('\/api\/v1\/exams\/comments',\s*\[\$examController,\s*'upsertComment'\]\)->add\(\$requireStaff\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
+    /\$app->put\('\/api\/v1\/exams\/comments',\s*\[\$examController,\s*'upsertComment'\]\)->add\(\$requireStaffOps\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
   );
 
   // 3. Verify OpenAPI & README
@@ -560,7 +560,7 @@ test('Exam Comments & Share Links Stage 2 — POST /api/v1/exams/share-links and
   assert.match(examTestPhp, /testPublicSharedResultIsMultiUseAndLogsDistinctInternal404Reasons/);
   assert.match(
     routesPhp,
-    /\$app->post\('\/api\/v1\/exams\/share-links',\s*\[\$examController,\s*'createShareLink'\]\)->add\(\$smsShareIpLimit\)->add\(\$requireSupporter\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
+    /\$app->post\('\/api\/v1\/exams\/share-links',\s*\[\$examController,\s*'createShareLink'\]\)->add\(\$smsShareIpLimit\)->add\(\$requireOps\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
   );
   assert.match(
     routesPhp,
@@ -943,15 +943,15 @@ test('Weekly Appointment SMS Reminders — Migration 007, preview, bulk send mod
   assert.match(apptCtrlPhp, /public function smsLog\(/);
   assert.match(
     routesPhp,
-    /\$app->get\('\/api\/v1\/appointments\/sms\/preview',\s*\[\$appointmentController,\s*'previewSms'\]\)->add\(\$requireAdmin\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
+    /\$app->get\('\/api\/v1\/appointments\/sms\/preview',\s*\[\$appointmentController,\s*'previewSms'\]\)->add\(\$requireInternal\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
   );
   assert.match(
     routesPhp,
-    /\$app->post\('\/api\/v1\/appointments\/sms\/send',\s*\[\$appointmentController,\s*'sendSms'\]\)->add\(\$smsIpLimit\)->add\(\$requireAdmin\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
+    /\$app->post\('\/api\/v1\/appointments\/sms\/send',\s*\[\$appointmentController,\s*'sendSms'\]\)->add\(\$smsIpLimit\)->add\(\$requireInternal\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
   );
   assert.match(
     routesPhp,
-    /\$app->get\('\/api\/v1\/appointments\/sms\/log',\s*\[\$appointmentController,\s*'smsLog'\]\)->add\(\$requireAdmin\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
+    /\$app->get\('\/api\/v1\/appointments\/sms\/log',\s*\[\$appointmentController,\s*'smsLog'\]\)->add\(\$requireInternal\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
   );
 
   // 4. Verify OpenAPI & README synchronization
@@ -2264,11 +2264,11 @@ test('Exam Result Update — PUT/PATCH /api/v1/exams/{id} (teacher/admin RBAC, v
     /'percentage'/,
     'ExamResult::updateById must never write to MySQL generated percentage column'
   );
-  assert.match(examSvcPhp, /public function update\(int \$id, array \$data\): array/);
+  assert.match(examSvcPhp, /public function update\(int \$id, array \$data, \?array \$actor = null\): array/);
   assert.match(examCtrlPhp, /public function update\(Request \$request, Response \$response, array \$args\): Response/);
   assert.match(
     routesPhp,
-    /\$app->map\(\['PUT',\s*'PATCH'\],\s*'\/api\/v1\/exams\/\{id:\[0-9\]\+\}',\s*\[\$examController,\s*'update'\]\)->add\(\$requireTeacher\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
+    /\$app->map\(\['PUT',\s*'PATCH'\],\s*'\/api\/v1\/exams\/\{id:\[0-9\]\+\}',\s*\[\$examController,\s*'update'\]\)->add\(\$requireExamEditor\)->add\(\$authRateLimit\)->add\(\$authMiddleware\)/
   );
   assert.match(examTestPhp, /testUpdateExamResultUpdatesMetricsAndRecomputesPercentage/);
   assert.match(examTestPhp, /testUpdateExamResultRejectsInvalidMetricsAndMissingRecord/);
@@ -3095,6 +3095,136 @@ test('ApiException preserves ?Throwable $previous as arg 4, supports optional fi
   // 6. PHPUnit tests cover 422 structured field errors
   assert.match(apiExceptionTestPhp, /testValidationApiExceptionIncludesFieldErrorsAndPreservesPrevious/);
   assert.match(inputValidationTestPhp, /testRequestValidationMiddlewareRejectsSequentialJsonArrayBody/);
+});
+
+test('internal_manager RBAC matrix across Appointments, Exams, Tuition, Students, Courses/Subscriptions + fail-closed StudentScope + before/after audit logging', () => {
+  const authPhp = fs.readFileSync(new URL('./app/Core/Authorization.php', import.meta.url), 'utf8');
+  const scopePhp = fs.readFileSync(new URL('./app/Core/StudentScope.php', import.meta.url), 'utf8');
+  const routesPhp = fs.readFileSync(new URL('./routes/api.php', import.meta.url), 'utf8');
+  const fileCtrlPhp = fs.readFileSync(new URL('./app/Modules/Files/FileController.php', import.meta.url), 'utf8');
+  const subCtrlPhp = fs.readFileSync(new URL('./app/Modules/Subscription/SubscriptionController.php', import.meta.url), 'utf8');
+  const examCtrlPhp = fs.readFileSync(new URL('./app/Modules/Exams/ExamController.php', import.meta.url), 'utf8');
+  const examSvcPhp = fs.readFileSync(new URL('./app/Modules/Exams/ExamService.php', import.meta.url), 'utf8');
+  const studentCtrlPhp = fs.readFileSync(new URL('./app/Modules/Students/StudentController.php', import.meta.url), 'utf8');
+  const studentSvcPhp = fs.readFileSync(new URL('./app/Modules/Students/StudentService.php', import.meta.url), 'utf8');
+  const activityLogPhp = fs.readFileSync(new URL('./app/Modules/ActivityLogs/ActivityLog.php', import.meta.url), 'utf8');
+  const authMwPhp = fs.readFileSync(new URL('./app/Modules/Auth/AuthMiddleware.php', import.meta.url), 'utf8');
+  const rootSpec = fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8');
+  const publicSpec = fs.readFileSync(new URL('./public/openapi.yaml', import.meta.url), 'utf8');
+  const matrixTestPhp = fs.readFileSync(new URL('./tests/Modules/Auth/InternalManagerRbacMatrixTest.php', import.meta.url), 'utf8');
+
+  // 1. Named Authorization::ROLE_RULES added; existing rules untouched
+  assert.match(authPhp, /'supporter'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'supporter'\]/);
+  assert.match(authPhp, /'staff'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'supporter',\s*'teacher'\]/);
+  assert.match(authPhp, /'internal'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'internal_manager'\]/);
+  assert.match(authPhp, /'ops'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'supporter',\s*'internal_manager'\]/);
+  assert.match(authPhp, /'staff_ops'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'supporter',\s*'teacher',\s*'internal_manager'\]/);
+  assert.match(authPhp, /'exam_editor'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'teacher',\s*'internal_manager'\]/);
+  assert.match(authPhp, /'file_delete'\s*=>\s*\[\s*'roles'\s*=>\s*\['admin',\s*'supporter',\s*'teacher',\s*'student'\]/);
+
+  // 2. Fail-closed StudentScope & controller guards
+  assert.match(scopePhp, /public static function assertAllowedRole\(/);
+  assert.match(scopePhp, /PRIVILEGED_ROLES\s*=\s*\['admin',\s*'supporter',\s*'teacher',\s*'internal_manager'\]/);
+  assert.match(fileCtrlPhp, /StudentScope::assertAllowedRole\(\$request,\s*\['admin',\s*'supporter',\s*'teacher',\s*'student'\]\)/);
+  assert.match(subCtrlPhp, /if \(!in_array\(\$actor\['role'\],\s*\['admin',\s*'supporter',\s*'student'\],\s*true\)\)/);
+  assert.match(subCtrlPhp, /StudentScope::assertAllowedRole\(\$request,\s*\['admin',\s*'supporter',\s*'student'\]\)/);
+
+  // 3. Route guards match every row of the RBAC matrix
+  const expectedRouteGuards = [
+    [/\$app->get\('\/api\/v1\/appointments'[^\n]*->add\(\$requireOps\)/, 'GET /appointments'],
+    [/\$app->post\('\/api\/v1\/appointments'[^\n]*->add\(\$requireOps\)/, 'POST /appointments'],
+    [/\$app->map\(\['PUT', 'PATCH'\], '\/api\/v1\/appointments\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireOps\)/, 'PUT|PATCH /appointments/{id}'],
+    [/\$app->put\('\/api\/v1\/appointments\/\{id:\[0-9\]\+\}\/status'[^\n]*->add\(\$requireOps\)/, 'PUT /appointments/{id}/status'],
+    [/\$app->delete\('\/api\/v1\/appointments\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireOps\)/, 'DELETE /appointments/{id}'],
+    [/\$app->get\('\/api\/v1\/appointments\/sms\/preview'[^\n]*->add\(\$requireInternal\)/, 'GET /appointments/sms/preview'],
+    [/\$app->post\('\/api\/v1\/appointments\/sms\/send'[^\n]*->add\(\$requireInternal\)/, 'POST /appointments/sms/send'],
+    [/\$app->get\('\/api\/v1\/appointments\/sms\/log'[^\n]*->add\(\$requireInternal\)/, 'GET /appointments/sms/log'],
+    [/\$app->get\('\/api\/v1\/students\/\{studentId:\[0-9\]\+\}\/parent-contacts'[^\n]*->add\(\$requireOps\)/, 'GET parent-contacts'],
+    [/\$app->post\('\/api\/v1\/students\/\{studentId:\[0-9\]\+\}\/parent-contacts'[^\n]*->add\(\$requireInternal\)/, 'POST parent-contacts'],
+    [/\$app->put\('\/api\/v1\/students\/\{studentId:\[0-9\]\+\}\/parent-contacts\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireInternal\)/, 'PUT parent-contacts'],
+    [/\$app->delete\('\/api\/v1\/students\/\{studentId:\[0-9\]\+\}\/parent-contacts\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireInternal\)/, 'DELETE parent-contacts'],
+    [/\$app->post\('\/api\/v1\/exams', \[\$examController, 'save'\]\)->add\(\$requireInternal\)/, 'POST /exams'],
+    [/\$app->map\(\['PUT', 'PATCH'\], '\/api\/v1\/exams\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireExamEditor\)/, 'PUT|PATCH /exams/{id}'],
+    [/\$app->put\('\/api\/v1\/exams\/comments'[^\n]*->add\(\$requireStaffOps\)/, 'PUT /exams/comments'],
+    [/\$app->get\('\/api\/v1\/exams\/students'[^\n]*->add\(\$requireOps\)/, 'GET /exams/students'],
+    [/\$app->get\('\/api\/v1\/exams\/share-links'[^\n]*->add\(\$requireOps\)/, 'GET /exams/share-links'],
+    [/\$app->post\('\/api\/v1\/exams\/share-links'[^\n]*->add\(\$requireOps\)/, 'POST /exams/share-links'],
+    [/\$app->post\('\/api\/v1\/exams\/share-links\/send-sms'[^\n]*->add\(\$requireOps\)/, 'POST /exams/share-links/send-sms'],
+    [/\$app->delete\('\/api\/v1\/exams\/share-links\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireOps\)/, 'DELETE /exams/share-links/{id}'],
+    [/\$app->get\('\/api\/v1\/exam-sessions'[^\n]*->add\(\$requireOps\)/, 'GET /exam-sessions'],
+    [/\$app->post\('\/api\/v1\/exam-sessions'[^\n]*->add\(\$requireInternal\)/, 'POST /exam-sessions'],
+    [/\$app->get\('\/api\/v1\/exam-sessions\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireOps\)/, 'GET /exam-sessions/{id}'],
+    [/\$app->put\('\/api\/v1\/exam-sessions\/\{id:\[0-9\]\+\}\/topics'[^\n]*->add\(\$requireInternal\)/, 'PUT /exam-sessions/{id}/topics'],
+    [/\$app->post\('\/api\/v1\/exam-sessions\/\{id:\[0-9\]\+\}\/recalculate'[^\n]*->add\(\$requireInternal\)/, 'POST /exam-sessions/{id}/recalculate'],
+    [/\$app->get\('\/api\/v1\/admin\/lernito\/shelves'[^\n]*->add\(\$requireInternal\)/, 'GET /admin/lernito/shelves'],
+    [/\$app->post\('\/api\/v1\/admin\/lernito\/sync'[^\n]*->add\(\$requireAdmin\)/, 'POST /admin/lernito/sync admin-only'],
+    [/\$app->get\('\/api\/v1\/students\/\{id:\[0-9\]\+\}\/shelves'[^\n]*->add\(\$requireOps\)/, 'GET /students/{id}/shelves'],
+    [/\$app->post\('\/api\/v1\/students\/\{id:\[0-9\]\+\}\/shelves'[^\n]*->add\(\$requireInternal\)/, 'POST /students/{id}/shelves'],
+    [/\$app->delete\('\/api\/v1\/students\/\{id:\[0-9\]\+\}\/shelves\/\{shelfId:\[0-9\]\+\}'[^\n]*->add\(\$requireInternal\)/, 'DELETE /students/{id}/shelves/{shelfId}'],
+    [/\$app->get\('\/api\/v1\/curriculum\/autocomplete'[^\n]*->add\(\$requireStaffOps\)/, 'GET /curriculum/autocomplete'],
+    [/\$app->get\('\/api\/v1\/curriculum\/nodes'[^\n]*->add\(\$requireStaffOps\)/, 'GET /curriculum/nodes'],
+    [/\$app->get\('\/api\/v1\/curriculum\/nodes\/\{id:\[0-9\]\+\}\/path'[^\n]*->add\(\$requireStaffOps\)/, 'GET /curriculum/nodes/{id}/path'],
+    [/\$app->delete\('\/api\/v1\/files\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireFileDelete\)/, 'DELETE /files/{id} blocks internal_manager'],
+    [/\$app->get\('\/api\/v1\/tuition\/term-suggestions'[^\n]*->add\(\$requireSupporter\)/, 'GET /tuition/term-suggestions preserves supporter, blocks internal_manager'],
+    [/\$app->post\('\/api\/v1\/tuition\/terms\/bulk'[^\n]*->add\(\$requireAdmin\)/, 'POST /tuition/terms/bulk admin-only'],
+    [/\$app->get\('\/api\/v1\/tuition\/terms'[^\n]*->add\(\$requireOps\)/, 'GET /tuition/terms'],
+    [/\$app->get\('\/api\/v1\/tuition\/summary'[^\n]*->add\(\$requireOps\)/, 'GET /tuition/summary'],
+    [/\$app->get\('\/api\/v1\/tuition\/terms\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireOps\)/, 'GET /tuition/terms/{id}'],
+    [/\$app->patch\('\/api\/v1\/tuition\/terms\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireAdmin\)/, 'PATCH /tuition/terms/{id} admin-only'],
+    [/\$app->post\('\/api\/v1\/tuition\/terms\/\{id:\[0-9\]\+\}\/payments'[^\n]*->add\(\$requireOps\)/, 'POST /tuition/terms/{id}/payments'],
+    [/\$app->post\('\/api\/v1\/tuition\/payments\/\{id:\[0-9\]\+\}\/reverse'[^\n]*->add\(\$requireAdmin\)/, 'POST /tuition/payments/{id}/reverse admin-only'],
+    [/\$app->get\('\/api\/v1\/tuition\/students\/\{student_id:\[0-9\]\+\}\/statement'[^\n]*->add\(\$requireOps\)/, 'GET /tuition/students/{student_id}/statement'],
+    [/\$app->get\('\/api\/v1\/tuition\/audit-log'[^\n]*->add\(\$requireAdmin\)/, 'GET /tuition/audit-log admin-only'],
+    [/\$app->get\('\/api\/v1\/tuition\/export'[^\n]*->add\(\$requireOps\)/, 'GET /tuition/export'],
+    [/\$app->get\('\/api\/v1\/tuition\/payments\/\{id:\[0-9\]\+\}\/receipt'[^\n]*->add\(\$requireOps\)/, 'GET /tuition/payments/{id}/receipt'],
+    [/\$app->get\('\/api\/v1\/students\/list'[^\n]*->add\(\$requireOps\)/, 'GET /students/list'],
+    [/\$app->get\('\/api\/v1\/students\/overview'[^\n]*->add\(\$requireInternal\)/, 'GET /students/overview'],
+    [/\$app->get\('\/api\/v1\/students'[^\n]*->add\(\$requireOps\)/, 'GET /students'],
+    [/\$app->post\('\/api\/v1\/students'[^\n]*->add\(\$requireInternal\)/, 'POST /students'],
+    [/\$app->put\('\/api\/v1\/students\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireInternal\)/, 'PUT /students/{id}'],
+    [/\$app->post\('\/api\/v1\/students\/\{id:\[0-9\]\+\}\/toggle-status'[^\n]*->add\(\$requireInternal\)/, 'POST /students/{id}/toggle-status'],
+    [/\$app->delete\('\/api\/v1\/students\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireAdmin\)/, 'DELETE /students/{id} admin-only'],
+    [/\$app->post\('\/api\/v1\/students\/\{id:\[0-9\]\+\}\/create-account'[^\n]*->add\(\$requireAdmin\)/, 'POST /students/{id}/create-account admin-only'],
+    [/\$app->post\('\/api\/v1\/students\/\{id:\[0-9\]\+\}\/reset-password'[^\n]*->add\(\$requireAdmin\)/, 'POST /students/{id}/reset-password admin-only'],
+    [/\$app->get\('\/api\/v1\/courses'[^\n]*->add\(\$requireOps\)/, 'GET /courses'],
+    [/\$app->post\('\/api\/v1\/courses'[^\n]*->add\(\$requireAdmin\)/, 'POST /courses admin-only'],
+    [/\$app->put\('\/api\/v1\/courses\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireAdmin\)/, 'PUT /courses/{id} admin-only'],
+    [/\$app->delete\('\/api\/v1\/courses\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireAdmin\)/, 'DELETE /courses/{id} admin-only'],
+    [/\$app->post\('\/api\/v1\/subscriptions'[^\n]*->add\(\$requireStudent\)/, 'POST /subscriptions blocks internal_manager'],
+    [/\$app->post\('\/api\/v1\/courses\/\{id:\[0-9\]\+\}\/enroll'[^\n]*->add\(\$requireStudent\)/, 'POST /courses/{id}/enroll blocks internal_manager'],
+    [/\$app->delete\('\/api\/v1\/subscriptions\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireStudent\)/, 'DELETE /subscriptions/{id} blocks internal_manager'],
+    [/\$app->put\('\/api\/v1\/subscriptions\/\{id:\[0-9\]\+\}'[^\n]*->add\(\$requireSupporter\)/, 'PUT /subscriptions/{id} blocks internal_manager'],
+  ];
+
+  for (const [pattern, label] of expectedRouteGuards) {
+    assert.match(routesPhp, pattern, `Route guard mismatch for ${label}`);
+  }
+
+  // 4. Before/after audit logging on exam score edits & student phone sync + deduplication
+  assert.match(authMwPhp, /ActivityLog::beginRequest\(\);/);
+  assert.match(activityLogPhp, /public static function beginRequest\(\): void/);
+  assert.match(activityLogPhp, /public static function markRequestRecorded\(\): void/);
+  assert.match(examCtrlPhp, /\$this->service->update\(\$id, \$payload, \$actor\)/);
+  assert.match(examSvcPhp, /'action'\s*=>\s*'update_exam'/);
+  assert.match(examSvcPhp, /'before'\s*=>\s*\$beforeSnapshot/);
+  assert.match(examSvcPhp, /ActivityLog::markRequestRecorded\(\);/);
+  assert.match(studentCtrlPhp, /\$this->service->update\(\(int\) \$args\['id'\], \$data, \$actor\)/);
+  assert.match(studentSvcPhp, /'synced_user_phone'\s*=>\s*\$phoneChanged/);
+  assert.match(studentSvcPhp, /ActivityLog::markRequestRecorded\(\);/);
+
+  // 5. OpenAPI byte-identical sync & role documentation + cookieAuth
+  assert.equal(rootSpec, publicSpec);
+  assert.match(rootSpec, /Allowed roles: admin, teacher, internal_manager\./);
+  assert.match(rootSpec, /Allowed roles: admin, supporter, student \(internal_manager forbidden: 403\)\./);
+  assert.match(rootSpec, /- cookieAuth: \[\]/);
+
+  // 6. PHPUnit matrix suite covers all sections
+  assert.match(matrixTestPhp, /testAppointmentsAndParentContactsAndSmsMatrix/);
+  assert.match(matrixTestPhp, /testExamsMatrixAndBeforeAfterScoreAuditLogging/);
+  assert.match(matrixTestPhp, /testTuitionMatrixPositiveNegativeAndAuditLog/);
+  assert.match(matrixTestPhp, /testStudentsMatrixPhoneSyncAuditAndAdminOnlyBlocks/);
+  assert.match(matrixTestPhp, /testCoursesAndSubscriptionsReadOnlyForInternalManager/);
+  assert.match(matrixTestPhp, /testUnknownRoleFailsClosedWith403OnStudentScopedRoutes/);
 });
 
 
