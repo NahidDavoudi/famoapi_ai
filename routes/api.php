@@ -64,6 +64,7 @@ use App\Modules\Testimonials\TestimonialController;
 use App\Modules\Testimonials\TestimonialService;
 use App\Modules\Curriculum\CurriculumController;
 use App\Modules\Exams\ExamSessionController;
+use App\Modules\Exams\AnswerSheetController;
 use App\Modules\Lernito\LernitoController;
 use App\Modules\Tuition\TuitionController;
 use App\Modules\InternalManagers\InternalManagerController;
@@ -427,6 +428,12 @@ return function (App $app) {
     $app->get('/api/v1/exam-sessions/{id:[0-9]+}', [$examSessionController, 'getSession'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/exam-sessions/{id:[0-9]+}/topics', [$examSessionController, 'updateTopics'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/exam-sessions/{id:[0-9]+}/recalculate', [$examSessionController, 'recalculateTopics'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+
+    // Electronic Answer Sheet (beta) — raw answers -> key-based grading -> results
+    $answerSheetController = new AnswerSheetController();
+    $app->get('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'getKeyPreview'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'saveSheet'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet/apply', [$answerSheetController, 'applySheet'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
 
     // Curriculum Tree & Smart Autocomplete (backed by canonical `curriculum_nodes`)
     $app->get('/api/v1/curriculum/autocomplete', [$curriculumController, 'autocomplete'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
