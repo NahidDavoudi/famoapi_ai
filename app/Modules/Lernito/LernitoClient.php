@@ -11,6 +11,8 @@ use RuntimeException;
  */
 final class LernitoClient implements LernitoClientInterface
 {
+    use LernitoAnswersClient;
+
     public const QUESTION_ID_PATTERN = '/^[a-zA-Z0-9_-]{8,64}$/';
 
     private LernitoConfig $config;
