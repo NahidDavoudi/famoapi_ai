@@ -351,6 +351,9 @@ final class FakeLernitoClient implements LernitoClientInterface
     /** @var array<string, array<int, array<string, mixed>>> */
     public array $shelvesByAccount = [];
 
+    /** @var array<string, array<int, array<string, mixed>>> */
+    public array $answersByShelf = [];
+
     /** @var array<string, string> */
     public array $failShelvesFor = [];
 
@@ -393,6 +396,11 @@ final class FakeLernitoClient implements LernitoClientInterface
             'fetchedCount'   => count($found),
             'missingIds'     => $missing,
         ];
+    }
+
+    public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array
+    {
+        return $this->answersByShelf[$shelfId] ?? [];
     }
 }
 
