@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Lernito;
 
 use App\Core\Database;
+use App\Core\RedisClient;
 use App\Modules\Exams\ExamSessionRepository;
 use PDO;
 use Throwable;
@@ -14,6 +15,9 @@ use Throwable;
  */
 final class LernitoRepository
 {
+    /** Redis set of lernito question IDs that exist fully committed in MySQL. */
+    public const QUESTIONS_READY_SET = 'lernito:questions:ready';
+
     private PDO $db;
 
     public function __construct(?PDO $db = null)
@@ -470,6 +474,12 @@ final class LernitoRepository
                 $this->db->commit();
             }
 
+            // Mark this question as present-and-committed in the Redis ready set
+            // (fast pre-filter for lazy shelf preparation). MySQL stays the
+            // source of truth; if Redis is down this call is a no-op and the
+            // caller falls back to a batched MySQL existence check.
+            RedisClient::sAdd(self::QUESTIONS_READY_SET, (string) $questionRow['lernito_id']);
+
             return $questionId;
         } catch (Throwable $e) {
             if ($startedTx && $this->db->inTransaction()) {
@@ -794,5 +804,148 @@ final class LernitoRepository
             'missing_pending'   => (int) ($missingRow['pending_total'] ?? 0),
             'missing_exhausted' => (int) ($missingRow['exhausted_total'] ?? 0),
         ];
+    }
+
+    // ---------------------------------------------------------------------
+    // Shelf content cache status (lazy per-shelf preparation, Migration 026)
+    // ---------------------------------------------------------------------
+
+    /**
+     * Load the per-shelf content cache status row (or null when never prepared).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function findShelfContent(int $shelfId): ?array
+    {
+        $stmt = $this->db->prepare('SELECT * FROM lernito_shelf_content WHERE shelf_id = :id LIMIT 1');
+        $stmt->execute([':id' => $shelfId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * Insert-or-update the per-shelf content cache status row.
+     *
+     * @param array{
+     *   records_hash?: ?string,
+     *   questions_ready_at?: ?string,
+     *   answers_synced_at?: ?string,
+     *   question_count?: int,
+     *   answer_key_count?: int,
+     *   missing_question_count?: int,
+     *   last_error?: ?string
+     * } $fields
+     */
+    public function upsertShelfContent(int $shelfId, array $fields): void
+    {
+        $stmt = $this->db->prepare(
+            'INSERT INTO lernito_shelf_content
+                (shelf_id, records_hash, questions_ready_at, answers_synced_at,
+                 question_count, answer_key_count, missing_question_count, last_error)
+             VALUES
+                (:shelf_id, :records_hash, :questions_ready_at, :answers_synced_at,
+                 :question_count, :answer_key_count, :missing_question_count, :last_error)
+             ON DUPLICATE KEY UPDATE
+                records_hash = VALUES(records_hash),
+                questions_ready_at = VALUES(questions_ready_at),
+                answers_synced_at = VALUES(answers_synced_at),
+                question_count = VALUES(question_count),
+                answer_key_count = VALUES(answer_key_count),
+                missing_question_count = VALUES(missing_question_count),
+                last_error = VALUES(last_error)'
+        );
+        $stmt->execute([
+            ':shelf_id'               => $shelfId,
+            ':records_hash'           => $fields['records_hash'] ?? null,
+            ':questions_ready_at'     => $fields['questions_ready_at'] ?? null,
+            ':answers_synced_at'      => $fields['answers_synced_at'] ?? null,
+            ':question_count'         => (int) ($fields['question_count'] ?? 0),
+            ':answer_key_count'       => (int) ($fields['answer_key_count'] ?? 0),
+            ':missing_question_count' => (int) ($fields['missing_question_count'] ?? 0),
+            ':last_error'             => $fields['last_error'] ?? null,
+        ]);
+    }
+
+    /**
+     * Count how many of the given lernito question IDs have a synced answer key
+     * (`answer_synced_at IS NOT NULL`).
+     *
+     * @param array<int, string> $lernitoIds
+     */
+    public function countSyncedAnswerKeys(array $lernitoIds): int
+    {
+        $clean = array_values(array_unique(array_filter(array_map(
+            static fn ($v): string => trim((string) $v),
+            $lernitoIds
+        ), static fn (string $v): bool => $v !== '')));
+        if ($clean === []) {
+            return 0;
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $stmt = $this->db->prepare(
+            "SELECT COUNT(*) FROM lernito_questions
+             WHERE lernito_id IN ({$placeholders}) AND answer_synced_at IS NOT NULL"
+        );
+        $stmt->execute($clean);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /**
+     * Load full question rows (content for preview/print) by lernito IDs,
+     * keyed by lernito_id. Missing IDs are simply absent from the result.
+     *
+     * @param array<int, string> $lernitoIds
+     * @return array<string, array<string, mixed>>
+     */
+    public function findQuestionsByLernitoIds(array $lernitoIds): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map(
+            static fn ($v): string => trim((string) $v),
+            $lernitoIds
+        ), static fn (string $v): bool => $v !== '')));
+        if ($clean === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $stmt = $this->db->prepare(
+            "SELECT id, lernito_id, source_account, question_type, is_multipart, is_descriptive,
+                    part_count, difficulty, question_html, choices_json, sub_questions_json,
+                    topics_json, primary_lesson, primary_chapter, answer_key_json, answer_synced_at
+             FROM lernito_questions
+             WHERE lernito_id IN ({$placeholders})"
+        );
+        $stmt->execute($clean);
+        $rows = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $rows[(string) $row['lernito_id']] = $row;
+        }
+        return $rows;
+    }
+
+    /**
+     * Warm the Redis `questions:ready` set with IDs verified present in MySQL.
+     *
+     * @param array<int, string> $lernitoIds
+     * @return int number of members actually added (0 when Redis unavailable)
+     */
+    public function warmQuestionsReadySet(array $lernitoIds): int
+    {
+        $clean = array_values(array_unique(array_filter(array_map(
+            static fn ($v): string => trim((string) $v),
+            $lernitoIds
+        ), static fn (string $v): bool => $v !== '')));
+        if ($clean === []) {
+            return 0;
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $stmt = $this->db->prepare(
+            "SELECT lernito_id FROM lernito_questions WHERE lernito_id IN ({$placeholders})"
+        );
+        $stmt->execute($clean);
+        $found = array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);
+        if ($found === []) {
+            return 0;
+        }
+        return RedisClient::sAdd(self::QUESTIONS_READY_SET, ...$found);
     }
 }

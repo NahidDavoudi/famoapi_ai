@@ -6,6 +6,7 @@ namespace App\Modules\Exams;
 
 use App\Core\ApiException;
 use App\Core\Database;
+use App\Modules\Lernito\LernitoAnswerKeyStore;
 use App\Modules\Lernito\LernitoClient;
 use App\Modules\Lernito\LernitoClientInterface;
 use App\Modules\Lernito\QuestionNormalizer;
@@ -345,77 +346,32 @@ final class AnswerSheetService
         if ($answers === []) {
             return;
         }
-        $db = Database::getConnection();
-        $stmt = $db->prepare(
-            'UPDATE lernito_questions
-             SET answer_key_json = :key_json, answer_synced_at = NOW()
-             WHERE lernito_id = :lernito_id AND answer_synced_at IS NULL'
-        );
-        foreach ($answers as $doc) {
-            $lernitoId = (string) ($doc['_id'] ?? '');
-            if ($lernitoId === '' || !isset($rows[$lernitoId])) {
+
+        $written = (new LernitoAnswerKeyStore($this->db()))->persist($answers);
+        foreach ($written as $lernitoId => $keyJson) {
+            if (!isset($rows[$lernitoId])) {
                 continue;
             }
-
-            // Lernito stores 1-based answers; normalize to 0-based choice index
-            // (mirrors the TS panel's normalizeAnswer: 1..N -> 0..N-1, 0 stays 0).
-            // The correct-choice key lives in `answerKey`; `answer` is the
-            // descriptive explanation text (see shelf/src/pdf.ts renderAnswerOne).
-            $topChoices = is_array($this->decode($rows[$lernitoId]['choices_json'] ?? null))
-                ? count($this->decode($rows[$lernitoId]['choices_json'])) : 0;
-            $topAnswer = $this->normalizeLernitoAnswer($doc['answerKey'] ?? null, $topChoices);
-
-            $subKeys = [];
-            $subQuestions = is_array($doc['subQuestions'] ?? null) ? $doc['subQuestions'] : [];
-            foreach ($subQuestions as $sq) {
-                $sqChoices = is_array($sq) && is_array($sq['choices'] ?? null) ? count($sq['choices']) : 0;
-                $subKeys[] = [
-                    'answer' => $this->normalizeLernitoAnswer(
-                        is_array($sq) ? ($sq['answerKey'] ?? null) : null,
-                        $sqChoices
-                    ),
-                    'choice_count' => $sqChoices,
-                ];
-            }
-
-            $keyJson = json_encode(
-                ['answer' => $topAnswer, 'sub_questions' => $subKeys],
-                JSON_UNESCAPED_UNICODE
-            );
-            $stmt->execute([':key_json' => $keyJson, ':lernito_id' => $lernitoId]);
             $rows[$lernitoId]['answer_key_json'] = $keyJson;
             $rows[$lernitoId]['answer_synced_at'] = date('Y-m-d H:i:s');
         }
     }
 
+    private function db(): \PDO
+    {
+        return Database::getConnection();
+    }
+
     /**
      * Normalize a Lernito answer (1-based int or numeric string) to a 0-based
-     * choice index; mirrors TS `normalizeAnswer`. Non-integers -> null.
+     * choice index; delegates to the shared store so tests and callers stay in
+     * one place.
      *
      * @return int|null
      */
     private function normalizeLernitoAnswer(mixed $answer, int $choicesCount): ?int
     {
-        if ($answer === null) {
-            return null;
-        }
-        if (is_string($answer)) {
-            $trimmed = trim($answer);
-            if ($trimmed === '' || !ctype_digit($trimmed)) {
-                return null;
-            }
-            $answer = (int) $trimmed;
-        }
-        if (!is_int($answer)) {
-            return null;
-        }
-        if ($choicesCount > 0) {
-            if ($answer >= 1 && $answer <= $choicesCount) {
-                return $answer - 1;
-            }
-            return $answer === 0 ? 0 : null;
-        }
-        return $answer === 0 ? 0 : null;
+        return LernitoAnswerKeyStore::normalizeLernitoAnswer($answer, $choicesCount);
     }
 
     /**
