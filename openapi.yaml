@@ -8071,6 +8071,75 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/v1/admin/lernito/shelves/{id}/content:
+    get:
+      tags: [AdminStats, Exams]
+      summary: محتوای کامل یک شلف (lazy) — در صورت آماده‌بودن از MySQL و در غیر این صورت فقط واکشی سوالات مفقود + کلید همان شلف از لرنیتو
+      description: >
+        بازکردن/چاپ یک شلف: اگر ردیف `lernito_shelf_content` با hash لینک‌های فعلی آماده باشد،
+        هیچ درخواستی به لرنیتو زده نمی‌شود؛ در غیر این صورت فقط سوالات مفقود و پاسخ‌نامه‌ی همان
+        شلف از gateway داخلی گرفته و در MySQL ذخیره می‌شود. نمایش شماره سوال ۱-مبناست
+        (`display_number = position + 1`) در حالی که `position` صفرمبنا باقی می‌ماند.
+      operationId: getAdminLernitoShelfContent
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: شناسه عددی محلی شلف (lernito_shelves.id)
+      responses:
+        "200":
+          description: محتوای شلف به همراه وضعیت کش (questions_ready_at / answers_synced_at / خطا)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: آماده‌سازی محتوای این شلف هم‌زمان در جریان است (قفل شلف)
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/admin/lernito/shelves/{id}/content/refresh:
+    post:
+      tags: [AdminStats, Exams]
+      summary: به‌روزرسانی اجباری محتوای یک شلف از لرنیتو (اقدام صریح اپراتور)
+      operationId: refreshAdminLernitoShelfContent
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: شناسه عددی محلی شلف (lernito_shelves.id)
+      responses:
+        "200":
+          description: محتوای شلف پس از واکشی اجباری به‌روزرسانی شد
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: آماده‌سازی محتوای این شلف هم‌زمان در جریان است (قفل شلف)
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
   /api/v1/students/{id}/shelves:
     get:
       tags: [Students, Exams]
