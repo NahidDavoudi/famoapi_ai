@@ -86,15 +86,20 @@ final class LernitoShelfContentService
         $ownsLock = false;
         $lockKey = 'lock:lernito:shelf-content:' . $shelfId;
         if (!$statusUsable || $force) {
-            $lockToken = 'shelfcontent_' . bin2hex(random_bytes(8));
-            $ownsLock = RedisClient::acquireLock($lockKey, self::LOCK_TTL_SECONDS, $lockToken);
-            if (!$ownsLock && !$statusUsable) {
-                // Another request is preparing this shelf right now.
-                throw new ApiException(
-                    'آماده‌سازی محتوای این شلف در جریان است؛ چند لحظه بعد دوباره تلاش کنید.',
-                    409,
-                    'SHELF_CONTENT_PREPARING'
-                );
+            // The lock is a best-effort dedupe for concurrent double-clicks.
+            // MySQL stays the source of truth: when Redis is unavailable we
+            // proceed without it instead of failing every request with 409.
+            if (RedisClient::isAvailable()) {
+                $lockToken = 'shelfcontent_' . bin2hex(random_bytes(8));
+                $ownsLock = RedisClient::acquireLock($lockKey, self::LOCK_TTL_SECONDS, $lockToken);
+                if (!$ownsLock) {
+                    // Another request is preparing this shelf right now.
+                    throw new ApiException(
+                        'آماده‌سازی محتوای این شلف در جریان است؛ چند لحظه بعد دوباره تلاش کنید.',
+                        409,
+                        'SHELF_CONTENT_PREPARING'
+                    );
+                }
             }
         }
 
