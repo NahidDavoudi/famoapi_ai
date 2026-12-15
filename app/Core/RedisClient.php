@@ -645,6 +645,65 @@ final class RedisClient
     }
 
     /**
+     * SISMEMBER: membership test for a single member of a set.
+     */
+    public static function sIsMember(string $setKey, string $member): bool
+    {
+        return self::sMisMember($setKey, [$member])[0];
+    }
+
+    /**
+     * SMISMEMBER: batch membership test. Returns one boolean per requested
+     * member, in the same order. False when Redis is unavailable (caller must
+     * fall back to MySQL as the source of truth).
+     *
+     * @param array<int, string> $members
+     * @return array<int, bool>
+     */
+    public static function sMisMember(string $setKey, array $members): array
+    {
+        $members = array_values(array_map('strval', $members));
+        $result = array_fill(0, count($members), false);
+        if ($members === [] || !self::isAvailable()) {
+            return $result;
+        }
+
+        $prefixed = self::prefixKey($setKey);
+
+        if (self::$useInMemory) {
+            $set = self::$memorySets[$prefixed] ?? [];
+            foreach ($members as $i => $member) {
+                $result[$i] = isset($set[$member]);
+            }
+            return $result;
+        }
+
+        try {
+            if (self::$extClient !== null) {
+                // phpredis has no portable SMISMEMBER across versions; one
+                // round-trip per member is acceptable for small shelf-sized batches.
+                foreach ($members as $i => $member) {
+                    $result[$i] = (bool) self::$extClient->sIsMember($prefixed, $member);
+                }
+                return $result;
+            }
+            $res = self::sendCommand(array_merge(['SMISMEMBER', $prefixed], $members));
+            if (is_array($res)) {
+                foreach ($res as $i => $v) {
+                    if (is_int($i) && $i < count($result)) {
+                        $result[$i] = ((int) $v) === 1;
+                    }
+                }
+            }
+            return $result;
+        } catch (\Throwable $e) {
+            self::recordFailure('SMISMEMBER', $e->getMessage());
+            self::disconnect();
+            return array_fill(0, count($members), false);
+        }
+    }
+
+    /**
      * In-memory evaluator mirroring Redis Lua semantics for fixed-window counters and core redis.call ops.
      *
      * @param array<int, string> $prefixedKeys

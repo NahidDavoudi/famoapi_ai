@@ -546,6 +546,8 @@ return function (App $app) {
 
     // Admin Lernito Question Bank Sync & Shelf Search
     $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content', [$lernitoController, 'shelfContent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content/refresh', [$lernitoController, 'refreshShelfContent'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/sync', [$lernitoController, 'triggerSync'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/sync/status', [$lernitoController, 'syncStatus'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/missing/retry', [$lernitoController, 'retryMissing'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);

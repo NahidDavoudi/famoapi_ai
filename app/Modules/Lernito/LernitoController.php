@@ -17,10 +17,52 @@ use Psr\Http\Message\ServerRequestInterface as Request;
 final class LernitoController
 {
     private ?LernitoSyncService $service;
+    private ?LernitoShelfContentService $contentService;
 
-    public function __construct(?LernitoSyncService $service = null)
-    {
+    public function __construct(
+        ?LernitoSyncService $service = null,
+        ?LernitoShelfContentService $contentService = null
+    ) {
         $this->service = $service;
+        $this->contentService = $contentService;
+    }
+
+    private function shelfContentService(): LernitoShelfContentService
+    {
+        return $this->contentService ?? new LernitoShelfContentService();
+    }
+
+    /**
+     * GET /api/v1/admin/lernito/shelves/{id}/content
+     * Lazy per-shelf content preparation: fetches missing question content and
+     * answer keys ONLY when this shelf is not prepared yet (or its records
+     * changed), otherwise serves everything from MySQL with zero Lernito calls.
+     */
+    public function shelfContent(Request $request, Response $response, array $args): Response
+    {
+        $shelfId = (int) ($args['id'] ?? 0);
+        try {
+            $data = $this->shelfContentService()->prepare($shelfId);
+            return ResponseHelper::json($response, $data, null, 200);
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        }
+    }
+
+    /**
+     * POST /api/v1/admin/lernito/shelves/{id}/content/refresh
+     * Explicit operator action: force re-fetch of missing questions + answer
+     * keys for ONE shelf. This is the only path that always hits Lernito.
+     */
+    public function refreshShelfContent(Request $request, Response $response, array $args): Response
+    {
+        $shelfId = (int) ($args['id'] ?? 0);
+        try {
+            $data = $this->shelfContentService()->refresh($shelfId);
+            return ResponseHelper::json($response, $data, null, 200);
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        }
     }
 
     /**

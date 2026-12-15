@@ -20,17 +20,21 @@ trait LernitoAnswersClient
     /**
      * Fetch answer documents for a shelf.
      *
+     * `$force=false` lets the Node gateway serve its own disk cache first
+     * (zero Lernito traffic when already fetched there); `$force=true` hits
+     * Lernito directly — only for explicit operator-initiated refreshes.
+     *
      * @return array<int, array<string, mixed>> Answer docs shaped like {_id, answer, answerKey}.
      * @throws \RuntimeException on transport/HTTP errors.
      */
-    public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array
+    public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null, bool $force = false): array
     {
         $account = $this->config->assertValidAccount($account);
         if ($shelfId === '' || !preg_match('/^[A-Za-z0-9_.-]{1,128}$/', $shelfId)) {
             throw new \RuntimeException('شناسه شلف پاسخبرگ نامعتبر است.');
         }
         $path = '/internal/shelves/' . rawurlencode($shelfId) . '/answers'
-            . '?account=' . rawurlencode($account) . '&force=1';
+            . '?account=' . rawurlencode($account) . ($force ? '&force=1' : '');
         $data = $this->request('GET', $path, null, $timeoutSeconds ?? 30);
         $answers = $data['answers'] ?? null;
         if (!is_array($answers)) {

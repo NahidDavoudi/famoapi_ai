@@ -6,6 +6,7 @@ namespace App\Modules\Exams;
 
 use App\Core\ApiException;
 use App\Core\Database;
+use App\Modules\Lernito\LernitoAnswerKeyStore;
 use App\Modules\Lernito\LernitoClient;
 use App\Modules\Lernito\LernitoClientInterface;
 use App\Modules\Lernito\QuestionNormalizer;
@@ -24,6 +25,9 @@ final class AnswerSheetService
 {
     private ?ExamSessionRepository $sessionRepo;
     private ?LernitoClientInterface $lernitoClient;
+
+    /** Last on-demand key-sync error, surfaced to the UI when non-null. */
+    private ?string $lastSyncError = null;
 
     public function __construct(
         ?ExamSessionRepository $sessionRepo = null,
@@ -66,7 +70,7 @@ final class AnswerSheetService
         $stored = AnswerSheet::findBySessionId($sessionId);
         $gradeableCount = count(array_filter($items, static fn ($i): bool => (bool) $i['gradeable']));
 
-        return [
+        $result = [
             'exam_session_id'   => $sessionId,
             'student_id'        => (int) $session['student_id'],
             'shelf_name'        => (string) ($session['shelf_name_snapshot'] ?? ''),
@@ -75,6 +79,10 @@ final class AnswerSheetService
             'gradeable_count'   => $gradeableCount,
             'sheet'             => $stored !== null ? $this->presentSheet($stored) : null,
         ];
+        if ($this->lastSyncError !== null) {
+            $result['key_sync_error'] = $this->lastSyncError;
+        }
+        return $result;
     }
 
     /**
@@ -161,7 +169,7 @@ final class AnswerSheetService
 
         $sheet = AnswerSheet::findBySessionId($sessionId);
 
-        return [
+        $result = [
             'sheet'   => $sheet !== null ? $this->presentSheet($sheet) : null,
             'report'  => $grading['report'],
             'warnings' => $grading['warnings'],
@@ -170,6 +178,10 @@ final class AnswerSheetService
             'triggered_by' => $triggeredBy,
             'result'  => $appliedResult,
         ];
+        if ($this->lastSyncError !== null) {
+            $result['key_sync_error'] = $this->lastSyncError;
+        }
+        return $result;
     }
 
     // ---------------------------------------------------------------------
@@ -310,88 +322,56 @@ final class AnswerSheetService
      */
     private function syncAnswerKeys(array $session, array &$rows): void
     {
-        $shelfId = (string) ($session['shelf_id'] ?? '');
-        $account = (string) ($session['shelf_account_snapshot'] ?? '');
+        // exam_sessions.shelf_id is the LOCAL numeric lernito_shelves.id;
+        // the gateway /internal/shelves/:id/answers expects the LERNITO id.
+        $shelf = $this->sessionRepo()->findShelfById((int) ($session['shelf_id'] ?? 0));
+        if ($shelf === null) {
+            error_log('[AnswerSheetService] key sync aborted: shelf row not found for shelf_id=' . (string) ($session['shelf_id'] ?? ''));
+            return;
+        }
+        $shelfId = (string) ($shelf['lernito_id'] ?? '');
+        $account = (string) ($shelf['account'] ?? '');
         if ($shelfId === '' || $account === '') {
+            error_log('[AnswerSheetService] key sync aborted: shelf has no lernito_id/account (shelf_id=' . (string) ($session['shelf_id'] ?? '') . ')');
             return;
         }
         try {
             $answers = $this->lernitoClient->fetchShelfAnswers($shelfId, $account);
         } catch (Throwable $e) {
-            return; // grading proceeds with whatever keys exist; KEY_MISSING warnings surface
+            // Fail loudly in logs; grading still proceeds with KEY_MISSING warnings.
+            error_log('[AnswerSheetService] Lernito answer fetch failed for shelf ' . $shelfId . ': ' . $e->getMessage());
+            $this->lastSyncError = 'کلید پاسخ از لرنیتو دریافت نشد: ' . $e->getMessage();
+            return;
         }
         if ($answers === []) {
             return;
         }
-        $db = Database::getConnection();
-        $stmt = $db->prepare(
-            'UPDATE lernito_questions
-             SET answer_key_json = :key_json, answer_synced_at = NOW()
-             WHERE lernito_id = :lernito_id AND answer_synced_at IS NULL'
-        );
-        foreach ($answers as $doc) {
-            $lernitoId = (string) ($doc['_id'] ?? '');
-            if ($lernitoId === '' || !isset($rows[$lernitoId])) {
+
+        $written = (new LernitoAnswerKeyStore($this->db()))->persist($answers);
+        foreach ($written as $lernitoId => $keyJson) {
+            if (!isset($rows[$lernitoId])) {
                 continue;
             }
-
-            // Lernito stores 1-based answers; normalize to 0-based choice index
-            // (mirrors the TS panel's normalizeAnswer: 1..N -> 0..N-1, 0 stays 0).
-            $topChoices = is_array($this->decode($rows[$lernitoId]['choices_json'] ?? null))
-                ? count($this->decode($rows[$lernitoId]['choices_json'])) : 0;
-            $topAnswer = $this->normalizeLernitoAnswer($doc['answer'] ?? null, $topChoices);
-
-            $subKeys = [];
-            $subQuestions = is_array($doc['subQuestions'] ?? null) ? $doc['subQuestions'] : [];
-            foreach ($subQuestions as $sq) {
-                $sqChoices = is_array($sq) && is_array($sq['choices'] ?? null) ? count($sq['choices']) : 0;
-                $subKeys[] = [
-                    'answer' => $this->normalizeLernitoAnswer(
-                        is_array($sq) ? ($sq['answer'] ?? null) : null,
-                        $sqChoices
-                    ),
-                    'choice_count' => $sqChoices,
-                ];
-            }
-
-            $keyJson = json_encode(
-                ['answer' => $topAnswer, 'sub_questions' => $subKeys],
-                JSON_UNESCAPED_UNICODE
-            );
-            $stmt->execute([':key_json' => $keyJson, ':lernito_id' => $lernitoId]);
             $rows[$lernitoId]['answer_key_json'] = $keyJson;
             $rows[$lernitoId]['answer_synced_at'] = date('Y-m-d H:i:s');
         }
     }
 
+    private function db(): \PDO
+    {
+        return Database::getConnection();
+    }
+
     /**
      * Normalize a Lernito answer (1-based int or numeric string) to a 0-based
-     * choice index; mirrors TS `normalizeAnswer`. Non-integers -> null.
+     * choice index; delegates to the shared store so tests and callers stay in
+     * one place.
      *
      * @return int|null
      */
     private function normalizeLernitoAnswer(mixed $answer, int $choicesCount): ?int
     {
-        if ($answer === null) {
-            return null;
-        }
-        if (is_string($answer)) {
-            $trimmed = trim($answer);
-            if ($trimmed === '' || !ctype_digit($trimmed)) {
-                return null;
-            }
-            $answer = (int) $trimmed;
-        }
-        if (!is_int($answer)) {
-            return null;
-        }
-        if ($choicesCount > 0) {
-            if ($answer >= 1 && $answer <= $choicesCount) {
-                return $answer - 1;
-            }
-            return $answer === 0 ? 0 : null;
-        }
-        return $answer === 0 ? 0 : null;
+        return LernitoAnswerKeyStore::normalizeLernitoAnswer($answer, $choicesCount);
     }
 
     /**
