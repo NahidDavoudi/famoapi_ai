@@ -7,6 +7,8 @@ namespace App\Modules\Exams;
 use App\Core\ApiException;
 use App\Core\Database;
 use App\Modules\Lernito\LernitoClient;
+use App\Modules\Lernito\LernitoClientInterface;
+use App\Modules\Lernito\QuestionNormalizer;
 use RuntimeException;
 use Throwable;
 
@@ -21,11 +23,11 @@ use Throwable;
 final class AnswerSheetService
 {
     private ?ExamSessionRepository $sessionRepo;
-    private ?LernitoClient $lernitoClient;
+    private ?LernitoClientInterface $lernitoClient;
 
     public function __construct(
         ?ExamSessionRepository $sessionRepo = null,
-        ?LernitoClient $lernitoClient = null
+        ?LernitoClientInterface $lernitoClient = null
     ) {
         $this->sessionRepo = $sessionRepo;
         $this->lernitoClient = $lernitoClient;
@@ -212,7 +214,7 @@ final class AnswerSheetService
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $stmt = $db->prepare(
             "SELECT q.id, q.lernito_id, q.question_type, q.is_descriptive, q.is_multipart,
-                    q.choices_json, q.answer_key_json, q.answer_synced_at
+                    q.choices_json, q.sub_questions_json, q.answer_key_json, q.answer_synced_at
              FROM lernito_questions q
              WHERE q.lernito_id IN ({$placeholders})"
         );
@@ -229,8 +231,7 @@ final class AnswerSheetService
         });
         if ($missing !== [] && $this->lernitoClient === null) {
             $this->lernitoClient = new LernitoClient();
-        }
-        if ($missing !== []) {
+        }        if ($missing !== []) {
             $this->syncAnswerKeys($session, $rows);
         }
 
@@ -244,37 +245,59 @@ final class AnswerSheetService
                 ];
                 continue;
             }
-            $choices = $this->decode($row['choices_json'] ?? null);
-            $key = $this->decode($row['answer_key_json'] ?? null);
-            $correct = is_array($key) && array_key_exists('answer', $key)
-                ? $key['answer'] : null;
-            $correct = is_int($correct) || (is_string($correct) && ctype_digit($correct))
-                ? (int) $correct : null;
 
             $lessonPart = $this->loadPartMeta((int) $row['id']);
+            $base = [
+                'lesson' => $lessonPart['lesson'] ?? null,
+                'chapter' => $lessonPart['chapter'] ?? null,
+            ];
 
             if ((int) $row['is_descriptive'] === 1 || (string) $row['question_type'] === 'descriptive') {
-                $byPosition[$position] = [
-                    'gradeable' => false, 'correct' => null,
-                    'choice_count' => is_array($choices) ? count($choices) : 0,
-                    'lesson' => $lessonPart['lesson'] ?? null, 'chapter' => $lessonPart['chapter'] ?? null,
+                $byPosition[$position] = $base + [
+                    'gradeable' => false, 'correct' => null, 'choice_count' => 0,
                     'warning_code' => 'DESCRIPTIVE_NOT_SUPPORTED',
                 ];
-            } elseif ($correct === null || $correct < 0) {
-                $byPosition[$position] = [
-                    'gradeable' => false, 'correct' => null,
-                    'choice_count' => is_array($choices) ? count($choices) : 0,
-                    'lesson' => $lessonPart['lesson'] ?? null, 'chapter' => $lessonPart['chapter'] ?? null,
-                    'warning_code' => 'KEY_MISSING',
-                ];
-            } else {
-                $byPosition[$position] = [
-                    'gradeable' => true, 'correct' => $correct,
-                    'choice_count' => is_array($choices) ? count($choices) : 0,
-                    'lesson' => $lessonPart['lesson'] ?? null, 'chapter' => $lessonPart['chapter'] ?? null,
-                    'warning_code' => null,
-                ];
+                continue;
             }
+
+            $key = $this->decode($row['answer_key_json'] ?? null) ?? [];
+            $subParts = QuestionNormalizer::normalizeSubParts($q['sub_parts'] ?? null);
+            $isMultipart = (int) $row['is_multipart'] === 1;
+
+            if ($isMultipart) {
+                if (is_array($subParts) && count($subParts) === 1) {
+                    $subIdx = (int) $subParts[0];
+                    $subKey = is_array($key['sub_questions'] ?? null)
+                        ? ($key['sub_questions'][$subIdx] ?? null) : null;
+                    $correct = is_array($subKey) && array_key_exists('answer', $subKey)
+                        ? $subKey['answer'] : null;
+                    $correct = is_int($correct) ? $correct : null;
+                    $byPosition[$position] = $base + [
+                        'gradeable' => $correct !== null,
+                        'correct' => $correct,
+                        'choice_count' => is_array($subKey) ? (int) ($subKey['choice_count'] ?? 0) : 0,
+                        'warning_code' => $correct === null ? 'KEY_MISSING' : null,
+                    ];
+                } else {
+                    // Multipart without a unique sub-part index can't map to one answer.
+                    $byPosition[$position] = $base + [
+                        'gradeable' => false, 'correct' => null, 'choice_count' => 0,
+                        'warning_code' => $subParts === null ? 'MULTIPART_WITHOUT_SUBPARTS' : 'KEY_MISSING',
+                    ];
+                }
+                continue;
+            }
+
+            $correct = is_array($key) && array_key_exists('answer', $key) ? $key['answer'] : null;
+            $correct = is_int($correct) ? $correct : null;
+            $choicesCount = is_array($this->decode($row['choices_json'] ?? null))
+                ? count($this->decode($row['choices_json'])) : 0;
+            $byPosition[$position] = $base + [
+                'gradeable' => $correct !== null,
+                'correct' => $correct,
+                'choice_count' => $choicesCount,
+                'warning_code' => $correct === null ? 'KEY_MISSING' : null,
+            ];
         }
         return $byPosition;
     }
@@ -311,17 +334,64 @@ final class AnswerSheetService
             if ($lernitoId === '' || !isset($rows[$lernitoId])) {
                 continue;
             }
-            $answer = $doc['answer'] ?? null;
+
+            // Lernito stores 1-based answers; normalize to 0-based choice index
+            // (mirrors the TS panel's normalizeAnswer: 1..N -> 0..N-1, 0 stays 0).
+            $topChoices = is_array($this->decode($rows[$lernitoId]['choices_json'] ?? null))
+                ? count($this->decode($rows[$lernitoId]['choices_json'])) : 0;
+            $topAnswer = $this->normalizeLernitoAnswer($doc['answer'] ?? null, $topChoices);
+
+            $subKeys = [];
+            $subQuestions = is_array($doc['subQuestions'] ?? null) ? $doc['subQuestions'] : [];
+            foreach ($subQuestions as $sq) {
+                $sqChoices = is_array($sq) && is_array($sq['choices'] ?? null) ? count($sq['choices']) : 0;
+                $subKeys[] = [
+                    'answer' => $this->normalizeLernitoAnswer(
+                        is_array($sq) ? ($sq['answer'] ?? null) : null,
+                        $sqChoices
+                    ),
+                    'choice_count' => $sqChoices,
+                ];
+            }
+
             $keyJson = json_encode(
-                is_int($answer) || (is_string($answer) && ctype_digit((string) $answer))
-                    ? ['answer' => (int) $answer]
-                    : ['answer' => null],
+                ['answer' => $topAnswer, 'sub_questions' => $subKeys],
                 JSON_UNESCAPED_UNICODE
             );
             $stmt->execute([':key_json' => $keyJson, ':lernito_id' => $lernitoId]);
             $rows[$lernitoId]['answer_key_json'] = $keyJson;
             $rows[$lernitoId]['answer_synced_at'] = date('Y-m-d H:i:s');
         }
+    }
+
+    /**
+     * Normalize a Lernito answer (1-based int or numeric string) to a 0-based
+     * choice index; mirrors TS `normalizeAnswer`. Non-integers -> null.
+     *
+     * @return int|null
+     */
+    private function normalizeLernitoAnswer(mixed $answer, int $choicesCount): ?int
+    {
+        if ($answer === null) {
+            return null;
+        }
+        if (is_string($answer)) {
+            $trimmed = trim($answer);
+            if ($trimmed === '' || !ctype_digit($trimmed)) {
+                return null;
+            }
+            $answer = (int) $trimmed;
+        }
+        if (!is_int($answer)) {
+            return null;
+        }
+        if ($choicesCount > 0) {
+            if ($answer >= 1 && $answer <= $choicesCount) {
+                return $answer - 1;
+            }
+            return $answer === 0 ? 0 : null;
+        }
+        return $answer === 0 ? 0 : null;
     }
 
     /**

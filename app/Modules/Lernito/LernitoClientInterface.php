@@ -33,4 +33,12 @@ interface LernitoClientInterface
      * }
      */
     public function fetchQuestions(array $ids, string $account, ?int $timeoutSeconds = null): array;
+
+    /**
+     * Fetch raw answer documents for a shelf (mirrors `GET /internal/shelves/:id/answers`).
+     *
+     * @return array<int, array<string, mixed>> Answer docs shaped like {_id, answer, answerKey, subQuestions?}.
+     * @throws RuntimeException on transport/HTTP errors.
+     */
+    public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array;
 }

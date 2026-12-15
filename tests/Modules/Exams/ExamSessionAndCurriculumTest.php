@@ -566,6 +566,11 @@ final class Phase2FakeLernitoClient implements LernitoClientInterface
             'missingIds'     => $missing,
         ];
     }
+
+    public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array
+    {
+        return [];
+    }
 }
 
 final class Phase2FakeLauncher implements LernitoSyncJobLauncherInterface
