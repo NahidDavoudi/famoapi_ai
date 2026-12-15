@@ -25,6 +25,9 @@ final class AnswerSheetService
     private ?ExamSessionRepository $sessionRepo;
     private ?LernitoClientInterface $lernitoClient;
 
+    /** Last on-demand key-sync error, surfaced to the UI when non-null. */
+    private ?string $lastSyncError = null;
+
     public function __construct(
         ?ExamSessionRepository $sessionRepo = null,
         ?LernitoClientInterface $lernitoClient = null
@@ -66,7 +69,7 @@ final class AnswerSheetService
         $stored = AnswerSheet::findBySessionId($sessionId);
         $gradeableCount = count(array_filter($items, static fn ($i): bool => (bool) $i['gradeable']));
 
-        return [
+        $result = [
             'exam_session_id'   => $sessionId,
             'student_id'        => (int) $session['student_id'],
             'shelf_name'        => (string) ($session['shelf_name_snapshot'] ?? ''),
@@ -75,6 +78,10 @@ final class AnswerSheetService
             'gradeable_count'   => $gradeableCount,
             'sheet'             => $stored !== null ? $this->presentSheet($stored) : null,
         ];
+        if ($this->lastSyncError !== null) {
+            $result['key_sync_error'] = $this->lastSyncError;
+        }
+        return $result;
     }
 
     /**
@@ -161,7 +168,7 @@ final class AnswerSheetService
 
         $sheet = AnswerSheet::findBySessionId($sessionId);
 
-        return [
+        $result = [
             'sheet'   => $sheet !== null ? $this->presentSheet($sheet) : null,
             'report'  => $grading['report'],
             'warnings' => $grading['warnings'],
@@ -170,6 +177,10 @@ final class AnswerSheetService
             'triggered_by' => $triggeredBy,
             'result'  => $appliedResult,
         ];
+        if ($this->lastSyncError !== null) {
+            $result['key_sync_error'] = $this->lastSyncError;
+        }
+        return $result;
     }
 
     // ---------------------------------------------------------------------
@@ -310,15 +321,26 @@ final class AnswerSheetService
      */
     private function syncAnswerKeys(array $session, array &$rows): void
     {
-        $shelfId = (string) ($session['shelf_id'] ?? '');
-        $account = (string) ($session['shelf_account_snapshot'] ?? '');
+        // exam_sessions.shelf_id is the LOCAL numeric lernito_shelves.id;
+        // the gateway /internal/shelves/:id/answers expects the LERNITO id.
+        $shelf = $this->sessionRepo()->findShelfById((int) ($session['shelf_id'] ?? 0));
+        if ($shelf === null) {
+            error_log('[AnswerSheetService] key sync aborted: shelf row not found for shelf_id=' . (string) ($session['shelf_id'] ?? ''));
+            return;
+        }
+        $shelfId = (string) ($shelf['lernito_id'] ?? '');
+        $account = (string) ($shelf['account'] ?? '');
         if ($shelfId === '' || $account === '') {
+            error_log('[AnswerSheetService] key sync aborted: shelf has no lernito_id/account (shelf_id=' . (string) ($session['shelf_id'] ?? '') . ')');
             return;
         }
         try {
             $answers = $this->lernitoClient->fetchShelfAnswers($shelfId, $account);
         } catch (Throwable $e) {
-            return; // grading proceeds with whatever keys exist; KEY_MISSING warnings surface
+            // Fail loudly in logs; grading still proceeds with KEY_MISSING warnings.
+            error_log('[AnswerSheetService] Lernito answer fetch failed for shelf ' . $shelfId . ': ' . $e->getMessage());
+            $this->lastSyncError = 'کلید پاسخ از لرنیتو دریافت نشد: ' . $e->getMessage();
+            return;
         }
         if ($answers === []) {
             return;
@@ -337,9 +359,11 @@ final class AnswerSheetService
 
             // Lernito stores 1-based answers; normalize to 0-based choice index
             // (mirrors the TS panel's normalizeAnswer: 1..N -> 0..N-1, 0 stays 0).
+            // The correct-choice key lives in `answerKey`; `answer` is the
+            // descriptive explanation text (see shelf/src/pdf.ts renderAnswerOne).
             $topChoices = is_array($this->decode($rows[$lernitoId]['choices_json'] ?? null))
                 ? count($this->decode($rows[$lernitoId]['choices_json'])) : 0;
-            $topAnswer = $this->normalizeLernitoAnswer($doc['answer'] ?? null, $topChoices);
+            $topAnswer = $this->normalizeLernitoAnswer($doc['answerKey'] ?? null, $topChoices);
 
             $subKeys = [];
             $subQuestions = is_array($doc['subQuestions'] ?? null) ? $doc['subQuestions'] : [];
@@ -347,7 +371,7 @@ final class AnswerSheetService
                 $sqChoices = is_array($sq) && is_array($sq['choices'] ?? null) ? count($sq['choices']) : 0;
                 $subKeys[] = [
                     'answer' => $this->normalizeLernitoAnswer(
-                        is_array($sq) ? ($sq['answer'] ?? null) : null,
+                        is_array($sq) ? ($sq['answerKey'] ?? null) : null,
                         $sqChoices
                     ),
                     'choice_count' => $sqChoices,

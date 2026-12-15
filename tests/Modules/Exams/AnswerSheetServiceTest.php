@@ -179,6 +179,208 @@ final class AnswerSheetServiceTest extends TestCase
         $this->assertSame('MULTIPART_WITHOUT_SUBPARTS', $question['warning_code']);
     }
 
+    public function testSyncFetchesKeysViaLernitoIdAndReadsAnswerKey(): void
+    {
+        $db = $this->db;
+
+        // Shelf row: local id (auto) + Lernito id. The gateway must receive the Lernito id.
+        $db->prepare(
+            'INSERT INTO lernito_shelves (lernito_id, account, name, record_count, last_synced_at)
+             VALUES (:lernito_id, :account, :name, 1, :synced)'
+        )->execute([
+            ':lernito_id' => '6b0shelfaaaa000000000001',
+            ':account'    => 'motevasete2',
+            ':name'       => 'شلف تست کلید',
+            ':synced'     => '2026-01-01 00:00:00',
+        ]);
+        $shelfId = (int) $db->lastInsertId();
+
+        // Single-choice question with NO key yet (answer_synced_at NULL).
+        $db->prepare(
+            'INSERT INTO lernito_questions
+                (lernito_id, source_account, question_type, is_multipart, is_descriptive, part_count,
+                 difficulty, question_html, choices_json, sub_questions_json, topics_json,
+                 references_json, flags_json, has_topic, primary_segment, primary_group,
+                 primary_grade, primary_lesson, primary_chapter, primary_subject,
+                 answer_key_json, lernito_version, lernito_created_at, raw_json, last_synced_at)
+             VALUES
+                (:lernito_id, :account, :type, 0, 0, 1, 2, :html, :choices, NULL, NULL, NULL, NULL, 0,
+                 NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, :created, :raw, :synced)'
+        )->execute([
+            ':lernito_id' => 'asheet_q_single',
+            ':account'    => 'motevasete2',
+            ':type'       => 'multipleChoice',
+            ':html'       => '<p>Q</p>',
+            ':choices'    => json_encode(['الف', 'ب', 'پ', 'ت'], JSON_UNESCAPED_UNICODE),
+            ':created'    => '2026-01-01 00:00:00',
+            ':raw'        => '{}',
+            ':synced'     => '2026-01-01 00:00:00',
+        ]);
+
+        $db->prepare(
+            'INSERT INTO exam_sessions
+                (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
+             VALUES (?, ?, :date, :name, :account, 1)'
+        )->execute([
+            $this->createTestStudent(),
+            $shelfId,
+            ':date'    => '2026-01-04',
+            ':name'    => 'AnswerSheet sync test',
+            ':account' => 'motevasete2',
+        ]);
+        $sessionId = (int) $db->lastInsertId();
+
+        $db->prepare(
+            'INSERT INTO exam_session_questions
+                (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
+             VALUES (?, 0, :qid, :doc_type, NULL)'
+        )->execute([$sessionId, ':qid' => 'asheet_q_single', ':doc_type' => 'Question']);
+
+        // Fake gateway: captures the requested shelf id, returns a 1-based answerKey doc.
+        $captured = null;
+        $client = new class($captured) implements \App\Modules\Lernito\LernitoClientInterface {
+            /** @var ?array{shelfId: string, account: string} */
+            public static ?array $lastCall = null;
+
+            public function __construct(private bool &$capturedFlag)
+            {
+            }
+
+            public function fetchShelves(string $account, bool $force = true, ?int $timeoutSeconds = null): array
+            {
+                return ['shelves' => [], 'count' => 0, 'cachedAt' => null, 'fromCache' => false];
+            }
+
+            public function fetchQuestions(array $ids, string $account, ?int $timeoutSeconds = null): array
+            {
+                return ['questions' => [], 'requestedCount' => 0, 'fetchedCount' => 0, 'missingIds' => $ids];
+            }
+
+            public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array
+            {
+                self::$lastCall = ['shelfId' => $shelfId, 'account' => $account];
+                $this->capturedFlag = true;
+                // `answerKey` is 1-based; `answer` is descriptive text only.
+                return [
+                    [
+                        '_id'       => 'asheet_q_single',
+                        'type'      => 'multipleChoice',
+                        'answerKey' => 3,
+                        'answer'    => '<p>توضیح تشریحی</p>',
+                        'choices'   => ['الف', 'ب', 'پ', 'ت'],
+                    ],
+                ];
+            }
+        };
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db), $client);
+        $preview = $service->getKeyPreview($sessionId);
+
+        $this->assertTrue($captured, 'fake gateway fetchShelfAnswers must be called');
+        $this->assertSame(
+            '6b0shelfaaaa000000000001',
+            $client::$lastCall['shelfId'] ?? null,
+            'gateway must receive lernito_shelves.lernito_id, not the local numeric id'
+        );
+        $this->assertSame('motevasete2', $client::$lastCall['account'] ?? null);
+
+        $question = $preview['questions'][0];
+        $this->assertTrue($question['gradeable'], 'answerKey=3 (1-based) must make the question gradeable');
+        $this->assertSame(2, $question['correct'], 'answerKey=3 (1-based) must resolve to 2 (0-based)');
+        $this->assertNull($question['warning_code']);
+        $this->assertArrayNotHasKey('key_sync_error', $preview);
+
+        $stmt = $db->prepare('SELECT answer_key_json, answer_synced_at FROM lernito_questions WHERE lernito_id = :id');
+        $stmt->execute([':id' => 'asheet_q_single']);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        $this->assertNotNull($row['answer_synced_at'], 'answer_synced_at must be set after successful sync');
+        $key = json_decode((string) $row['answer_key_json'], true);
+        $this->assertSame(2, $key['answer'] ?? null, 'stored key must be the normalized 0-based index');
+    }
+
+    public function testSyncFailureSurfacesKeySyncErrorWithoutThrowing(): void
+    {
+        $db = $this->db;
+
+        $db->prepare(
+            'INSERT INTO lernito_shelves (lernito_id, account, name, record_count, last_synced_at)
+             VALUES (:lernito_id, :account, :name, 1, :synced)'
+        )->execute([
+            ':lernito_id' => '6b0shelfbbbb000000000002',
+            ':account'    => 'motevasete2',
+            ':name'       => 'شلف تست خطا',
+            ':synced'     => '2026-01-01 00:00:00',
+        ]);
+        $shelfId = (int) $db->lastInsertId();
+
+        $db->prepare(
+            'INSERT INTO lernito_questions
+                (lernito_id, source_account, question_type, is_multipart, is_descriptive, part_count,
+                 difficulty, question_html, choices_json, sub_questions_json, topics_json,
+                 references_json, flags_json, has_topic, primary_segment, primary_group,
+                 primary_grade, primary_lesson, primary_chapter, primary_subject,
+                 answer_key_json, lernito_version, lernito_created_at, raw_json, last_synced_at)
+             VALUES
+                (:lernito_id, :account, :type, 0, 0, 1, 2, :html, :choices, NULL, NULL, NULL, NULL, 0,
+                 NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, :created, :raw, :synced)'
+        )->execute([
+            ':lernito_id' => 'asheet_q_fail',
+            ':account'    => 'motevasete2',
+            ':type'       => 'multipleChoice',
+            ':html'       => '<p>Q</p>',
+            ':choices'    => json_encode(['الف', 'ب'], JSON_UNESCAPED_UNICODE),
+            ':created'    => '2026-01-01 00:00:00',
+            ':raw'        => '{}',
+            ':synced'     => '2026-01-01 00:00:00',
+        ]);
+
+        $db->prepare(
+            'INSERT INTO exam_sessions
+                (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
+             VALUES (?, ?, :date, :name, :account, 1)'
+        )->execute([
+            $this->createTestStudent(),
+            $shelfId,
+            ':date'    => '2026-01-05',
+            ':name'    => 'AnswerSheet fail test',
+            ':account' => 'motevasete2',
+        ]);
+        $sessionId = (int) $db->lastInsertId();
+
+        $db->prepare(
+            'INSERT INTO exam_session_questions
+                (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
+             VALUES (?, 0, :qid, :doc_type, NULL)'
+        )->execute([$sessionId, ':qid' => 'asheet_q_fail', ':doc_type' => 'Question']);
+
+        $client = new class implements \App\Modules\Lernito\LernitoClientInterface {
+            public function fetchShelves(string $account, bool $force = true, ?int $timeoutSeconds = null): array
+            {
+                return ['shelves' => [], 'count' => 0, 'cachedAt' => null, 'fromCache' => false];
+            }
+
+            public function fetchQuestions(array $ids, string $account, ?int $timeoutSeconds = null): array
+            {
+                return ['questions' => [], 'requestedCount' => 0, 'fetchedCount' => 0, 'missingIds' => $ids];
+            }
+
+            public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array
+            {
+                throw new \RuntimeException('gateway unreachable');
+            }
+        };
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db), $client);
+        $preview = $service->getKeyPreview($sessionId);
+
+        // Failure must NOT throw; it must surface as key_sync_error + KEY_MISSING.
+        $this->assertArrayHasKey('key_sync_error', $preview);
+        $this->assertStringContainsString('gateway unreachable', (string) $preview['key_sync_error']);
+        $question = $preview['questions'][0];
+        $this->assertFalse($question['gradeable']);
+        $this->assertSame('KEY_MISSING', $question['warning_code']);
+    }
+
     private function createTestStudent(): int
     {
         $this->db->prepare('INSERT INTO students (name, grade, field) VALUES (?, ?, ?)')
