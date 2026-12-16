@@ -7,10 +7,10 @@ namespace App\Modules\Exams;
 use App\Core\ApiException;
 use App\Core\Pagination;
 use App\Modules\Curriculum\CurriculumRepository;
+use App\Modules\Lernito\EffectiveQuestionUnits;
 use App\Modules\Lernito\ExamTopicCounter;
 use App\Modules\Lernito\LernitoRepository;
 use App\Modules\Lernito\LernitoSyncService;
-use App\Modules\Lernito\QuestionNormalizer;
 
 /**
  * Orchestrates Exam Sessions (Phase 2):
@@ -404,162 +404,93 @@ final class ExamSessionService
             ];
         }
 
-        foreach ($records as $index => $record) {
-            $qid = trim((string) ($record['question_lernito_id'] ?? ''));
-            $position = isset($record['position']) ? (int) $record['position'] : (int) $index;
-            $subParts = QuestionNormalizer::normalizeSubParts($record['sub_parts'] ?? null);
+        $effective = EffectiveQuestionUnits::effectiveUnits($records, $partsMap);
+        $missingIds = $effective['missing_question_ids'];
+        $warnings = array_merge($warnings, $effective['warnings']);
+        $skippedDescriptive = $effective['skipped_descriptive'];
+        $totalQuestions = count($effective['units']);
 
-            if ($qid === '' || !isset($partsMap[$qid])) {
-                if ($qid !== '' && !in_array($qid, $missingIds, true)) {
-                    $missingIds[] = $qid;
-                }
-                continue;
-            }
+        foreach ($effective['units'] as $unit) {
+            $position = (int) $unit['parent_position'];
+            $part = $unit['part'];
 
-            $qMeta = $partsMap[$qid];
-            $isMultipart = (bool) ($qMeta['is_multipart'] ?? false);
-            $partsByIndex = [];
-            foreach (($qMeta['parts'] ?? []) as $p) {
-                if (is_array($p)) {
-                    $partsByIndex[(int) ($p['part_index'] ?? 0)] = $p;
-                }
-            }
-            ksort($partsByIndex);
+            $partHasTopic = ((int) ($part['has_topic'] ?? 0) === 1);
+            $rawLesson = isset($part['lesson']) && is_string($part['lesson']) ? trim($part['lesson']) : '';
+            $rawChapter = isset($part['chapter']) && is_string($part['chapter']) ? trim($part['chapter']) : '';
+            $rawGrade = isset($part['grade']) && is_string($part['grade']) ? trim($part['grade']) : '';
 
-            if ($partsByIndex === []) {
-                if (!in_array($qid, $missingIds, true)) {
-                    $missingIds[] = $qid;
-                }
-                continue;
-            }
-
-            // STEP 1: Apply subParts on RAW subQuestions first
-            $selectedIndices = [];
-            if ($isMultipart) {
-                if ($subParts === null) {
-                    $selectedIndices = array_keys($partsByIndex);
-                    $warnings[] = [
-                        'code'        => 'MULTIPART_WITHOUT_SUBPARTS',
-                        'question_id' => $qid,
-                        'position'    => $position,
-                        'message'     => "سوال چندبخشی {$qid} بدون subParts ثبت شده است؛ تمام زیرسوال‌ها در نظر گرفته شدند.",
-                    ];
-                } else {
-                    $seen = [];
-                    foreach ($subParts as $rawIdx) {
-                        if (isset($seen[$rawIdx])) {
-                            continue;
-                        }
-                        $seen[$rawIdx] = true;
-                        if (!array_key_exists($rawIdx, $partsByIndex)) {
-                            $warnings[] = [
-                                'code'        => 'SUBPART_OUT_OF_RANGE',
-                                'question_id' => $qid,
-                                'position'    => $position,
-                                'message'     => "اندیس subParts ({$rawIdx}) برای سوال {$qid} خارج از محدوده است.",
-                            ];
-                            continue;
-                        }
-                        $selectedIndices[] = $rawIdx;
-                    }
-                }
-            } else {
-                $selectedIndices = array_key_exists(0, $partsByIndex)
-                    ? [0]
-                    : [array_key_first($partsByIndex)];
-            }
-
-            // STEP 2: Filter out descriptive parts, then resolve remaining test parts to curriculum_nodes
-            foreach ($selectedIndices as $pIdx) {
-                $part = $partsByIndex[$pIdx];
-                $isDesc = ((int) ($part['is_descriptive'] ?? 0) === 1)
-                    || QuestionNormalizer::isDescriptiveType((string) ($part['part_type'] ?? ''));
-
-                if ($isDesc) {
-                    $skippedDescriptive++;
-                    continue;
-                }
-
-                $totalQuestions++;
-
-                $partHasTopic = ((int) ($part['has_topic'] ?? 0) === 1);
-                $rawLesson = isset($part['lesson']) && is_string($part['lesson']) ? trim($part['lesson']) : '';
-                $rawChapter = isset($part['chapter']) && is_string($part['chapter']) ? trim($part['chapter']) : '';
-                $rawGrade = isset($part['grade']) && is_string($part['grade']) ? trim($part['grade']) : '';
-
-                if (!$partHasTopic || ($rawLesson === '' && $rawChapter === '')) {
-                    $hasUnclassified = true;
-                    $bucketKey = 'UNCLASSIFIED';
-                    if (!isset($buckets[$bucketKey])) {
-                        $buckets[$bucketKey] = [
-                            'subject_id'     => null,
-                            'lesson'         => ExamTopicCounter::UNCLASSIFIED_LESSON,
-                            'topic_ids'      => [],
-                            'topic_labels'   => [],
-                            'auto_count'     => 0,
-                            'final_count'    => 0,
-                            'is_manual'      => false,
-                            'has_topic'      => false,
-                            'merged_sources' => [],
-                        ];
-                    }
-                    $buckets[$bucketKey]['auto_count']++;
-                    $buckets[$bucketKey]['final_count']++;
-                    continue;
-                }
-
-                // Resolve against curriculum_nodes up to subtopic (subject0) depth
-                $resolved = $this->curriculumRepo->resolveLernitoPartToNodes($part);
-                $subjectId = $resolved['subject_id'];
-                $lessonLabel = $resolved['subject_label']
-                    ?? CurriculumRepository::formatShortLessonLabel(
-                        $rawLesson !== '' ? $rawLesson : ExamTopicCounter::UNCLASSIFIED_LESSON,
-                        $rawGrade !== '' ? $rawGrade : null
-                    );
-
-                $rawGroup = isset($part['group_name']) && is_string($part['group_name'])
-                    ? trim($part['group_name'])
-                    : (isset($part['group']) && is_string($part['group']) ? trim($part['group']) : '');
-
-                $bucketKey = $subjectId !== null
-                    ? ('SID:' . $subjectId)
-                    : ('TXT:' . $lessonLabel . ($rawGroup !== '' ? ('|' . $rawGroup) : ''));
-
+            if (!$partHasTopic || ($rawLesson === '' && $rawChapter === '')) {
+                $hasUnclassified = true;
+                $bucketKey = 'UNCLASSIFIED';
                 if (!isset($buckets[$bucketKey])) {
                     $buckets[$bucketKey] = [
-                        'subject_id'       => $subjectId,
-                        'lesson'           => $lessonLabel,
-                        'raw_lesson_label' => $resolved['lesson_label'] ?? ($rawLesson !== '' ? $rawLesson : $lessonLabel),
-                        'grade_label'      => $resolved['grade_label'] ?? ($rawGrade !== '' ? $rawGrade : null),
-                        'group_label'      => $resolved['group_label'] ?? ($rawGroup !== '' ? $rawGroup : null),
-                        'topic_ids'        => [],
-                        'topic_labels'     => [],
-                        'auto_count'       => 0,
-                        'final_count'      => 0,
-                        'is_manual'        => false,
-                        'has_topic'        => true,
-                        'merged_sources'   => [],
+                        'subject_id'     => null,
+                        'lesson'         => ExamTopicCounter::UNCLASSIFIED_LESSON,
+                        'topic_ids'      => [],
+                        'topic_labels'   => [],
+                        'auto_count'     => 0,
+                        'final_count'    => 0,
+                        'is_manual'      => false,
+                        'has_topic'      => false,
+                        'merged_sources' => [],
                     ];
                 }
-
                 $buckets[$bucketKey]['auto_count']++;
                 $buckets[$bucketKey]['final_count']++;
+                continue;
+            }
 
-                if ($resolved['suggested_topic_id'] !== null) {
-                    $tid = (int) $resolved['suggested_topic_id'];
-                    if (!in_array($tid, $buckets[$bucketKey]['topic_ids'], true)) {
-                        $buckets[$bucketKey]['topic_ids'][] = $tid;
-                        $buckets[$bucketKey]['topic_labels'][] = (string) ($resolved['suggested_topic_label'] ?? '');
-                    }
-                } elseif ($rawChapter !== '') {
-                    // Fallback display label when question chapter text wasn't matched to a curriculum_nodes ID
-                    $fallbackTopic = $rawChapter;
-                    if (!empty($part['subject']) && is_string($part['subject'])) {
-                        $fallbackTopic .= '، ' . trim($part['subject']);
-                    }
-                    if (!in_array($fallbackTopic, $buckets[$bucketKey]['topic_labels'], true)) {
-                        $buckets[$bucketKey]['topic_labels'][] = $fallbackTopic;
-                    }
+            // Resolve against curriculum_nodes up to subtopic (subject0) depth
+            $resolved = $this->curriculumRepo->resolveLernitoPartToNodes($part);
+            $subjectId = $resolved['subject_id'];
+            $lessonLabel = $resolved['subject_label']
+                ?? CurriculumRepository::formatShortLessonLabel(
+                    $rawLesson !== '' ? $rawLesson : ExamTopicCounter::UNCLASSIFIED_LESSON,
+                    $rawGrade !== '' ? $rawGrade : null
+                );
+
+            $rawGroup = isset($part['group_name']) && is_string($part['group_name'])
+                ? trim($part['group_name'])
+                : (isset($part['group']) && is_string($part['group']) ? trim($part['group']) : '');
+
+            $bucketKey = $subjectId !== null
+                ? ('SID:' . $subjectId)
+                : ('TXT:' . $lessonLabel . ($rawGroup !== '' ? ('|' . $rawGroup) : ''));
+
+            if (!isset($buckets[$bucketKey])) {
+                $buckets[$bucketKey] = [
+                    'subject_id'       => $subjectId,
+                    'lesson'           => $lessonLabel,
+                    'raw_lesson_label' => $resolved['lesson_label'] ?? ($rawLesson !== '' ? $rawLesson : $lessonLabel),
+                    'grade_label'      => $resolved['grade_label'] ?? ($rawGrade !== '' ? $rawGrade : null),
+                    'group_label'      => $resolved['group_label'] ?? ($rawGroup !== '' ? $rawGroup : null),
+                    'topic_ids'        => [],
+                    'topic_labels'     => [],
+                    'auto_count'       => 0,
+                    'final_count'      => 0,
+                    'is_manual'        => false,
+                    'has_topic'        => true,
+                    'merged_sources'   => [],
+                ];
+            }
+
+            $buckets[$bucketKey]['auto_count']++;
+            $buckets[$bucketKey]['final_count']++;
+
+            if ($resolved['suggested_topic_id'] !== null) {
+                $tid = (int) $resolved['suggested_topic_id'];
+                if (!in_array($tid, $buckets[$bucketKey]['topic_ids'], true)) {
+                    $buckets[$bucketKey]['topic_ids'][] = $tid;
+                    $buckets[$bucketKey]['topic_labels'][] = (string) ($resolved['suggested_topic_label'] ?? '');
+                }
+            } elseif ($rawChapter !== '') {
+                // Fallback display label when question chapter text wasn't matched to a curriculum_nodes ID
+                $fallbackTopic = $rawChapter;
+                if (!empty($part['subject']) && is_string($part['subject'])) {
+                    $fallbackTopic .= '، ' . trim($part['subject']);
+                }
+                if (!in_array($fallbackTopic, $buckets[$bucketKey]['topic_labels'], true)) {
+                    $buckets[$bucketKey]['topic_labels'][] = $fallbackTopic;
                 }
             }
         }

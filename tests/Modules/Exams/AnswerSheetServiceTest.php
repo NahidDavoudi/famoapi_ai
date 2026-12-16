@@ -65,21 +65,30 @@ final class AnswerSheetServiceTest extends TestCase
                  difficulty, question_html, choices_json, sub_questions_json, topics_json,
                  references_json, flags_json, has_topic, primary_segment, primary_group,
                  primary_grade, primary_lesson, primary_chapter, primary_subject,
-                 answer_key_json, lernito_version, lernito_created_at, raw_json, last_synced_at)
+                 answer_key_json, answer_synced_at, lernito_version, lernito_created_at, raw_json, last_synced_at)
              VALUES
                 (:lernito_id, :account, :type, 1, 0, 3, 2, :html,
-                 NULL, :subq, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                 1, :created, :raw, :synced)'
+                 NULL, :subq, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL,
+                 :answer_key, :answer_synced, 1, :created, :raw, :synced)'
         )->execute([
             ':lernito_id' => 'asheet_q_multipart',
             ':account'    => 'motevasete2',
             ':type'       => 'multipart',
             ':html'       => '<p>Q</p>',
             ':subq'       => json_encode([
-                ['type' => 'multipleChoice', 'choices' => ['1', '2', '3', '4'], 'answer' => null],
-                ['type' => 'multipleChoice', 'choices' => ['1', '2', '3', '4'], 'answer' => 3],
-                ['type' => 'True/False', 'choices' => ['true', 'false'], 'answer' => 1],
+                ['type' => 'multipleChoice', 'choices' => ['1', '2', '3', '4']],
+                ['type' => 'multipleChoice', 'choices' => ['1', '2', '3', '4']],
+                ['type' => 'True/False', 'choices' => ['true', 'false']],
             ], JSON_UNESCAPED_UNICODE),
+            ':answer_key' => json_encode([
+                'answer' => null,
+                'sub_questions' => [
+                    ['answer' => null, 'choice_count' => 4],
+                    ['answer' => 2, 'choice_count' => 4],
+                    ['answer' => 1, 'choice_count' => 2],
+                ],
+            ], JSON_UNESCAPED_UNICODE),
+            ':answer_synced' => '2026-01-01 00:00:00',
             ':created'    => '2026-01-01 00:00:00',
             ':raw'        => '{}',
             ':synced'     => '2026-01-01 00:00:00',
@@ -88,9 +97,9 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_sessions
                 (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
-             VALUES (?, 0, :date, :name, :account, 1)'
+             VALUES (:student_id, 0, :date, :name, :account, 1)'
         )->execute([
-            $this->createTestStudent(),
+            ':student_id' => $this->createTestStudent(),
             ':date'    => '2026-01-02',
             ':name'    => 'AnswerSheet test',
             ':account' => 'motevasete2',
@@ -101,9 +110,9 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_session_questions
                 (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
-             VALUES (?, 1, :qid, :doc_type, :sub_parts)'
+             VALUES (:session_id, 1, :qid, :doc_type, :sub_parts)'
         )->execute([
-            $sessionId,
+            ':session_id' => $sessionId,
             ':qid'       => 'asheet_q_multipart',
             ':doc_type'  => 'Question',
             ':sub_parts' => '[1]',
@@ -116,6 +125,9 @@ final class AnswerSheetServiceTest extends TestCase
         $question = $preview['questions'][0];
         $this->assertTrue($question['gradeable'], 'multipart position with sub_parts=[1] must be gradeable');
         $this->assertSame(2, $question['correct'], 'sub answer 3 (1-based) must resolve to 2 (0-based)');
+        $this->assertSame(1, $question['position'], 'answer-sheet positions are sequential and 1-based');
+        $this->assertSame(1, $question['parent_position']);
+        $this->assertSame(1, $question['sub_part_index']);
         $this->assertSame(4, $question['choice_count']);
         $this->assertNull($question['warning_code']);
     }
@@ -130,19 +142,21 @@ final class AnswerSheetServiceTest extends TestCase
                  difficulty, question_html, choices_json, sub_questions_json, topics_json,
                  references_json, flags_json, has_topic, primary_segment, primary_group,
                  primary_grade, primary_lesson, primary_chapter, primary_subject,
-                 answer_key_json, lernito_version, lernito_created_at, raw_json, last_synced_at)
+                 answer_key_json, answer_synced_at, lernito_version, lernito_created_at, raw_json, last_synced_at)
              VALUES
                 (:lernito_id, :account, :type, 1, 0, 2, 2, :html,
-                 NULL, :subq, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                 1, :created, :raw, :synced)'
+                 NULL, :subq, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL,
+                 :answer_key, :answer_synced, 1, :created, :raw, :synced)'
         )->execute([
             ':lernito_id' => 'asheet_q_nosub',
             ':account'    => 'motevasete2',
             ':type'       => 'multipart',
             ':html'       => '<p>Q2</p>',
             ':subq'       => json_encode([
-                ['type' => 'multipleChoice', 'choices' => ['1', '2'], 'answer' => 1],
+                ['type' => 'multipleChoice', 'choices' => ['1', '2']],
             ], JSON_UNESCAPED_UNICODE),
+            ':answer_key' => json_encode(['answer' => null, 'sub_questions' => [['answer' => null, 'choice_count' => 2]]]),
+            ':answer_synced' => '2026-01-01 00:00:00',
             ':created'    => '2026-01-01 00:00:00',
             ':raw'        => '{}',
             ':synced'     => '2026-01-01 00:00:00',
@@ -151,9 +165,9 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_sessions
                 (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
-             VALUES (?, 0, :date, :name, :account, 1)'
+             VALUES (:student_id, 0, :date, :name, :account, 1)'
         )->execute([
-            $this->createTestStudent(),
+            ':student_id' => $this->createTestStudent(),
             ':date'    => '2026-01-03',
             ':name'    => 'AnswerSheet test',
             ':account' => 'motevasete2',
@@ -163,9 +177,9 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_session_questions
                 (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
-             VALUES (?, 1, :qid, :doc_type, :sub_parts)'
+             VALUES (:session_id, 1, :qid, :doc_type, :sub_parts)'
         )->execute([
-            $sessionId,
+            ':session_id' => $sessionId,
             ':qid'       => 'asheet_q_nosub',
             ':doc_type'  => 'Question',
             ':sub_parts' => null,
@@ -176,7 +190,7 @@ final class AnswerSheetServiceTest extends TestCase
 
         $question = $preview['questions'][0];
         $this->assertFalse($question['gradeable']);
-        $this->assertSame('MULTIPART_WITHOUT_SUBPARTS', $question['warning_code']);
+        $this->assertSame('KEY_MISSING', $question['warning_code']);
     }
 
     public function testSyncFetchesKeysViaLernitoIdAndReadsAnswerKey(): void
@@ -220,10 +234,10 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_sessions
                 (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
-             VALUES (?, ?, :date, :name, :account, 1)'
+             VALUES (:student_id, :shelf_id, :date, :name, :account, 1)'
         )->execute([
-            $this->createTestStudent(),
-            $shelfId,
+            ':student_id' => $this->createTestStudent(),
+            ':shelf_id' => $shelfId,
             ':date'    => '2026-01-04',
             ':name'    => 'AnswerSheet sync test',
             ':account' => 'motevasete2',
@@ -233,8 +247,8 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_session_questions
                 (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
-             VALUES (?, 0, :qid, :doc_type, NULL)'
-        )->execute([$sessionId, ':qid' => 'asheet_q_single', ':doc_type' => 'Question']);
+             VALUES (:session_id, 0, :qid, :doc_type, NULL)'
+        )->execute([':session_id' => $sessionId, ':qid' => 'asheet_q_single', ':doc_type' => 'Question']);
 
         // Fake gateway: captures the requested shelf id, returns a 1-based answerKey doc.
         $captured = null;
@@ -337,10 +351,10 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_sessions
                 (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
-             VALUES (?, ?, :date, :name, :account, 1)'
+             VALUES (:student_id, :shelf_id, :date, :name, :account, 1)'
         )->execute([
-            $this->createTestStudent(),
-            $shelfId,
+            ':student_id' => $this->createTestStudent(),
+            ':shelf_id' => $shelfId,
             ':date'    => '2026-01-05',
             ':name'    => 'AnswerSheet fail test',
             ':account' => 'motevasete2',
@@ -350,8 +364,8 @@ final class AnswerSheetServiceTest extends TestCase
         $db->prepare(
             'INSERT INTO exam_session_questions
                 (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
-             VALUES (?, 0, :qid, :doc_type, NULL)'
-        )->execute([$sessionId, ':qid' => 'asheet_q_fail', ':doc_type' => 'Question']);
+             VALUES (:session_id, 0, :qid, :doc_type, NULL)'
+        )->execute([':session_id' => $sessionId, ':qid' => 'asheet_q_fail', ':doc_type' => 'Question']);
 
         $client = new class implements \App\Modules\Lernito\LernitoClientInterface {
             public function fetchShelves(string $account, bool $force = true, ?int $timeoutSeconds = null): array
@@ -379,6 +393,166 @@ final class AnswerSheetServiceTest extends TestCase
         $question = $preview['questions'][0];
         $this->assertFalse($question['gradeable']);
         $this->assertSame('KEY_MISSING', $question['warning_code']);
+    }
+
+    public function testSession71ShapeExpandsParentSnapshotTo50PreviewAndGradingUnits(): void
+    {
+        $db = $this->db;
+        $db->prepare(
+            'INSERT INTO exam_sessions
+                (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
+             VALUES (:student_id, 0, :date, :name, :account, 50)'
+        )->execute([
+            ':student_id' => $this->createTestStudent(),
+            ':date'    => '2026-02-10',
+            ':name'    => 'Session 71 effective-units fixture',
+            ':account' => 'motevasete2',
+        ]);
+        $sessionId = (int) $db->lastInsertId();
+
+        $questionInsert = $db->prepare(
+            'INSERT INTO lernito_questions
+                (lernito_id, source_account, question_type, is_multipart, is_descriptive, part_count,
+                 question_html, choices_json, sub_questions_json, answer_key_json, answer_synced_at,
+                 raw_json, last_synced_at)
+             VALUES
+                (:id, :account, :type, :multipart, 0, :part_count, :html, :choices, :sub_questions,
+                 :answer_key, :answer_synced, :raw_json, :last_synced)'
+        );
+        $partInsert = $db->prepare(
+            'INSERT INTO lernito_question_parts
+                (question_id, part_index, part_type, is_descriptive, lesson, chapter, has_topic)
+             VALUES (:question_id, :part_index, :part_type, :is_descriptive, :lesson, :chapter, 1)'
+        );
+        $snapshotInsert = $db->prepare(
+            'INSERT INTO exam_session_questions
+                (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
+             VALUES (:session_id, :position, :question_id, :doc_type, :sub_parts)'
+        );
+
+        for ($position = 0; $position < 43; $position++) {
+            $isPositionFour = $position === 4;
+            $isPositionThirtyOne = $position === 31;
+            $isMultipart = $isPositionFour || $isPositionThirtyOne;
+            $questionId = $isPositionFour
+                ? 'asheet_s71_multipart_4'
+                : ($isPositionThirtyOne ? 'asheet_s71_multipart_31' : sprintf('asheet_s71_single_%02d', $position));
+            $partCount = $isPositionFour ? 8 : ($isPositionThirtyOne ? 3 : 1);
+            $selectedIndices = $isPositionFour ? [0, 1, 2, 3, 4, 5] : ($isPositionThirtyOne ? [0, 1, 2] : null);
+
+            $subQuestions = [];
+            $subKeys = [];
+            $partKeys = [];
+            for ($partIndex = 0; $partIndex < $partCount; $partIndex++) {
+                $subQuestions[] = [
+                    'type' => 'multipleChoice',
+                    'question' => 'sub ' . $partIndex,
+                    'choices' => ['A', 'B', 'C', 'D'],
+                ];
+                $subKeys[] = [
+                    'answer' => $isPositionFour
+                        ? [2, 0, 1, 0, 2, 1, 3, 3][$partIndex]
+                        : ($isPositionThirtyOne ? [2, 0, 1][$partIndex] : null),
+                    'choice_count' => 4,
+                ];
+                $partKeys[] = [
+                    'part_index' => $partIndex,
+                    'part_type' => 'multipleChoice',
+                    'is_descriptive' => 0,
+                ];
+            }
+
+            $questionInsert->execute([
+                ':id' => $questionId,
+                ':account' => 'motevasete2',
+                ':type' => $isMultipart ? 'multipart' : 'multipleChoice',
+                ':multipart' => $isMultipart ? 1 : 0,
+                ':part_count' => $partCount,
+                ':html' => '<p>Question ' . $position . '</p>',
+                ':choices' => $isMultipart ? null : json_encode(['A', 'B', 'C', 'D']),
+                ':sub_questions' => $isMultipart ? json_encode($subQuestions, JSON_UNESCAPED_UNICODE) : null,
+                ':answer_key' => json_encode(
+                    $isMultipart
+                        ? ['answer' => null, 'sub_questions' => $subKeys]
+                        : ['answer' => $position % 4, 'sub_questions' => []],
+                    JSON_UNESCAPED_UNICODE
+                ),
+                ':answer_synced' => '2026-01-01 00:00:00',
+                ':raw_json' => '{}',
+                ':last_synced' => '2026-01-01 00:00:00',
+            ]);
+            $questionDbId = (int) $db->lastInsertId();
+
+            foreach ($partKeys as $part) {
+                $partInsert->execute([
+                    ':question_id' => $questionDbId,
+                    ':part_index' => $part['part_index'],
+                    ':part_type' => $part['part_type'],
+                    ':is_descriptive' => $part['is_descriptive'],
+                    ':lesson' => 'زیست',
+                    ':chapter' => 'فصل ۱',
+                ]);
+            }
+
+            $snapshotInsert->execute([
+                ':session_id' => $sessionId,
+                ':position' => $position,
+                ':question_id' => $questionId,
+                ':doc_type' => 'Question',
+                ':sub_parts' => $selectedIndices !== null ? json_encode($selectedIndices) : null,
+            ]);
+        }
+
+        $legacyAnswers = [
+            ['position' => 1, 'choice' => 1],
+            ['position' => 5, 'choice' => 2],
+            ['position' => 32, 'choice' => 0],
+        ];
+        $db->prepare(
+            "INSERT INTO exam_answer_sheets
+                (exam_session_id, student_id, raw_answers_json, answer_key_snapshot_json, grading_json,
+                 warnings_json, question_count, correct_count, wrong_count, blank_count, no_key_count, status)
+             VALUES (:session_id, :student_id, :raw, '{}', '{}', '[]', 43, 9, 26, 6, 2, 'draft')"
+        )->execute([
+            ':session_id' => $sessionId,
+            ':student_id' => (int) $db->query('SELECT student_id FROM exam_sessions WHERE id = ' . $sessionId)->fetchColumn(),
+            ':raw' => json_encode($legacyAnswers, JSON_UNESCAPED_UNICODE),
+        ]);
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db));
+        $preview = $service->getKeyPreview($sessionId);
+
+        $this->assertSame(50, $preview['question_count']);
+        $this->assertCount(50, $preview['questions']);
+        $this->assertSame(range(1, 50), array_column($preview['questions'], 'position'));
+        $this->assertSame(
+            [2, 0, 1, 0, 2, 1],
+            array_column(array_slice($preview['questions'], 4, 6), 'correct')
+        );
+        $this->assertSame(
+            [2, 0, 1],
+            array_column(array_slice($preview['questions'], 36, 3), 'correct')
+        );
+        $this->assertSame(50, $preview['sheet']['question_count'], 'legacy drafts are projected to current effective units on read');
+        $this->assertSame([2, 11, 40], array_column($preview['sheet']['raw_answers'], 'position'));
+        $rawStored = $db->prepare('SELECT raw_answers_json FROM exam_answer_sheets WHERE exam_session_id = ?');
+        $rawStored->execute([$sessionId]);
+        $this->assertEquals($legacyAnswers, json_decode((string) $rawStored->fetchColumn(), true), 'GET preview must not rewrite the saved draft');
+
+        $answers = array_map(
+            static fn (array $unit): array => ['position' => $unit['position'], 'choice' => $unit['correct']],
+            $preview['questions']
+        );
+        $saved = $service->save($sessionId, $answers, false, 'test');
+        $this->assertSame(50, $saved['sheet']['question_count']);
+        $this->assertSame(50, $saved['sheet']['correct_count']);
+        $this->assertSame(0, $saved['sheet']['no_key_count']);
+        $this->assertCount(50, $saved['report']['per_question']);
+        $this->assertSame('effective_units_v1', $saved['report']['position_encoding']);
+
+        $snapshotCount = $db->prepare('SELECT COUNT(*) FROM exam_session_questions WHERE exam_session_id = ?');
+        $snapshotCount->execute([$sessionId]);
+        $this->assertSame(43, (int) $snapshotCount->fetchColumn(), 'the 43 parent snapshot rows remain unchanged');
     }
 
     private function createTestStudent(): int

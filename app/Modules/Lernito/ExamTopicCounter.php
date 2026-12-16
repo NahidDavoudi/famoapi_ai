@@ -89,125 +89,39 @@ final class ExamTopicCounter
     public function countFromNormalized(array $records, array $questionsById): array
     {
         $totalRecords = count($records);
-        $totalRawUnits = 0;
-        $totalQuestions = 0;
-        $skippedDescriptive = 0;
         $unclassifiedCount = 0;
-        $missingQuestionIds = [];
-        $warnings = [];
         $topicBuckets = [];
 
-        foreach ($records as $index => $record) {
-            $qid = trim((string) ($record['question_lernito_id'] ?? ''));
-            $position = isset($record['position']) ? (int) $record['position'] : (int) $index;
-            $subParts = QuestionNormalizer::normalizeSubParts($record['sub_parts'] ?? null);
+        $effective = EffectiveQuestionUnits::effectiveUnits($records, $questionsById);
+        foreach ($effective['units'] as $unit) {
+            $part = $unit['part'];
+            $partHasTopic = ((int) ($part['has_topic'] ?? 0) === 1);
+            $rawLesson = isset($part['lesson']) && is_string($part['lesson']) ? trim($part['lesson']) : '';
+            $rawChapter = isset($part['chapter']) && is_string($part['chapter']) ? trim($part['chapter']) : '';
 
-            if ($qid === '' || !isset($questionsById[$qid])) {
-                if ($qid !== '' && !in_array($qid, $missingQuestionIds, true)) {
-                    $missingQuestionIds[] = $qid;
-                }
-                continue;
-            }
-
-            $qMeta = $questionsById[$qid];
-            $isMultipart = (bool) ($qMeta['is_multipart'] ?? false);
-            $partsByIndex = [];
-            foreach (($qMeta['parts'] ?? []) as $part) {
-                if (is_array($part)) {
-                    $pIdx = (int) ($part['part_index'] ?? 0);
-                    $partsByIndex[$pIdx] = $part;
-                }
-            }
-            ksort($partsByIndex);
-
-            if ($partsByIndex === []) {
-                if (!in_array($qid, $missingQuestionIds, true)) {
-                    $missingQuestionIds[] = $qid;
-                }
-                continue;
-            }
-
-            // STEP 1: Select raw part indices BEFORE checking `is_descriptive`.
-            $selectedIndices = [];
-            if ($isMultipart) {
-                if ($subParts === null) {
-                    // Rule 3: multipart without subParts => include all subQuestions + emit warning
-                    $selectedIndices = array_keys($partsByIndex);
-                    $warnings[] = [
-                        'code'        => 'MULTIPART_WITHOUT_SUBPARTS',
-                        'question_id' => $qid,
-                        'position'    => $position,
-                        'message'     => "سوال چندبخشی {$qid} در جایگاه {$position} بدون subParts ثبت شده است؛ تمام زیرسوال‌ها در نظر گرفته شدند.",
-                    ];
-                } else {
-                    $seen = [];
-                    foreach ($subParts as $rawIdx) {
-                        if (isset($seen[$rawIdx])) {
-                            continue;
-                        }
-                        $seen[$rawIdx] = true;
-                        if (!array_key_exists($rawIdx, $partsByIndex)) {
-                            $warnings[] = [
-                                'code'        => 'SUBPART_OUT_OF_RANGE',
-                                'question_id' => $qid,
-                                'position'    => $position,
-                                'message'     => "اندیس subParts ({$rawIdx}) برای سوال {$qid} خارج از محدوده زیرسوال‌هاست.",
-                            ];
-                            continue;
-                        }
-                        $selectedIndices[] = $rawIdx;
-                    }
-                }
+            // Grouping granularity (Decision 2): ONLY `chapter`; `subject0` is stored, NOT grouped.
+            if (!$partHasTopic || ($rawLesson === '' && $rawChapter === '')) {
+                $lesson = self::UNCLASSIFIED_LESSON;
+                $topic = null;
+                $hasTopicFlag = false;
+                $unclassifiedCount++;
             } else {
-                // Single-part question always selects part_index 0
-                $selectedIndices = array_key_exists(0, $partsByIndex)
-                    ? [0]
-                    : [array_key_first($partsByIndex)];
+                $lesson = $rawLesson !== '' ? $rawLesson : self::UNCLASSIFIED_LESSON;
+                $topic = $rawChapter !== '' ? $rawChapter : null;
+                $hasTopicFlag = true;
             }
 
-            // STEP 2: Count raw units, THEN filter out descriptive parts.
-            foreach ($selectedIndices as $pIdx) {
-                $part = $partsByIndex[$pIdx];
-                $totalRawUnits++;
-
-                $isDescriptive = ((int) ($part['is_descriptive'] ?? 0) === 1)
-                    || QuestionNormalizer::isDescriptiveType((string) ($part['part_type'] ?? ''));
-
-                if ($isDescriptive) {
-                    $skippedDescriptive++;
-                    continue;
-                }
-
-                $totalQuestions++;
-
-                $partHasTopic = ((int) ($part['has_topic'] ?? 0) === 1);
-                $rawLesson = isset($part['lesson']) && is_string($part['lesson']) ? trim($part['lesson']) : '';
-                $rawChapter = isset($part['chapter']) && is_string($part['chapter']) ? trim($part['chapter']) : '';
-
-                // Grouping granularity (Decision 2): ONLY `chapter`; `subject0` is stored, NOT grouped.
-                if (!$partHasTopic || ($rawLesson === '' && $rawChapter === '')) {
-                    $lesson = self::UNCLASSIFIED_LESSON;
-                    $topic = null;
-                    $hasTopicFlag = false;
-                    $unclassifiedCount++;
-                } else {
-                    $lesson = $rawLesson !== '' ? $rawLesson : self::UNCLASSIFIED_LESSON;
-                    $topic = $rawChapter !== '' ? $rawChapter : null;
-                    $hasTopicFlag = true;
-                }
-
-                $bucketKey = ($hasTopicFlag ? '1' : '0') . "\0" . $lesson . "\0" . ($topic ?? '');
-                if (!isset($topicBuckets[$bucketKey])) {
-                    $topicBuckets[$bucketKey] = [
-                        'lesson'          => $lesson,
-                        'topic'           => $topic,
-                        'count'           => 0,
-                        'has_topic'       => $hasTopicFlag,
-                        'is_unclassified' => !$hasTopicFlag,
-                    ];
-                }
-                $topicBuckets[$bucketKey]['count']++;
+            $bucketKey = ($hasTopicFlag ? '1' : '0') . "\0" . $lesson . "\0" . ($topic ?? '');
+            if (!isset($topicBuckets[$bucketKey])) {
+                $topicBuckets[$bucketKey] = [
+                    'lesson'          => $lesson,
+                    'topic'           => $topic,
+                    'count'           => 0,
+                    'has_topic'       => $hasTopicFlag,
+                    'is_unclassified' => !$hasTopicFlag,
+                ];
             }
+            $topicBuckets[$bucketKey]['count']++;
         }
 
         // Keep classified topics in insertion order, with unclassified bucket at the end for clean UI display
@@ -224,14 +138,14 @@ final class ExamTopicCounter
 
         return [
             'total_records'           => $totalRecords,
-            'total_raw_units'         => $totalRawUnits,
-            'total_questions'         => $totalQuestions,
-            'skipped_descriptive'     => $skippedDescriptive,
-            'missing_question_ids'    => $missingQuestionIds,
-            'missing_question_count'  => count($missingQuestionIds),
+            'total_raw_units'         => count($effective['units']) + $effective['skipped_descriptive'],
+            'total_questions'         => count($effective['units']),
+            'skipped_descriptive'     => $effective['skipped_descriptive'],
+            'missing_question_ids'    => $effective['missing_question_ids'],
+            'missing_question_count'  => count($effective['missing_question_ids']),
             'has_unclassified_topics' => $unclassifiedCount > 0,
             'unclassified_count'      => $unclassifiedCount,
-            'warnings'                => $warnings,
+            'warnings'                => $effective['warnings'],
             'topics'                  => $topics,
         ];
     }
