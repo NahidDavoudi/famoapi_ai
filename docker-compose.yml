@@ -1,0 +1,26 @@
+# Docker Compose service for the API documentation site.
+#
+# The container publishes NO host port. It joins the external `proxy` network
+# so the reverse proxy already running on the VPS routes
+# https://doc.famoacademy.ir to this container on port 80.
+#
+# Bring it up on the server with:
+#   docker compose up -d docs
+#
+# The generated spec files (openapi.yaml / openapi.json) are rsynced into
+# docs-site/ by .github/workflows/publish-docs.yml.
+
+services:
+  docs:
+    image: nginx:alpine
+    container_name: famo-docs
+    restart: unless-stopped
+    volumes:
+      - ./docs-site:/usr/share/nginx/html:ro
+      - ./docs.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true

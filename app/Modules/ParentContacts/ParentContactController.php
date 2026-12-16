@@ -4,6 +4,7 @@ namespace App\Modules\ParentContacts;
 
 use App\Core\ApiException;
 use App\Core\PhoneNumber;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -15,6 +16,23 @@ class ParentContactController
     {
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/{studentId}/parent-contacts',
+        tags: ['ParentContacts'],
+        summary: 'List parent contacts for a student',
+        operationId: 'parentContactsList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'studentId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Parent contacts', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function list(Request $request, Response $response, array $args): Response
     {
         try {
@@ -24,6 +42,36 @@ class ParentContactController
         }
     }
 
+    #[OA\Post(
+        path: '/api/v1/students/{studentId}/parent-contacts',
+        tags: ['ParentContacts'],
+        summary: 'Create a parent contact for a student',
+        operationId: 'parentContactsCreate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'studentId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['parent_name', 'relationship', 'phone'],
+                properties: [
+                    new OA\Property(property: 'parent_name', type: 'string'),
+                    new OA\Property(property: 'relationship', type: 'string', enum: ['father', 'mother', 'guardian', 'other']),
+                    new OA\Property(property: 'phone', type: 'string', example: '09123456789'),
+                    new OA\Property(property: 'is_primary', type: 'boolean', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Parent contact created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function create(Request $request, Response $response, array $args): Response
     {
         $body = $request->getParsedBody();
@@ -41,6 +89,36 @@ class ParentContactController
         }
     }
 
+    #[OA\Put(
+        path: '/api/v1/students/{studentId}/parent-contacts/{id}',
+        tags: ['ParentContacts'],
+        summary: 'Update a parent contact',
+        operationId: 'parentContactsUpdate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'studentId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'parent_name', type: 'string'),
+                    new OA\Property(property: 'relationship', type: 'string', enum: ['father', 'mother', 'guardian', 'other']),
+                    new OA\Property(property: 'phone', type: 'string', example: '09123456789'),
+                    new OA\Property(property: 'is_primary', type: 'boolean', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Parent contact updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function update(Request $request, Response $response, array $args): Response
     {
         $body = $request->getParsedBody();
@@ -62,6 +140,24 @@ class ParentContactController
         }
     }
 
+    #[OA\Delete(
+        path: '/api/v1/students/{studentId}/parent-contacts/{id}',
+        tags: ['ParentContacts'],
+        summary: 'Delete a parent contact',
+        operationId: 'parentContactsDelete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'studentId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Parent contact deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {

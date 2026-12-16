@@ -7,3 +7,5 @@ Famo-Backend-Audit.md
 database/nadcot_famo.sql
 node_modules/
 merged/
+.docs-dist/
+openapi.json

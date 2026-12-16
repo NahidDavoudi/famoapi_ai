@@ -8,6 +8,7 @@ use App\Core\ClientIp;
 use App\Core\RateLimitedException;
 use App\Core\ResponseHelper;
 use App\Core\Validator;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -17,6 +18,33 @@ class TelegramAuthController
     {
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/telegram/verify',
+        tags: ['Auth'],
+        summary: 'Verify a Telegram Login Widget payload',
+        description: 'Cryptographically verifies the Telegram login hash (HMAC-SHA256) and returns a JWT.',
+        operationId: 'authTelegramVerify',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['id', 'auth_date', 'hash'],
+                properties: [
+                    new OA\Property(property: 'id', type: 'integer', description: 'Telegram user id'),
+                    new OA\Property(property: 'auth_date', type: 'integer'),
+                    new OA\Property(property: 'hash', type: 'string'),
+                    new OA\Property(property: 'first_name', type: 'string', nullable: true),
+                    new OA\Property(property: 'last_name', type: 'string', nullable: true),
+                    new OA\Property(property: 'username', type: 'string', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Verified', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function verify(Request $request, Response $response): Response
     {
         $body = $this->body($request);
@@ -43,6 +71,33 @@ class TelegramAuthController
         return ResponseHelper::json($response, $result);
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/telegram/register',
+        tags: ['Auth'],
+        summary: 'Register a student account from a Telegram ticket',
+        operationId: 'authTelegramRegister',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['phone', 'password', 'nationalId', 'grade', 'field', 'name', 'ticket'],
+                properties: [
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'password', type: 'string', format: 'password'),
+                    new OA\Property(property: 'nationalId', type: 'string'),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                    new OA\Property(property: 'field', type: 'string'),
+                    new OA\Property(property: 'name', type: 'string'),
+                    new OA\Property(property: 'ticket', type: 'string'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Registered', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function register(Request $request, Response $response): Response
     {
         $body = $this->body($request);
@@ -85,6 +140,31 @@ class TelegramAuthController
         return $this->authResponse($response, $request, $result, 201);
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/telegram/link',
+        tags: ['Auth'],
+        summary: 'Begin linking a Telegram account to an existing user',
+        description: 'Returns a JWT on success, or a 2FA challenge (202) when the account requires two-factor auth.',
+        operationId: 'authTelegramLink',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['ticket', 'username', 'password'],
+                properties: [
+                    new OA\Property(property: 'ticket', type: 'string'),
+                    new OA\Property(property: 'username', type: 'string'),
+                    new OA\Property(property: 'password', type: 'string', format: 'password'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Linked', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 202, description: '2FA challenge required', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function link(Request $request, Response $response): Response
     {
         $body = $this->body($request);
@@ -118,6 +198,30 @@ class TelegramAuthController
         return $this->authResponse($response, $request, $result, $status);
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/telegram/verify-2fa',
+        tags: ['Auth'],
+        summary: 'Complete a Telegram account link with a 2FA code',
+        operationId: 'authTelegramVerify2fa',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['ticket', 'challenge_id', 'code'],
+                properties: [
+                    new OA\Property(property: 'ticket', type: 'string'),
+                    new OA\Property(property: 'challenge_id', type: 'string'),
+                    new OA\Property(property: 'code', type: 'string'),
+                    new OA\Property(property: 'user_id', type: 'integer', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Link completed', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function verify2fa(Request $request, Response $response): Response
     {
         $body = $this->body($request);

@@ -3,6 +3,7 @@
 namespace App\Modules\Exams;
 
 use App\Core\StudentScope;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -10,6 +11,24 @@ class ExamController
 {
     public function __construct(private ExamService $service) {}
 
+    #[OA\Get(
+        path: '/api/v1/exams/dates',
+        tags: ['Exams'],
+        summary: 'List distinct exam dates',
+        operationId: 'examsGetDates',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Distinct exam dates', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getDates(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -28,6 +47,25 @@ class ExamController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/exams/students',
+        tags: ['Exams'],
+        summary: 'List students who sat an exam on a date',
+        operationId: 'examsGetStudents',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'exam_date', in: 'query', required: true, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Students for the date', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getStudents(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -50,6 +88,26 @@ class ExamController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/exams/details',
+        tags: ['Exams'],
+        summary: 'Get exam details for a student on a date',
+        operationId: 'examsGetDetails',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'exam_date', in: 'query', required: true, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'student_id', in: 'query', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'exam_session_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Exam details', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getDetails(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -86,6 +144,26 @@ class ExamController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/exams',
+        tags: ['Exams'],
+        summary: 'List exam results',
+        operationId: 'examsGetAll',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'date_from', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'date_to', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Exam results', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getAll(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -108,6 +186,32 @@ class ExamController
         return $response;
     }
 
+    #[OA\Post(
+        path: '/api/v1/exams',
+        tags: ['Exams'],
+        summary: 'Create an exam result for a student',
+        operationId: 'examsSave',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'exam_date', 'subjects'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'exam_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'exam_session_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'subjects', type: 'array', items: new OA\Items(type: 'object')),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Exam result saved', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function save(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -154,6 +258,78 @@ class ExamController
         return $response;
     }
 
+    #[OA\Put(
+        path: '/api/v1/exams/{id}',
+        tags: ['Exams'],
+        summary: 'Update an exam result',
+        operationId: 'examsUpdate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'exam_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'subject_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'topic_ids', type: 'array', items: new OA\Items(type: 'integer'), nullable: true),
+                    new OA\Property(property: 'subject', type: 'string'),
+                    new OA\Property(property: 'chapter', type: 'string', nullable: true),
+                    new OA\Property(property: 'total_q', type: 'integer'),
+                    new OA\Property(property: 'correct', type: 'integer'),
+                    new OA\Property(property: 'wrong', type: 'integer'),
+                    new OA\Property(property: 'skipped', type: 'integer'),
+                    new OA\Property(property: 'percentage', type: 'number', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Exam result updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    #[OA\Patch(
+        path: '/api/v1/exams/{id}',
+        tags: ['Exams'],
+        summary: 'Partially update an exam result',
+        operationId: 'examsPatch',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'exam_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'subject_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'topic_ids', type: 'array', items: new OA\Items(type: 'integer'), nullable: true),
+                    new OA\Property(property: 'subject', type: 'string'),
+                    new OA\Property(property: 'chapter', type: 'string', nullable: true),
+                    new OA\Property(property: 'total_q', type: 'integer'),
+                    new OA\Property(property: 'correct', type: 'integer'),
+                    new OA\Property(property: 'wrong', type: 'integer'),
+                    new OA\Property(property: 'skipped', type: 'integer'),
+                    new OA\Property(property: 'percentage', type: 'number', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Exam result updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function update(Request $request, Response $response, array $args): Response
     {
         $id = (int) ($args['id'] ?? 0);
@@ -283,6 +459,31 @@ class ExamController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Put(
+        path: '/api/v1/exams/comments',
+        tags: ['Exams'],
+        summary: 'Create or update the comment on an exam result',
+        operationId: 'examsUpsertComment',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'exam_date', 'body'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'exam_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'body', type: 'string', maxLength: 2000),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Comment saved', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function upsertComment(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');
@@ -328,6 +529,33 @@ class ExamController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/exams/share-links',
+        tags: ['Exams'],
+        summary: 'Create a public share link for an exam result',
+        operationId: 'examsCreateShareLink',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'exam_date'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'exam_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'send_sms', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'phone', type: 'string', nullable: true),
+                    new OA\Property(property: 'parent_contact_id', type: 'integer', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Share link created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function createShareLink(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');
@@ -388,6 +616,32 @@ class ExamController
         return $response->withStatus(201)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/exams/share-links/send-sms',
+        tags: ['Exams'],
+        summary: 'Send the exam-result share link by SMS',
+        operationId: 'examsSendShareLinkSms',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'exam_date'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'exam_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'phone', type: 'string', nullable: true),
+                    new OA\Property(property: 'parent_contact_id', type: 'integer', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'SMS sent', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function sendShareLinkSms(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');
@@ -445,6 +699,23 @@ class ExamController
         return $response->withStatus(201)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/exams/share-links',
+        tags: ['Exams'],
+        summary: 'List exam-result share links',
+        operationId: 'examsListShareLinks',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'exam_date', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Share links', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function listShareLinks(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -467,6 +738,40 @@ class ExamController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Delete(
+        path: '/api/v1/exams/share-links/{id}',
+        tags: ['Exams'],
+        summary: 'Revoke an exam-result share link',
+        operationId: 'examsRevokeShareLink',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Share link revoked', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    #[OA\Post(
+        path: '/api/v1/exams/share-links/{id}/revoke',
+        tags: ['Exams'],
+        summary: 'Revoke an exam-result share link',
+        operationId: 'examsRevokeShareLinkPost',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Share link revoked', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function revokeShareLink(Request $request, Response $response, array $args): Response
     {
         $linkId = isset($args['id']) ? (int) $args['id'] : 0;
@@ -487,6 +792,21 @@ class ExamController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/public/exam-results/{token}',
+        tags: ['Exams'],
+        summary: 'Get a shared exam result by public token',
+        operationId: 'examsGetPublicSharedResult',
+        security: [],
+        parameters: [
+            new OA\Parameter(name: 'token', in: 'path', required: true, schema: new OA\Schema(type: 'string')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Shared exam result', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getPublicSharedResult(Request $request, Response $response, array $args): Response
     {
         $token = (string) ($args['token'] ?? '');

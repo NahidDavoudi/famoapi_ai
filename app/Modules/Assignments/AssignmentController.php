@@ -4,6 +4,7 @@ namespace App\Modules\Assignments;
 
 use App\Core\ApiException;
 use App\Core\ResponseHelper;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -17,6 +18,29 @@ class AssignmentController
     {
     }
 
+    #[OA\Get(
+        path: '/api/v1/assignments/students',
+        tags: ['Assignments'],
+        summary: 'List students with their supporter assignment',
+        operationId: 'assignmentsListStudents',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(name: 'perPage', in: 'query', required: false, schema: new OA\Schema(type: 'integer', minimum: 1, maximum: 100, default: 20)),
+            new OA\Parameter(name: 'status', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['all', 'assigned', 'unassigned'])),
+            new OA\Parameter(name: 'search', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'field', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'grade', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'supporter_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'include_inactive', in: 'query', required: false, schema: new OA\Schema(type: 'boolean')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of students', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function listStudents(Request $request, Response $response): Response
     {
         $query = $request->getQueryParams();
@@ -36,6 +60,31 @@ class AssignmentController
         return ResponseHelper::paginated($response, $result['items'], $result['pagination']);
     }
 
+    #[OA\Post(
+        path: '/api/v1/assignments',
+        tags: ['Assignments'],
+        summary: 'Assign a student to a supporter',
+        operationId: 'assignmentsAssign',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'supporter_id'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'supporter_id', type: 'integer'),
+                    new OA\Property(property: 'note', type: 'string', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Assignment created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function assign(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -59,6 +108,23 @@ class AssignmentController
         return ResponseHelper::json($response, $result);
     }
 
+    #[OA\Delete(
+        path: '/api/v1/assignments/{studentId}',
+        tags: ['Assignments'],
+        summary: 'Remove a student supporter assignment',
+        operationId: 'assignmentsUnassign',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'studentId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Assignment removed', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function unassign(Request $request, Response $response, array $args): Response
     {
         $result = $this->service->unassign((int) $args['studentId'], $this->actorId($request));
@@ -66,16 +132,74 @@ class AssignmentController
         return ResponseHelper::json($response, $result);
     }
 
+    #[OA\Get(
+        path: '/api/v1/assignments/supporters/{supporterId}/students',
+        tags: ['Assignments'],
+        summary: 'List students assigned to a supporter',
+        operationId: 'assignmentsSupporterStudents',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'supporterId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Students assigned to the supporter', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function supporterStudents(Request $request, Response $response, array $args): Response
     {
         return ResponseHelper::json($response, $this->service->supporterStudents((int) $args['supporterId']));
     }
 
+    #[OA\Get(
+        path: '/api/v1/assignments/history/{studentId}',
+        tags: ['Assignments'],
+        summary: 'Get the assignment history of a student',
+        operationId: 'assignmentsHistory',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'studentId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Assignment history', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function history(Request $request, Response $response, array $args): Response
     {
         return ResponseHelper::json($response, $this->service->history((int) $args['studentId']));
     }
 
+    #[OA\Post(
+        path: '/api/v1/assignments/initial-fill',
+        tags: ['Assignments'],
+        summary: 'Run the initial supporter assignment fill',
+        operationId: 'assignmentsInitialFill',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'dry_run', type: 'boolean', default: true),
+                    new OA\Property(property: 'only_unassigned', type: 'boolean', default: true),
+                    new OA\Property(property: 'student_ids', type: 'array', items: new OA\Items(type: 'integer'), nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Initial fill result', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function initialFill(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];

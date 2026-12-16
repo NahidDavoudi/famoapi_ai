@@ -60,8 +60,8 @@
   - Automatic duplicate prevention (`409 ALREADY_SUBSCRIBED`) when an active or pending subscription already exists for the same student and course.
 - **Infrastructure Health Probe**:
   - Lightweight `GET /health` and `GET /api/v1/health` endpoints reporting real-time MySQL (`SELECT 1`) and Redis (`PING`) connectivity and latency in milliseconds.
-- **Complete OpenAPI 3.1.0 Specification**:
-  - Full API specification in [`openapi.yaml`](./openapi.yaml), mirrored byte-for-byte in [`public/openapi.yaml`](./public/openapi.yaml) for static serving.
+- **Code-first OpenAPI 3.1.0 Specification**:
+  - The spec is generated from PHP attributes (`zircote/swagger-php`) via `composer docs:generate` into [`openapi.yaml`](./openapi.yaml), then published with a vendored Swagger UI at <https://doc.famoacademy.ir>. See [`docs/API_DOCS.md`](./docs/API_DOCS.md).
 
 ---
 
@@ -122,10 +122,11 @@ famo-api/
 │   ├── custom.ini                   # PHP production ini (Asia/Tehran, OPcache, memory & upload limits)
 │   └── remoteip.conf                # Trusted reverse-proxy X-Forwarded-For configuration
 ├── docs/
-│   └── frontend/                    # Frontend integration TypeScript types & guides
+│   ├── frontend/                    # Frontend integration TypeScript types & guides
+│   └── API_DOCS.md                  # How to annotate, generate & publish the API docs
+├── docs-site/                       # Vendored Swagger UI + generated spec (docs container)
 ├── public/
-│   ├── index.php                    # HTTP front controller
-│   └── openapi.yaml                 # Publicly served mirror of root openapi.yaml
+│   └── index.php                    # HTTP front controller
 ├── routes/
 │   └── api.php                      # Complete route definitions (/health, /api/v1/*)
 ├── scripts/
@@ -133,7 +134,9 @@ famo-api/
 ├── tests/                           # PHPUnit test suite (Core & Modules)
 ├── api.Dockerfile                   # Multi-stage Composer 2 + PHP 8.4 Apache production image
 ├── Dockerfile                       # Default Docker build entrypoint (uses install-php-extensions)
-├── openapi.yaml                     # Full OpenAPI 3.1.0 specification
+├── docker-compose.yml               # Docs service (nginx:alpine on the external `proxy` network)
+├── docs.nginx.conf                  # nginx config for the docs container
+├── openapi.yaml                     # Generated OpenAPI 3.1.0 spec (build artifact — do not edit)
 └── composer.json                    # PHP dependencies & PSR-4 autoloading
 ```
 
@@ -501,7 +504,7 @@ Host: api.famoacademy.ir
 
 ## 📖 API Documentation (OpenAPI 3.1)
 
-The repository maintains a complete OpenAPI 3.1.0 specification in [`openapi.yaml`](./openapi.yaml), mirrored byte-for-byte in [`public/openapi.yaml`](./public/openapi.yaml) so it can be served directly from the public web root.
+The specification is **generated from PHP attributes** (`zircote/swagger-php`) with `composer docs:generate` into [`openapi.yaml`](./openapi.yaml). It is linted and published, together with a vendored Swagger UI, at <https://doc.famoacademy.ir> (`/openapi.yaml` and `/openapi.json`). See [`docs/API_DOCS.md`](./docs/API_DOCS.md) for the annotation rules and publishing flow.
 
 ### Summary of Public & Auth Endpoints
 

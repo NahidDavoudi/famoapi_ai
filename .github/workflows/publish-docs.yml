@@ -1,0 +1,64 @@
+name: publish-docs
+
+# Generates the OpenAPI spec from PHP attributes and publishes it (plus Swagger
+# UI) to the docs server. Never runs the API deploy workflow.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'routes/**'
+      - 'scripts/**'
+      - 'docs-site/**'
+      - 'docs.nginx.conf'
+      - 'docker-compose.yml'
+      - 'composer.json'
+      - 'composer.lock'
+      - '.github/workflows/publish-docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, curl, openssl, pdo, pdo_mysql, redis
+          tools: composer
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Generate OpenAPI spec from attributes
+        run: composer docs:generate
+
+      - name: Lint spec (Redocly, fails on errors)
+        run: npx --yes @redocly/cli@1 lint openapi.yaml
+
+      - name: Verify every registered route is documented
+        run: composer docs:check
+
+      - name: Convert spec to JSON
+        run: npx --yes @redocly/cli@1 bundle openapi.yaml -o openapi.json
+
+      - name: Stage spec files
+        run: |
+          mkdir -p .docs-dist
+          cp openapi.yaml openapi.json .docs-dist/
+
+      - name: Publish spec to docs server
+        uses: burnett01/rsync-deployments@7.0.2
+        with:
+          switches: -avz --chmod=F644
+          path: .docs-dist/
+          remote_path: ${{ vars.REMOTE_PATH }}
+          remote_host: ${{ secrets.HOST }}
+          remote_user: ${{ secrets.USER }}
+          remote_key: ${{ secrets.SSH_KEY }}

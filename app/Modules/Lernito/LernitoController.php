@@ -7,6 +7,7 @@ namespace App\Modules\Lernito;
 use App\Core\ApiException;
 use App\Core\ResponseHelper;
 use InvalidArgumentException;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -38,6 +39,22 @@ final class LernitoController
      * answer keys ONLY when this shelf is not prepared yet (or its records
      * changed), otherwise serves everything from MySQL with zero Lernito calls.
      */
+    #[OA\Get(
+        path: '/api/v1/admin/lernito/shelves/{id}/content',
+        tags: ['Lernito'],
+        summary: 'Get prepared content for a Lernito shelf',
+        operationId: 'lernitoShelfContent',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, description: 'Lernito shelf id.', schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Shelf content', content: new OA\JsonContent(ref: '#/components/schemas/LernitoShelf')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+        ]
+    )]
     public function shelfContent(Request $request, Response $response, array $args): Response
     {
         $shelfId = (int) ($args['id'] ?? 0);
@@ -54,6 +71,22 @@ final class LernitoController
      * Explicit operator action: force re-fetch of missing questions + answer
      * keys for ONE shelf. This is the only path that always hits Lernito.
      */
+    #[OA\Post(
+        path: '/api/v1/admin/lernito/shelves/{id}/content/refresh',
+        tags: ['Lernito'],
+        summary: 'Force-refresh the content of a Lernito shelf',
+        operationId: 'lernitoShelfContentRefresh',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, description: 'Lernito shelf id.', schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Refreshed shelf content', content: new OA\JsonContent(ref: '#/components/schemas/LernitoShelf')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+        ]
+    )]
     public function refreshShelfContent(Request $request, Response $response, array $args): Response
     {
         $shelfId = (int) ($args['id'] ?? 0);
@@ -70,6 +103,32 @@ final class LernitoController
      * Launches background CLI sync and returns 202 Accepted immediately.
      * Returns 409 Conflict when the Redis sync lock is already active.
      */
+    #[OA\Post(
+        path: '/api/v1/admin/lernito/sync',
+        tags: ['Lernito'],
+        summary: 'Enqueue an asynchronous Lernito sync',
+        operationId: 'lernitoTriggerSync',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'account', type: ['string', 'array'], items: new OA\Items(type: 'string'), description: 'Account name or list of account names.'),
+                    new OA\Property(property: 'accounts', type: ['string', 'array'], items: new OA\Items(type: 'string'), nullable: true, description: 'Alias for `account`.'),
+                    new OA\Property(property: 'mode', type: 'string', default: 'sync'),
+                    new OA\Property(property: 'force_links', type: 'boolean'),
+                    new OA\Property(property: 'retry_missing', type: 'boolean'),
+                    new OA\Property(property: 'max_questions', type: 'integer', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 202, description: 'Sync job accepted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function triggerSync(Request $request, Response $response): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
@@ -119,6 +178,18 @@ final class LernitoController
      * GET /api/v1/admin/lernito/sync/status
      * Returns current lock status, active/last job progress, last_error, and DB stats.
      */
+    #[OA\Get(
+        path: '/api/v1/admin/lernito/sync/status',
+        tags: ['Lernito'],
+        summary: 'Get the current Lernito sync status',
+        operationId: 'lernitoSyncStatus',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Sync status', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+        ]
+    )]
     public function syncStatus(Request $request, Response $response): Response
     {
         $status = $this->syncService()->getSyncStatus();
@@ -130,6 +201,31 @@ final class LernitoController
      * Resets cooldown/attempts on exhausted lernito_missing_questions rows for an account,
      * and optionally enqueues an asynchronous sync (`trigger_sync: true`).
      */
+    #[OA\Post(
+        path: '/api/v1/admin/lernito/missing/retry',
+        tags: ['Lernito'],
+        summary: 'Reset exhausted missing-question entries and optionally resync',
+        operationId: 'lernitoRetryMissing',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['account'],
+                properties: [
+                    new OA\Property(property: 'account', type: 'string', description: 'Exactly one account name.'),
+                    new OA\Property(property: 'lernito_ids', type: 'array', maxItems: 100, items: new OA\Items(type: 'string'), nullable: true),
+                    new OA\Property(property: 'trigger_sync', type: 'boolean', description: 'Also enqueue an asynchronous sync.'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Missing entries reset', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 202, description: 'Missing entries reset and sync enqueued', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function retryMissing(Request $request, Response $response): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);

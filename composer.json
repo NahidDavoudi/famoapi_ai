@@ -13,7 +13,8 @@
         "phpmailer/phpmailer": "^7.0"
     },
     "require-dev": {
-        "phpunit/phpunit": "^9.5"
+        "phpunit/phpunit": "^9.5",
+        "zircote/swagger-php": "^7.15"
     },
     "autoload": {
         "psr-4": {
@@ -29,5 +30,9 @@
         "audit": {
             "ignore": ["GHSA-2x45-7fc3-mxwq"]
         }
+    },
+    "scripts": {
+        "docs:generate": "@php vendor/bin/openapi app -o openapi.yaml",
+        "docs:check": "@php scripts/openapi_route_check.php"
     }
 }

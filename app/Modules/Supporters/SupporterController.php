@@ -4,6 +4,7 @@ namespace App\Modules\Supporters;
 
 use App\Core\PhoneNumber;
 use App\Core\Validator;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Psr\Http\Message\UploadedFileInterface;
@@ -116,6 +117,23 @@ class SupporterController
         return $body;
     }
 
+    #[OA\Get(
+        path: '/api/v1/supporters',
+        tags: ['Supporters'],
+        summary: 'List supporters',
+        operationId: 'supporterList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of supporters', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function list(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -133,6 +151,23 @@ class SupporterController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/supporters/missing-phone',
+        tags: ['Supporters'],
+        summary: 'List supporters without a phone number',
+        operationId: 'supporterMissingPhone',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of supporters missing a phone number', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function missingPhone(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -150,6 +185,47 @@ class SupporterController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/supporters',
+        tags: ['Supporters'],
+        summary: 'Create a supporter',
+        operationId: 'supporterCreate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['name', 'phone'],
+                properties: [
+                    new OA\Property(property: 'name', type: 'string'),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12], nullable: true),
+                    new OA\Property(property: 'field', type: 'string', enum: ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی'], nullable: true),
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'chat_id', type: 'string', nullable: true),
+                    new OA\Property(property: 'description', type: 'string', nullable: true),
+                    new OA\Property(property: 'is_active', type: 'boolean', nullable: true),
+                    new OA\Property(
+                        property: 'scopes',
+                        type: 'array',
+                        nullable: true,
+                        items: new OA\Items(
+                            type: 'object',
+                            properties: [
+                                new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                                new OA\Property(property: 'field', type: 'string'),
+                            ]
+                        )
+                    ),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Supporter created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function create(Request $request, Response $response): Response
     {
         $body = $this->normalizeBodyPayload((array) ($request->getParsedBody() ?? []));
@@ -238,6 +314,23 @@ class SupporterController
         return $response->withStatus(201)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/supporters/{id}',
+        tags: ['Supporters'],
+        summary: 'Get a single supporter',
+        operationId: 'supporterGet',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The supporter', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function get(Request $request, Response $response, array $args): Response
     {
         try {
@@ -264,6 +357,150 @@ class SupporterController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Put(
+        path: '/api/v1/supporters/{id}',
+        tags: ['Supporters'],
+        summary: 'Update a supporter',
+        operationId: 'supporterUpdate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'name', type: 'string', nullable: true),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12], nullable: true),
+                    new OA\Property(property: 'field', type: 'string', enum: ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی'], nullable: true),
+                    new OA\Property(property: 'phone', type: 'string', nullable: true),
+                    new OA\Property(property: 'chat_id', type: 'string', nullable: true),
+                    new OA\Property(property: 'description', type: 'string', nullable: true),
+                    new OA\Property(property: 'is_active', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'password', type: 'string', format: 'password', nullable: true),
+                    new OA\Property(property: 'avatar', type: 'string', nullable: true),
+                    new OA\Property(property: 'remove_avatar', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'delete_avatar', type: 'boolean', nullable: true),
+                    new OA\Property(
+                        property: 'scopes',
+                        type: 'array',
+                        nullable: true,
+                        items: new OA\Items(
+                            type: 'object',
+                            properties: [
+                                new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                                new OA\Property(property: 'field', type: 'string'),
+                            ]
+                        )
+                    ),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Supporter updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    #[OA\Patch(
+        path: '/api/v1/supporters/{id}',
+        tags: ['Supporters'],
+        summary: 'Partially update a supporter',
+        operationId: 'supporterUpdatePatch',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'name', type: 'string', nullable: true),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12], nullable: true),
+                    new OA\Property(property: 'field', type: 'string', enum: ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی'], nullable: true),
+                    new OA\Property(property: 'phone', type: 'string', nullable: true),
+                    new OA\Property(property: 'chat_id', type: 'string', nullable: true),
+                    new OA\Property(property: 'description', type: 'string', nullable: true),
+                    new OA\Property(property: 'is_active', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'password', type: 'string', format: 'password', nullable: true),
+                    new OA\Property(property: 'avatar', type: 'string', nullable: true),
+                    new OA\Property(property: 'remove_avatar', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'delete_avatar', type: 'boolean', nullable: true),
+                    new OA\Property(
+                        property: 'scopes',
+                        type: 'array',
+                        nullable: true,
+                        items: new OA\Items(
+                            type: 'object',
+                            properties: [
+                                new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                                new OA\Property(property: 'field', type: 'string'),
+                            ]
+                        )
+                    ),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Supporter updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    #[OA\Post(
+        path: '/api/v1/supporters/{id}',
+        tags: ['Supporters'],
+        summary: 'Update a supporter (POST override)',
+        operationId: 'supporterUpdatePost',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'name', type: 'string', nullable: true),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12], nullable: true),
+                    new OA\Property(property: 'field', type: 'string', enum: ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی'], nullable: true),
+                    new OA\Property(property: 'phone', type: 'string', nullable: true),
+                    new OA\Property(property: 'chat_id', type: 'string', nullable: true),
+                    new OA\Property(property: 'description', type: 'string', nullable: true),
+                    new OA\Property(property: 'is_active', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'password', type: 'string', format: 'password', nullable: true),
+                    new OA\Property(property: 'avatar', type: 'string', nullable: true),
+                    new OA\Property(property: 'remove_avatar', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'delete_avatar', type: 'boolean', nullable: true),
+                    new OA\Property(
+                        property: 'scopes',
+                        type: 'array',
+                        nullable: true,
+                        items: new OA\Items(
+                            type: 'object',
+                            properties: [
+                                new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                                new OA\Property(property: 'field', type: 'string'),
+                            ]
+                        )
+                    ),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Supporter updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function update(Request $request, Response $response, array $args): Response
     {
         $body = $this->normalizeBodyPayload((array) ($request->getParsedBody() ?? []));
@@ -372,6 +609,36 @@ class SupporterController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/supporters/{id}/avatar',
+        tags: ['Supporters'],
+        summary: 'Upload a supporter avatar',
+        operationId: 'supporterUploadAvatar',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\MediaType(
+                mediaType: 'multipart/form-data',
+                schema: new OA\Schema(
+                    required: ['avatar'],
+                    properties: [
+                        new OA\Property(property: 'avatar', type: 'string', format: 'binary'),
+                    ]
+                )
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Avatar uploaded', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function uploadAvatar(Request $request, Response $response, array $args): Response
     {
         $avatarFile = $this->avatarFileFromRequest($request);
@@ -391,6 +658,23 @@ class SupporterController
         return $this->update($request, $response, $args);
     }
 
+    #[OA\Delete(
+        path: '/api/v1/supporters/{id}/avatar',
+        tags: ['Supporters'],
+        summary: 'Delete a supporter avatar',
+        operationId: 'supporterDeleteAvatar',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Avatar deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function deleteAvatar(Request $request, Response $response, array $args): Response
     {
         try {
@@ -417,6 +701,23 @@ class SupporterController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Delete(
+        path: '/api/v1/supporters/{id}',
+        tags: ['Supporters'],
+        summary: 'Delete a supporter',
+        operationId: 'supporterDelete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Supporter deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {

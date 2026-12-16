@@ -2,6 +2,7 @@
 
 namespace App\Modules\WeeklyPlans;
 
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -29,6 +30,23 @@ class PlanController
     }
 
     /** GET /plans?student_id=X — list a student's plans */
+    #[OA\Get(
+        path: '/api/v1/plans',
+        tags: ['Plans'],
+        summary: "List a student's weekly plans",
+        operationId: 'plansGet',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Plan summaries for the student', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function get(Request $request, Response $response): Response
     {
         $studentId = (int) ($request->getQueryParams()['student_id'] ?? 0);
@@ -40,6 +58,23 @@ class PlanController
     }
 
     /** GET /plans/{id} — full plan with events and times */
+    #[OA\Get(
+        path: '/api/v1/plans/{id}',
+        tags: ['Plans'],
+        summary: 'Get a full plan with its events and times',
+        operationId: 'plansGetOne',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The plan with student, times and events', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getOne(Request $request, Response $response, array $args): Response
     {
         try {
@@ -50,6 +85,35 @@ class PlanController
     }
 
     /** POST /plans — create a full plan */
+    #[OA\Post(
+        path: '/api/v1/plans',
+        tags: ['Plans'],
+        summary: 'Create a full weekly plan',
+        operationId: 'plansSave',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'week_start_date'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'week_start_date', type: 'string', example: '1403/01/15'),
+                    new OA\Property(property: 'days', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'weekly_notes', type: 'string', nullable: true),
+                    new OA\Property(property: 'times', type: 'object', nullable: true),
+                    new OA\Property(property: 'events', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'meta', type: 'object', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Plan created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function save(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -77,6 +141,39 @@ class PlanController
     }
 
     /** PUT /plans/{id} — update an existing plan */
+    #[OA\Put(
+        path: '/api/v1/plans/{id}',
+        tags: ['Plans'],
+        summary: 'Update an existing weekly plan',
+        operationId: 'plansUpdate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'week_start_date'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'week_start_date', type: 'string', example: '1403/01/15'),
+                    new OA\Property(property: 'days', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'weekly_notes', type: 'string', nullable: true),
+                    new OA\Property(property: 'times', type: 'object', nullable: true),
+                    new OA\Property(property: 'events', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'meta', type: 'object', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Plan updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function update(Request $request, Response $response, array $args): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -105,6 +202,23 @@ class PlanController
     }
 
     /** DELETE /plans/{id} — delete a single plan */
+    #[OA\Delete(
+        path: '/api/v1/plans/{id}',
+        tags: ['Plans'],
+        summary: 'Delete a single plan',
+        operationId: 'plansDeleteOne',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Plan deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function deleteOne(Request $request, Response $response, array $args): Response
     {
         try {
@@ -116,6 +230,23 @@ class PlanController
     }
 
     /** DELETE /plans?student_id=X — clear every plan of a student */
+    #[OA\Delete(
+        path: '/api/v1/plans',
+        tags: ['Plans'],
+        summary: "Clear every plan of a student",
+        operationId: 'plansClear',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Number of plans removed', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function clear(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -130,11 +261,41 @@ class PlanController
         }
     }
 
+    #[OA\Get(
+        path: '/api/v1/plans/templates',
+        tags: ['Plans'],
+        summary: 'List all plan templates',
+        operationId: 'plansGetTemplates',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Plan templates', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getTemplates(Request $request, Response $response): Response
     {
         return $this->ok($response, $this->service->getTemplates());
     }
 
+    #[OA\Get(
+        path: '/api/v1/plans/templates/{id}',
+        tags: ['Plans'],
+        summary: 'Get a single plan template',
+        operationId: 'plansGetTemplate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The plan template', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getTemplate(Request $request, Response $response, array $args): Response
     {
         $template = $this->service->getTemplate((int) $args['id']);
@@ -144,6 +305,33 @@ class PlanController
         return $this->ok($response, $template);
     }
 
+    #[OA\Post(
+        path: '/api/v1/plans/templates',
+        tags: ['Plans'],
+        summary: 'Create a plan template',
+        operationId: 'plansSaveTemplate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['name', 'days'],
+                properties: [
+                    new OA\Property(property: 'name', type: 'string'),
+                    new OA\Property(property: 'days', type: 'array', items: new OA\Items(type: 'object')),
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'week_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'items', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Template created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function saveTemplate(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -169,12 +357,55 @@ class PlanController
         }
     }
 
+    #[OA\Delete(
+        path: '/api/v1/plans/templates/{id}',
+        tags: ['Plans'],
+        summary: 'Delete a plan template',
+        operationId: 'plansDeleteTemplate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Template deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function deleteTemplate(Request $request, Response $response, array $args): Response
     {
         $this->service->deleteTemplate((int) $args['id']);
         return $this->ok($response);
     }
 
+    #[OA\Post(
+        path: '/api/v1/plans/templates/{id}/apply',
+        tags: ['Plans'],
+        summary: 'Apply a plan template to a student',
+        operationId: 'plansApplyTemplate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Template applied; new plan created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function applyTemplate(Request $request, Response $response, array $args): Response
     {
         $body = $request->getParsedBody() ?? [];
