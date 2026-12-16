@@ -4,6 +4,7 @@ namespace App\Modules\Students;
 
 use App\Core\StudentScope;
 use App\Core\Validator;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -24,6 +25,29 @@ class StudentController
         return (int) StudentScope::studentId($request, (int) $args['id'], true);
     }
 
+    #[OA\Get(
+        path: '/api/v1/students',
+        tags: ['Students'],
+        summary: 'List students',
+        operationId: 'studentsList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(name: 'perPage', in: 'query', required: false, schema: new OA\Schema(type: 'integer', minimum: 1, maximum: 100, default: 20)),
+            new OA\Parameter(name: 'search', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'field', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'grade', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'status', in: 'query', required: false, schema: new OA\Schema(type: 'integer', enum: [0, 1])),
+            new OA\Parameter(name: 'sort', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['created_at', 'name', 'grade', 'field', 'status'])),
+            new OA\Parameter(name: 'order', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['asc', 'desc'])),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of students', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function list(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -48,6 +72,33 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/students',
+        tags: ['Students'],
+        summary: 'Create a student',
+        operationId: 'studentsCreate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['name', 'phone', 'grade', 'field', 'nationalId'],
+                properties: [
+                    new OA\Property(property: 'name', type: 'string'),
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                    new OA\Property(property: 'field', type: 'string', enum: ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی']),
+                    new OA\Property(property: 'nationalId', type: 'string'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Student created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function create(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -107,6 +158,23 @@ class StudentController
         return $response->withStatus(201)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/{id}',
+        tags: ['Students'],
+        summary: 'Get a single student',
+        operationId: 'studentsGet',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The student', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function get(Request $request, Response $response, array $args): Response
     {
         try {
@@ -133,6 +201,36 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Put(
+        path: '/api/v1/students/{id}',
+        tags: ['Students'],
+        summary: 'Update a student',
+        operationId: 'studentsUpdate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'name', type: 'string'),
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                    new OA\Property(property: 'field', type: 'string', enum: ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی']),
+                    new OA\Property(property: 'nationalId', type: 'string'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Student updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function update(Request $request, Response $response, array $args): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -227,6 +325,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Delete(
+        path: '/api/v1/students/{id}',
+        tags: ['Students'],
+        summary: 'Delete a student',
+        operationId: 'studentsDelete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Student deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {
@@ -253,6 +368,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/students/{id}/create-account',
+        tags: ['Students'],
+        summary: 'Create a login account for a student',
+        operationId: 'studentsCreateAccount',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Account created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function createAccount(Request $request, Response $response, array $args): Response
     {
         try {
@@ -279,6 +411,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/students/{id}/reset-password',
+        tags: ['Students'],
+        summary: 'Reset a student account password',
+        operationId: 'studentsResetPassword',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Password reset', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function resetPassword(Request $request, Response $response, array $args): Response
     {
         try {
@@ -305,6 +454,19 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/list',
+        tags: ['Students'],
+        summary: 'List students (compact reference list)',
+        operationId: 'studentsGetList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Compact list of students', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getList(Request $request, Response $response): Response
     {
         $result = $this->service->getList();
@@ -318,6 +480,19 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/overview',
+        tags: ['Students'],
+        summary: 'Planner overview of students',
+        operationId: 'studentsOverview',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Planner overview', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function overview(Request $request, Response $response): Response
     {
         $students = $this->service->getPlannerOverview();
@@ -331,6 +506,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/students/{id}/toggle-status',
+        tags: ['Students'],
+        summary: 'Toggle a student active status',
+        operationId: 'studentsToggleStatus',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Status toggled', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function toggleStatus(Request $request, Response $response, array $args): Response
     {
         try {
@@ -357,6 +549,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/{id}/analytics/summary',
+        tags: ['Students'],
+        summary: 'Student analytics summary',
+        operationId: 'studentsAnalyticsSummary',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Analytics summary', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function analyticsSummary(Request $request, Response $response, array $args): Response
     {
         try {
@@ -383,6 +592,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/{id}/analytics/week-detail',
+        tags: ['Students'],
+        summary: 'Student analytics week detail',
+        operationId: 'studentsAnalyticsWeekDetail',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Week detail analytics', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function analyticsWeekDetail(Request $request, Response $response, array $args): Response
     {
         try {
@@ -409,6 +635,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/{id}/analytics/subject-stats',
+        tags: ['Students'],
+        summary: 'Student analytics per-subject stats',
+        operationId: 'studentsAnalyticsSubjectStats',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Per-subject analytics', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function analyticsSubjectStats(Request $request, Response $response, array $args): Response
     {
         try {
@@ -435,6 +678,23 @@ class StudentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/students/{id}/analytics/exam-trend',
+        tags: ['Students'],
+        summary: 'Student analytics exam trend',
+        operationId: 'studentsAnalyticsExamTrend',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Exam trend analytics', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function analyticsExamTrend(Request $request, Response $response, array $args): Response
     {
         try {

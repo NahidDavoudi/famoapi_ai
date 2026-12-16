@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Curriculum;
 
 use App\Core\ResponseHelper;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -24,6 +25,27 @@ final class CurriculumController
      * GET /api/v1/curriculum/autocomplete
      * Query params: q, student_id, subject_id, parent_id, node_types (comma-separated), limit
      */
+    #[OA\Get(
+        path: '/api/v1/curriculum/autocomplete',
+        tags: ['Curriculum'],
+        summary: 'Smart autocomplete over curriculum nodes',
+        operationId: 'curriculumAutocomplete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'q', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'subject_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'parent_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'node_types', in: 'query', required: false, description: 'Comma-separated node types.', schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'limit', in: 'query', required: false, schema: new OA\Schema(type: 'integer', default: 25)),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Matching curriculum nodes', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function autocomplete(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -52,6 +74,25 @@ final class CurriculumController
      * GET /api/v1/curriculum/nodes
      * Browse children of a parent node (`parent_id=0` returns top-level segments).
      */
+    #[OA\Get(
+        path: '/api/v1/curriculum/nodes',
+        tags: ['Curriculum'],
+        summary: 'Browse children of a curriculum node',
+        description: '`parent_id=0` returns the top-level segments.',
+        operationId: 'curriculumListNodes',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'parent_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer', default: 0)),
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'limit', in: 'query', required: false, schema: new OA\Schema(type: 'integer', default: 50)),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Child curriculum nodes', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function listNodes(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -70,6 +111,24 @@ final class CurriculumController
     /**
      * GET /api/v1/curriculum/nodes/{id}/path
      */
+    #[OA\Get(
+        path: '/api/v1/curriculum/nodes/{id}/path',
+        tags: ['Curriculum'],
+        summary: 'Get the ancestor path of a curriculum node',
+        operationId: 'curriculumGetNodePath',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Ordered ancestor path', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getNodePath(Request $request, Response $response, array $args): Response
     {
         $id = (int) ($args['id'] ?? 0);

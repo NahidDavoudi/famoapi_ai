@@ -5,6 +5,7 @@ namespace App\Modules\Appointments;
 use App\Core\ApiException;
 use App\Core\RateLimitedException;
 use App\Core\Validator;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -14,6 +15,24 @@ class AppointmentController
     {
     }
 
+    #[OA\Get(
+        path: '/api/v1/appointments',
+        tags: ['Appointments'],
+        summary: 'List appointments',
+        operationId: 'appointmentsList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(name: 'perPage', in: 'query', schema: new OA\Schema(type: 'integer', minimum: 1, maximum: 100, default: 20)),
+            new OA\Parameter(name: 'sort', in: 'query', schema: new OA\Schema(type: 'string', enum: ['appointment_date', 'time', 'student', 'status'])),
+            new OA\Parameter(name: 'order', in: 'query', schema: new OA\Schema(type: 'string', enum: ['asc', 'desc'])),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of appointments', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function list(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -31,6 +50,33 @@ class AppointmentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/appointments',
+        tags: ['Appointments'],
+        summary: 'Create an appointment',
+        operationId: 'appointmentsCreate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'appointment_date', 'start_time'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'appointment_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'start_time', type: 'string', example: '10:30'),
+                    new OA\Property(property: 'end_time', type: 'string', nullable: true, example: '11:00'),
+                    new OA\Property(property: 'type', type: 'string', maxLength: 100, nullable: true),
+                    new OA\Property(property: 'description', type: 'string', maxLength: 1000, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Appointment created', content: new OA\JsonContent(ref: '#/components/schemas/Appointment')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function create(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -97,6 +143,68 @@ class AppointmentController
         return $response->withStatus(201)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Put(
+        path: '/api/v1/appointments/{id}',
+        tags: ['Appointments'],
+        summary: 'Update an appointment',
+        operationId: 'appointmentsUpdate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'appointment_date', type: 'string', format: 'date', nullable: true),
+                    new OA\Property(property: 'start_time', type: 'string', nullable: true, example: '10:30'),
+                    new OA\Property(property: 'end_time', type: 'string', nullable: true, example: '11:00'),
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'confirmed', 'completed', 'cancelled', 'canceled', 'absent', 'done', 'scheduled', 'accepted', 'rejected'], nullable: true),
+                    new OA\Property(property: 'type', type: 'string', maxLength: 100, nullable: true),
+                    new OA\Property(property: 'description', type: 'string', maxLength: 1000, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Appointment updated', content: new OA\JsonContent(ref: '#/components/schemas/Appointment')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    #[OA\Patch(
+        path: '/api/v1/appointments/{id}',
+        tags: ['Appointments'],
+        summary: 'Partially update an appointment',
+        operationId: 'appointmentsUpdatePatch',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'appointment_date', type: 'string', format: 'date', nullable: true),
+                    new OA\Property(property: 'start_time', type: 'string', nullable: true, example: '10:30'),
+                    new OA\Property(property: 'end_time', type: 'string', nullable: true, example: '11:00'),
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'confirmed', 'completed', 'cancelled', 'canceled', 'absent', 'done', 'scheduled', 'accepted', 'rejected'], nullable: true),
+                    new OA\Property(property: 'type', type: 'string', maxLength: 100, nullable: true),
+                    new OA\Property(property: 'description', type: 'string', maxLength: 1000, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Appointment updated', content: new OA\JsonContent(ref: '#/components/schemas/Appointment')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function update(Request $request, Response $response, array $args): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -185,6 +293,32 @@ class AppointmentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Put(
+        path: '/api/v1/appointments/{id}/status',
+        tags: ['Appointments'],
+        summary: 'Update an appointment status',
+        operationId: 'appointmentsUpdateStatus',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['status'],
+                properties: [
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'confirmed', 'completed', 'cancelled', 'canceled', 'absent', 'done', 'scheduled']),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Appointment status updated', content: new OA\JsonContent(ref: '#/components/schemas/Appointment')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function updateStatus(Request $request, Response $response, array $args): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -234,6 +368,22 @@ class AppointmentController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Delete(
+        path: '/api/v1/appointments/{id}',
+        tags: ['Appointments'],
+        summary: 'Delete an appointment',
+        operationId: 'appointmentsDelete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Appointment deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {
@@ -263,6 +413,23 @@ class AppointmentController
     /**
      * GET /api/v1/appointments/sms/preview?week_date=YYYY-MM-DD (admin only)
      */
+    #[OA\Get(
+        path: '/api/v1/appointments/sms/preview',
+        tags: ['Appointments'],
+        summary: 'Preview weekly appointment reminder SMS',
+        operationId: 'appointmentsPreviewSms',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'week_date', in: 'query', required: true, schema: new OA\Schema(type: 'string', format: 'date')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'SMS preview for the week', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function previewSms(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -314,6 +481,36 @@ class AppointmentController
      * POST /api/v1/appointments/sms/send (admin only)
      * Body: { week_date, mode, student_ids?, operation_id? }
      */
+    #[OA\Post(
+        path: '/api/v1/appointments/sms/send',
+        tags: ['Appointments'],
+        summary: 'Send weekly appointment reminder SMS',
+        operationId: 'appointmentsSendSms',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['week_date', 'mode'],
+                properties: [
+                    new OA\Property(property: 'week_date', type: 'string', format: 'date'),
+                    new OA\Property(property: 'mode', type: 'string', enum: ['unsent', 'failed', 'changed'], default: 'unsent'),
+                    new OA\Property(property: 'student_ids', type: 'array', items: new OA\Items(type: 'integer'), nullable: true),
+                    new OA\Property(property: 'operation_id', type: 'string', nullable: true),
+                    new OA\Property(property: 'body_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'save_pattern', type: 'boolean', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'SMS dispatch summary', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 409, description: 'A send for this week or operation is already in progress', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function sendSms(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');
@@ -408,6 +605,27 @@ class AppointmentController
     /**
      * GET /api/v1/appointments/sms/log?week_date=&student_id=&status=&page=&per_page= (admin only)
      */
+    #[OA\Get(
+        path: '/api/v1/appointments/sms/log',
+        tags: ['Appointments'],
+        summary: 'List appointment SMS logs',
+        operationId: 'appointmentsSmsLog',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'week_date', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'student_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'status', in: 'query', schema: new OA\Schema(type: 'string', enum: ['sent', 'failed', 'skipped_no_phone'])),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of SMS logs', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function smsLog(Request $request, Response $response): Response
     {
         $params  = $request->getQueryParams();

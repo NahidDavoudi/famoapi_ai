@@ -6,6 +6,7 @@ namespace App\Modules\Tuition;
 
 use App\Core\ApiException;
 use App\Core\ResponseHelper;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -60,6 +61,25 @@ class TuitionController
     /**
      * 1) GET /api/v1/tuition/term-suggestions?within_days=7&search=&page=&per_page=
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/term-suggestions',
+        tags: ['Tuition'],
+        summary: 'Suggest the next tuition term for active subscriptions',
+        operationId: 'tuitionTermSuggestions',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'within_days', in: 'query', schema: new OA\Schema(type: 'integer', minimum: 0, maximum: 365, default: 7)),
+            new OA\Parameter(name: 'search', in: 'query', schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of suggested terms', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function termSuggestions(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -81,6 +101,45 @@ class TuitionController
     /**
      * 2) POST /api/v1/tuition/terms/bulk
      */
+    #[OA\Post(
+        path: '/api/v1/tuition/terms/bulk',
+        tags: ['Tuition'],
+        summary: 'Create multiple tuition terms in one request',
+        operationId: 'tuitionCreateTermsBulk',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['items'],
+                properties: [
+                    new OA\Property(
+                        property: 'items',
+                        type: 'array',
+                        items: new OA\Items(
+                            type: 'object',
+                            required: ['subscription_id', 'term_number', 'start_date', 'amount'],
+                            properties: [
+                                new OA\Property(property: 'subscription_id', type: 'integer'),
+                                new OA\Property(property: 'term_number', type: 'integer'),
+                                new OA\Property(property: 'start_date', type: 'string', format: 'date'),
+                                new OA\Property(property: 'due_date', type: 'string', format: 'date', nullable: true),
+                                new OA\Property(property: 'amount', type: 'integer', minimum: 0),
+                                new OA\Property(property: 'reason', type: 'string', maxLength: 500, nullable: true),
+                            ]
+                        )
+                    ),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Terms created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 200, description: 'Nothing created (all items skipped)', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function createTermsBulk(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody();
@@ -100,6 +159,33 @@ class TuitionController
     /**
      * 3) GET /api/v1/tuition/terms
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/terms',
+        tags: ['Tuition'],
+        summary: 'List tuition terms',
+        operationId: 'tuitionListTerms',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'subscription_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'settlement', in: 'query', schema: new OA\Schema(type: 'string', enum: ['paid', 'partial', 'unpaid', 'exempt'])),
+            new OA\Parameter(name: 'overdue', in: 'query', schema: new OA\Schema(type: 'boolean')),
+            new OA\Parameter(name: 'due_from', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'due_to', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'status', in: 'query', schema: new OA\Schema(type: 'string', enum: ['open', 'closed', 'cancelled'])),
+            new OA\Parameter(name: 'search', in: 'query', schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'sort', in: 'query', schema: new OA\Schema(type: 'string', enum: ['id', 'due_date', 'start_date', 'end_date', 'amount', 'term_number', 'created_at'], default: 'due_date')),
+            new OA\Parameter(name: 'order', in: 'query', schema: new OA\Schema(type: 'string', enum: ['asc', 'desc'], default: 'desc')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of tuition terms', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function listTerms(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -130,6 +216,29 @@ class TuitionController
     /**
      * GET /api/v1/tuition/summary
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/summary',
+        tags: ['Tuition'],
+        summary: 'Aggregate tuition totals across the filtered term set',
+        operationId: 'tuitionSummary',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'subscription_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'settlement', in: 'query', schema: new OA\Schema(type: 'string', enum: ['paid', 'partial', 'unpaid', 'exempt'])),
+            new OA\Parameter(name: 'overdue', in: 'query', schema: new OA\Schema(type: 'boolean')),
+            new OA\Parameter(name: 'due_from', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'due_to', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'status', in: 'query', schema: new OA\Schema(type: 'string', enum: ['open', 'closed', 'cancelled'])),
+            new OA\Parameter(name: 'search', in: 'query', schema: new OA\Schema(type: 'string')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Tuition totals for the filtered set', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function summary(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -155,6 +264,22 @@ class TuitionController
     /**
      * 4) GET /api/v1/tuition/terms/{id}
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/terms/{id}',
+        tags: ['Tuition'],
+        summary: 'Get a single tuition term with its payments',
+        operationId: 'tuitionGetTerm',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The tuition term', content: new OA\JsonContent(ref: '#/components/schemas/TuitionTerm')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function getTerm(Request $request, Response $response, array $args): Response
     {
         $termId = (int) ($args['id'] ?? 0);
@@ -169,6 +294,36 @@ class TuitionController
     /**
      * 5) PATCH /api/v1/tuition/terms/{id}
      */
+    #[OA\Patch(
+        path: '/api/v1/tuition/terms/{id}',
+        tags: ['Tuition'],
+        summary: 'Update a tuition term',
+        operationId: 'tuitionUpdateTerm',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'amount', type: 'integer', minimum: 0, nullable: true),
+                    new OA\Property(property: 'start_date', type: 'string', format: 'date', nullable: true),
+                    new OA\Property(property: 'due_date', type: 'string', format: 'date', nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['cancelled', 'closed'], nullable: true),
+                    new OA\Property(property: 'set_as_default', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'reason', type: 'string', maxLength: 500, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'The updated tuition term', content: new OA\JsonContent(ref: '#/components/schemas/TuitionTerm')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function updateTerm(Request $request, Response $response, array $args): Response
     {
         $termId = (int) ($args['id'] ?? 0);
@@ -188,6 +343,39 @@ class TuitionController
     /**
      * 6) POST /api/v1/tuition/terms/{id}/payments
      */
+    #[OA\Post(
+        path: '/api/v1/tuition/terms/{id}/payments',
+        tags: ['Tuition'],
+        summary: 'Record a payment against a tuition term',
+        operationId: 'tuitionRecordPayment',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['amount', 'paid_on', 'method', 'client_uuid'],
+                properties: [
+                    new OA\Property(property: 'amount', type: 'integer', minimum: 1),
+                    new OA\Property(property: 'paid_on', type: 'string', format: 'date'),
+                    new OA\Property(property: 'method', type: 'string', enum: ['cash', 'card_transfer', 'gateway']),
+                    new OA\Property(property: 'client_uuid', type: 'string', maxLength: 36),
+                    new OA\Property(property: 'reference', type: 'string', maxLength: 100, nullable: true),
+                    new OA\Property(property: 'note', type: 'string', maxLength: 500, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Payment recorded', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 200, description: 'Payment already recorded for this client_uuid', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'client_uuid already used for another term', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function recordPayment(Request $request, Response $response, array $args): Response
     {
         $termId = (int) ($args['id'] ?? 0);
@@ -208,6 +396,33 @@ class TuitionController
     /**
      * 7) POST /api/v1/tuition/payments/{id}/reverse
      */
+    #[OA\Post(
+        path: '/api/v1/tuition/payments/{id}/reverse',
+        tags: ['Tuition'],
+        summary: 'Reverse a recorded payment',
+        operationId: 'tuitionReversePayment',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['reason'],
+                properties: [
+                    new OA\Property(property: 'reason', type: 'string', maxLength: 500),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'The reversal entry', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Payment was already reversed', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function reversePayment(Request $request, Response $response, array $args): Response
     {
         $paymentId = (int) ($args['id'] ?? 0);
@@ -227,6 +442,22 @@ class TuitionController
     /**
      * 8) GET /api/v1/tuition/students/{student_id}/statement
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/students/{student_id}/statement',
+        tags: ['Tuition'],
+        summary: 'Get a student tuition statement',
+        operationId: 'tuitionStudentStatement',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The student tuition statement', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function studentStatement(Request $request, Response $response, array $args): Response
     {
         $studentId = (int) ($args['student_id'] ?? 0);
@@ -241,6 +472,28 @@ class TuitionController
     /**
      * 9) GET /api/v1/tuition/audit-log
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/audit-log',
+        tags: ['Tuition'],
+        summary: 'List tuition audit-log entries',
+        operationId: 'tuitionAuditLog',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'entity_type', in: 'query', schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'entity_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'actor_user_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'from', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'to', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of audit-log entries', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function auditLog(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -266,6 +519,32 @@ class TuitionController
     /**
      * 10) GET /api/v1/tuition/export?format=xlsx|csv&<same filters as listTerms>
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/export',
+        tags: ['Tuition'],
+        summary: 'Export tuition terms as CSV or XLSX',
+        operationId: 'tuitionExport',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'format', in: 'query', schema: new OA\Schema(type: 'string', enum: ['csv', 'xlsx'], default: 'csv')),
+            new OA\Parameter(name: 'student_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'subscription_id', in: 'query', schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'settlement', in: 'query', schema: new OA\Schema(type: 'string', enum: ['paid', 'partial', 'unpaid', 'exempt'])),
+            new OA\Parameter(name: 'overdue', in: 'query', schema: new OA\Schema(type: 'boolean')),
+            new OA\Parameter(name: 'due_from', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'due_to', in: 'query', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'status', in: 'query', schema: new OA\Schema(type: 'string', enum: ['open', 'closed', 'cancelled'])),
+            new OA\Parameter(name: 'search', in: 'query', schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'sort', in: 'query', schema: new OA\Schema(type: 'string', enum: ['id', 'due_date', 'start_date', 'end_date', 'amount', 'term_number', 'created_at'], default: 'due_date')),
+            new OA\Parameter(name: 'order', in: 'query', schema: new OA\Schema(type: 'string', enum: ['asc', 'desc'], default: 'desc')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The exported CSV or XLSX file', content: new OA\MediaType(mediaType: 'application/octet-stream', schema: new OA\Schema(type: 'string', format: 'binary'))),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function export(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -301,6 +580,22 @@ class TuitionController
     /**
      * 11) GET /api/v1/tuition/payments/{id}/receipt
      */
+    #[OA\Get(
+        path: '/api/v1/tuition/payments/{id}/receipt',
+        tags: ['Tuition'],
+        summary: 'Get a payment receipt',
+        operationId: 'tuitionPaymentReceipt',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The payment receipt', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function paymentReceipt(Request $request, Response $response, array $args): Response
     {
         $paymentId = (int) ($args['id'] ?? 0);

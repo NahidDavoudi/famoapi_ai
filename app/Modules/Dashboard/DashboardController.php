@@ -3,11 +3,25 @@
 namespace App\Modules\Dashboard;
 
 use App\Core\Database;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
 class DashboardController
 {
+    #[OA\Get(
+        path: '/api/v1/dashboard/stats',
+        tags: ['Dashboard'],
+        summary: 'Dashboard summary statistics',
+        operationId: 'dashboardStats',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Dashboard statistics', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function stats(Request $request, Response $response): Response
     {
         $db = Database::getConnection();

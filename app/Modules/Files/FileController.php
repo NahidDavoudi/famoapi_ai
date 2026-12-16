@@ -3,6 +3,7 @@
 namespace App\Modules\Files;
 
 use App\Core\StudentScope;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -12,6 +13,24 @@ class FileController
     {
     }
 
+    #[OA\Get(
+        path: '/api/v1/files',
+        tags: ['Files'],
+        summary: 'List files (optionally scoped to a student)',
+        operationId: 'filesList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(name: 'perPage', in: 'query', required: false, schema: new OA\Schema(type: 'integer', minimum: 1, maximum: 100, default: 20)),
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated files', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function list(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -33,6 +52,38 @@ class FileController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/files/upload',
+        tags: ['Files'],
+        summary: 'Upload a file for a student',
+        description: 'Multipart upload. The file is stored under the student and recorded in `files`.',
+        operationId: 'filesUpload',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\MediaType(
+                mediaType: 'multipart/form-data',
+                schema: new OA\Schema(
+                    required: ['file', 'student_id'],
+                    properties: [
+                        new OA\Property(property: 'file', type: 'string', format: 'binary'),
+                        new OA\Property(property: 'student_id', type: 'integer'),
+                        new OA\Property(property: 'description', type: 'string', nullable: true),
+                        new OA\Property(property: 'exam_date', type: 'string', format: 'date', nullable: true),
+                    ]
+                )
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'File uploaded', content: new OA\JsonContent(ref: '#/components/schemas/File')),
+            new OA\Response(response: 400, description: 'Upload failed', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function upload(Request $request, Response $response): Response
     {
         $uploadedFiles = $request->getUploadedFiles();
@@ -101,6 +152,24 @@ class FileController
         return $response->withStatus(201)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Get(
+        path: '/api/v1/files/{id}/download',
+        tags: ['Files'],
+        summary: 'Download a stored file',
+        operationId: 'filesDownload',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Raw file bytes', content: new OA\MediaType(mediaType: 'application/octet-stream', schema: new OA\Schema(type: 'string', format: 'binary'))),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function download(Request $request, Response $response, array $args): Response
     {
         try {
@@ -130,6 +199,23 @@ class FileController
             ->withHeader('Cache-Control', 'private, no-store');
     }
 
+    #[OA\Delete(
+        path: '/api/v1/files/{id}',
+        tags: ['Files'],
+        summary: 'Delete a stored file',
+        operationId: 'filesDelete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'File deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {

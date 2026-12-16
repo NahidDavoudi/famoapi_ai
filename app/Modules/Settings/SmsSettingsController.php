@@ -6,6 +6,7 @@ namespace App\Modules\Settings;
 
 use App\Core\ApiException;
 use App\Core\SmsPatternSettings;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -22,6 +23,19 @@ class SmsSettingsController
         'MELIPAYAMAK_EXAM_BODY_ID'   => SmsPatternSettings::KEY_EXAM_RESULT,
     ];
 
+    #[OA\Get(
+        path: '/api/v1/admin/sms/patterns',
+        tags: ['Settings'],
+        summary: 'Get SMS pattern settings',
+        operationId: 'settingsGetSmsPatterns',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'SMS pattern settings', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getPatterns(Request $request, Response $response): Response
     {
         $data = SmsPatternSettings::getAll();
@@ -36,6 +50,62 @@ class SmsSettingsController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Put(
+        path: '/api/v1/admin/sms/patterns',
+        tags: ['Settings'],
+        summary: 'Update SMS pattern settings',
+        operationId: 'settingsUpdateSmsPatterns',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'pattern_key', type: 'string', enum: ['auth_2fa', 'appointment_reminder', 'exam_result'], nullable: true),
+                    new OA\Property(property: 'body_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'pattern_text', type: 'string', nullable: true),
+                    new OA\Property(property: 'patterns', type: 'object', nullable: true),
+                    new OA\Property(property: 'auth_body_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'appointment_body_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'exam_body_id', type: 'integer', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'SMS pattern settings updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    #[OA\Patch(
+        path: '/api/v1/admin/sms/patterns',
+        tags: ['Settings'],
+        summary: 'Update SMS pattern settings (partial)',
+        operationId: 'settingsUpdateSmsPatternsPatch',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'pattern_key', type: 'string', enum: ['auth_2fa', 'appointment_reminder', 'exam_result'], nullable: true),
+                    new OA\Property(property: 'body_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'pattern_text', type: 'string', nullable: true),
+                    new OA\Property(property: 'patterns', type: 'object', nullable: true),
+                    new OA\Property(property: 'auth_body_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'appointment_body_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'exam_body_id', type: 'integer', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'SMS pattern settings updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function updatePatterns(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');

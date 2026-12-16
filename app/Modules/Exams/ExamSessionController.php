@@ -6,6 +6,7 @@ namespace App\Modules\Exams;
 
 use App\Core\ApiException;
 use App\Core\ResponseHelper;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -24,6 +25,28 @@ final class ExamSessionController
     /**
      * GET /api/v1/admin/lernito/shelves
      */
+    #[OA\Get(
+        path: '/api/v1/admin/lernito/shelves',
+        tags: ['ExamSessions'],
+        summary: 'List Lernito shelves',
+        operationId: 'examSessionsListShelves',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'account', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'q', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'active_only', in: 'query', required: false, schema: new OA\Schema(type: 'boolean')),
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'sort', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Lernito shelves', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function listShelves(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -49,6 +72,23 @@ final class ExamSessionController
     /**
      * GET /api/v1/students/{id}/shelves
      */
+    #[OA\Get(
+        path: '/api/v1/students/{id}/shelves',
+        tags: ['ExamSessions'],
+        summary: 'List the Lernito shelves assigned to a student',
+        operationId: 'examSessionsListStudentShelves',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Assigned shelves', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function listStudentShelves(Request $request, Response $response, array $args): Response
     {
         $studentId = (int) ($args['id'] ?? 0);
@@ -63,6 +103,34 @@ final class ExamSessionController
     /**
      * POST /api/v1/students/{id}/shelves
      */
+    #[OA\Post(
+        path: '/api/v1/students/{id}/shelves',
+        tags: ['ExamSessions'],
+        summary: 'Assign a Lernito shelf to a student',
+        operationId: 'examSessionsAssignStudentShelf',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['shelf_id'],
+                properties: [
+                    new OA\Property(property: 'shelf_id', type: 'integer'),
+                    new OA\Property(property: 'notes', type: 'string', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Shelf assigned', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function assignStudentShelf(Request $request, Response $response, array $args): Response
     {
         $studentId = (int) ($args['id'] ?? 0);
@@ -87,6 +155,24 @@ final class ExamSessionController
     /**
      * DELETE /api/v1/students/{id}/shelves/{shelfId}
      */
+    #[OA\Delete(
+        path: '/api/v1/students/{id}/shelves/{shelfId}',
+        tags: ['ExamSessions'],
+        summary: 'Unassign a Lernito shelf from a student',
+        operationId: 'examSessionsUnassignStudentShelf',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'shelfId', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Shelf unassigned', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function unassignStudentShelf(Request $request, Response $response, array $args): Response
     {
         $studentId = (int) ($args['id'] ?? 0);
@@ -103,6 +189,26 @@ final class ExamSessionController
     /**
      * GET /api/v1/exam-sessions
      */
+    #[OA\Get(
+        path: '/api/v1/exam-sessions',
+        tags: ['ExamSessions'],
+        summary: 'List exam sessions',
+        operationId: 'examSessionsListSessions',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'exam_date', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'shelf_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Exam sessions', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function listSessions(Request $request, Response $response): Response
     {
         $q = $request->getQueryParams();
@@ -121,6 +227,32 @@ final class ExamSessionController
     /**
      * POST /api/v1/exam-sessions
      */
+    #[OA\Post(
+        path: '/api/v1/exam-sessions',
+        tags: ['ExamSessions'],
+        summary: 'Create or get an exam session for a student and shelf',
+        operationId: 'examSessionsCreateSession',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'shelf_id', 'exam_date'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'shelf_id', type: 'integer'),
+                    new OA\Property(property: 'exam_date', type: 'string', format: 'date'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Existing exam session', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 201, description: 'Exam session created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function createSession(Request $request, Response $response): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
@@ -152,6 +284,23 @@ final class ExamSessionController
     /**
      * GET /api/v1/exam-sessions/{id}
      */
+    #[OA\Get(
+        path: '/api/v1/exam-sessions/{id}',
+        tags: ['ExamSessions'],
+        summary: 'Get a single exam session',
+        operationId: 'examSessionsGetSession',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The exam session', content: new OA\JsonContent(ref: '#/components/schemas/ExamSession')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getSession(Request $request, Response $response, array $args): Response
     {
         $sessionId = (int) ($args['id'] ?? 0);
@@ -166,6 +315,33 @@ final class ExamSessionController
     /**
      * PUT /api/v1/exam-sessions/{id}/topics
      */
+    #[OA\Put(
+        path: '/api/v1/exam-sessions/{id}/topics',
+        tags: ['ExamSessions'],
+        summary: 'Update the topics of an exam session',
+        operationId: 'examSessionsUpdateTopics',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['topics'],
+                properties: [
+                    new OA\Property(property: 'topics', type: 'array', items: new OA\Items(type: 'object')),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Session topics updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function updateTopics(Request $request, Response $response, array $args): Response
     {
         $sessionId = (int) ($args['id'] ?? 0);
@@ -187,6 +363,23 @@ final class ExamSessionController
     /**
      * POST /api/v1/exam-sessions/{id}/recalculate
      */
+    #[OA\Post(
+        path: '/api/v1/exam-sessions/{id}/recalculate',
+        tags: ['ExamSessions'],
+        summary: 'Recalculate the topics of an exam session',
+        operationId: 'examSessionsRecalculateTopics',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Topics recalculated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function recalculateTopics(Request $request, Response $response, array $args): Response
     {
         $sessionId = (int) ($args['id'] ?? 0);

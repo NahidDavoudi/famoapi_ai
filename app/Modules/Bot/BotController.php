@@ -7,6 +7,7 @@ use App\Core\ResponseHelper;
 use App\Modules\Auth\User;
 use App\Modules\Students\Student;
 use App\Modules\Students\StudentService;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use App\Core\Logger;
@@ -15,6 +16,18 @@ class BotController
 {
     private const MAJORS = ['راهنمایی', 'تجربی', 'ریاضی', 'انسانی'];
 
+    #[OA\Get(
+        path: '/api/v1/bot/ping',
+        tags: ['Bot'],
+        summary: 'Bot gateway health check',
+        operationId: 'botPing',
+        security: [['botKey' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Service is reachable', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/BotUnauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/BotForbidden'),
+        ]
+    )]
     public function ping(Request $request, Response $response): Response
     {
         return ResponseHelper::json($response, [
@@ -25,6 +38,22 @@ class BotController
         ]);
     }
 
+    #[OA\Get(
+        path: '/api/v1/bot/me',
+        tags: ['Bot'],
+        summary: 'Resolve the acting bot account',
+        operationId: 'botMe',
+        security: [['botKey' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/BotRole'),
+            new OA\Parameter(ref: '#/components/parameters/BotAccountId'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The resolved actor', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/BotUnauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/BotForbidden'),
+        ]
+    )]
     public function me(Request $request, Response $response): Response
     {
         /** @var array $actor */
@@ -60,6 +89,29 @@ class BotController
     }
 
     /** POST /bot/resolve */
+    #[OA\Post(
+        path: '/api/v1/bot/resolve',
+        tags: ['Bot'],
+        summary: 'Resolve a chat to its linked account',
+        operationId: 'botResolve',
+        security: [['botKey' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['chat_id'],
+                properties: [
+                    new OA\Property(property: 'chat_id', type: 'integer'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'The linked account for the chat', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/BotUnauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/BotForbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function resolve(Request $request, Response $response): Response
     {
         $chatId = $this->chatId($this->body($request));
@@ -82,6 +134,30 @@ class BotController
     }
 
     /** POST /bot/link-phone */
+    #[OA\Post(
+        path: '/api/v1/bot/link-phone',
+        tags: ['Bot'],
+        summary: 'Link a chat to an account by phone number',
+        operationId: 'botLinkPhone',
+        security: [['botKey' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['chat_id', 'phone'],
+                properties: [
+                    new OA\Property(property: 'chat_id', type: 'integer'),
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'The matched account, or `user: null` when no account has that phone', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/BotUnauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/BotForbidden'),
+            new OA\Response(response: 409, description: 'The chat or the account is already linked elsewhere', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function linkPhone(Request $request, Response $response): Response
     {
         $body   = $this->body($request);
@@ -121,6 +197,35 @@ class BotController
     }
 
     /** POST /bot/register */
+    #[OA\Post(
+        path: '/api/v1/bot/register',
+        tags: ['Bot'],
+        summary: 'Self-register a student through the bot and link the chat',
+        operationId: 'botRegister',
+        security: [['botKey' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['chat_id', 'phone', 'full_name', 'grade', 'major'],
+                properties: [
+                    new OA\Property(property: 'chat_id', type: 'integer'),
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'full_name', type: 'string'),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                    new OA\Property(property: 'major', type: 'string', enum: ['راهنمایی', 'تجربی', 'ریاضی', 'انسانی']),
+                    new OA\Property(property: 'national_id', type: 'string', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'The newly created and linked account', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/BotUnauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/BotForbidden'),
+            new OA\Response(response: 409, description: 'The phone or the chat is already registered', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 500, ref: '#/components/responses/ServerError'),
+        ]
+    )]
     public function register(Request $request, Response $response): Response
     {
         $body     = $this->body($request);

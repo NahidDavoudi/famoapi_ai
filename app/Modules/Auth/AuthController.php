@@ -10,6 +10,7 @@ use App\Core\RateLimitedException;
 use App\Core\RateLimiter;
 use App\Core\TrustedDevice;
 use App\Core\Validator;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -19,6 +20,31 @@ class AuthController
     {
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/login',
+        tags: ['Auth'],
+        summary: 'Log in with username and password',
+        description: 'Returns a JWT, or a 2FA challenge (202) when two-factor auth is required. Admins must complete 2FA before their token is usable.',
+        operationId: 'authLogin',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['username', 'password'],
+                properties: [
+                    new OA\Property(property: 'username', type: 'string', example: 'admin'),
+                    new OA\Property(property: 'password', type: 'string', format: 'password'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Authenticated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 202, description: '2FA challenge required', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function login(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -125,6 +151,31 @@ class AuthController
         return is_string($token) ? AuthCookie::issue($response, $request, $token) : $response;
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/verify-2fa',
+        tags: ['Auth'],
+        summary: 'Verify a two-factor authentication code',
+        operationId: 'authVerify2fa',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['user_id', 'code'],
+                properties: [
+                    new OA\Property(property: 'user_id', type: 'integer'),
+                    new OA\Property(property: 'code', type: 'string', example: '123456'),
+                    new OA\Property(property: 'challenge_token', type: 'string', nullable: true),
+                    new OA\Property(property: 'method', type: 'string', enum: ['sms', 'email', 'totp'], nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Verified; JWT returned', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function verify2fa(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -267,6 +318,29 @@ class AuthController
         return $response;
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/2fa/resend',
+        tags: ['Auth'],
+        summary: 'Resend the admin 2FA code on the active channel',
+        operationId: 'authResend2fa',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['user_id', 'challenge_token'],
+                properties: [
+                    new OA\Property(property: 'user_id', type: 'integer'),
+                    new OA\Property(property: 'challenge_token', type: 'string'),
+                    new OA\Property(property: 'channel', type: 'string', enum: ['sms', 'email', 'totp'], nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Code re-sent', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function resend2fa(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -329,6 +403,29 @@ class AuthController
         return $response->withStatus(200)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/2fa/switch-channel',
+        tags: ['Auth'],
+        summary: 'Switch the active admin 2FA channel during login',
+        operationId: 'authSwitch2faChannel',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['user_id', 'challenge_token', 'channel'],
+                properties: [
+                    new OA\Property(property: 'user_id', type: 'integer'),
+                    new OA\Property(property: 'challenge_token', type: 'string'),
+                    new OA\Property(property: 'channel', type: 'string', enum: ['sms', 'email', 'totp']),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Channel switched', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function switch2faChannel(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -388,6 +485,28 @@ class AuthController
         return $response->withStatus(200)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/password/forgot',
+        tags: ['Auth'],
+        summary: 'Request a password-reset OTP by SMS',
+        operationId: 'authForgotPassword',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['phone'],
+                properties: [
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'username', type: 'string', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Uniform response (never reveals whether the account exists)', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function forgotPassword(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -441,6 +560,29 @@ class AuthController
         return $response->withStatus(200)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/password/verify',
+        tags: ['Auth'],
+        summary: 'Verify a password-reset OTP and obtain a reset token',
+        operationId: 'authVerifyPasswordReset',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['phone', 'code'],
+                properties: [
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'code', type: 'string', example: '123456'),
+                    new OA\Property(property: 'username', type: 'string', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Short-lived reset token issued', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function verifyPasswordReset(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -500,6 +642,28 @@ class AuthController
         return $response->withStatus(200)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/password/reset',
+        tags: ['Auth'],
+        summary: 'Consume a reset token and set a new password',
+        operationId: 'authResetPassword',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['token', 'new_password'],
+                properties: [
+                    new OA\Property(property: 'token', type: 'string'),
+                    new OA\Property(property: 'new_password', type: 'string', format: 'password'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Password updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function resetPassword(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -553,6 +717,31 @@ class AuthController
         return $response->withStatus(200)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/register',
+        tags: ['Auth'],
+        summary: 'Self-register a student account',
+        operationId: 'authRegister',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['phone', 'password', 'nationalId', 'grade', 'field', 'name'],
+                properties: [
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'password', type: 'string', format: 'password'),
+                    new OA\Property(property: 'nationalId', type: 'string'),
+                    new OA\Property(property: 'grade', type: 'integer', enum: [7, 8, 9, 10, 11, 12]),
+                    new OA\Property(property: 'field', type: 'string', enum: ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی']),
+                    new OA\Property(property: 'name', type: 'string'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Registered', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function register(Request $request, Response $response): Response
     {
         $body = $request->getParsedBody() ?? [];
@@ -621,6 +810,17 @@ class AuthController
         return is_string($token) ? AuthCookie::issue($response, $request, $token) : $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/auth/me',
+        tags: ['Auth'],
+        summary: 'Get the authenticated user',
+        operationId: 'authMe',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Current user profile', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+        ]
+    )]
     public function me(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');
@@ -649,6 +849,18 @@ class AuthController
         return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/logout',
+        tags: ['Auth'],
+        summary: 'Log out and clear the auth cookie',
+        description: 'Blacklists the active JWT and clears the `famo_jwt` cookie. Works for already-expired cookies too.',
+        operationId: 'authLogout',
+        security: [],
+        responses: [
+            new OA\Response(response: 200, description: 'Logged out', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function logout(Request $request, Response $response): Response
     {
         $authHeader = $request->getHeaderLine('Authorization');
@@ -669,6 +881,28 @@ class AuthController
         return AuthCookie::clear($response->withHeader('Content-Type', 'application/json; charset=utf-8'), $request);
     }
 
+    #[OA\Post(
+        path: '/api/v1/auth/change-password',
+        tags: ['Auth'],
+        summary: 'Change the authenticated user password',
+        operationId: 'authChangePassword',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['current_password', 'new_password'],
+                properties: [
+                    new OA\Property(property: 'current_password', type: 'string', format: 'password'),
+                    new OA\Property(property: 'new_password', type: 'string', format: 'password'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Password changed', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function changePassword(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');
@@ -734,6 +968,29 @@ class AuthController
         return is_string($token) ? AuthCookie::issue($response, $request, $token) : $response;
     }
 
+    #[OA\Put(
+        path: '/api/v1/auth/profile',
+        tags: ['Auth'],
+        summary: 'Update the authenticated user profile',
+        operationId: 'authUpdateProfile',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['full_name', 'phone'],
+                properties: [
+                    new OA\Property(property: 'full_name', type: 'string'),
+                    new OA\Property(property: 'phone', type: 'string', example: '09120000000'),
+                    new OA\Property(property: 'current_password', type: 'string', format: 'password', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Profile updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function updateProfile(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');

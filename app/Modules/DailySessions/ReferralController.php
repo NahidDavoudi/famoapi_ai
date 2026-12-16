@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\DailySessions;
 
 use App\Core\ApiException;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -14,6 +15,33 @@ class ReferralController
     {
     }
 
+    #[OA\Post(
+        path: '/api/v1/daily-sessions/{id}/referrals',
+        tags: ['Referrals'],
+        summary: 'Create a remedial referral from a daily session',
+        operationId: 'referralsCreate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, description: 'Daily session id.', schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['student_id', 'classroom_id'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer'),
+                    new OA\Property(property: 'classroom_id', type: 'integer'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Referral created', content: new OA\JsonContent(ref: '#/components/schemas/Referral')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function create(Request $request, Response $response, array $args): Response
     {
         $user = $request->getAttribute('user');
@@ -31,6 +59,22 @@ class ReferralController
         return $this->json($response, 201, true, $result);
     }
 
+    #[OA\Post(
+        path: '/api/v1/referrals/{id}/cancel',
+        tags: ['Referrals'],
+        summary: 'Cancel a pending referral',
+        operationId: 'referralsCancel',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Referral cancelled', content: new OA\JsonContent(ref: '#/components/schemas/Referral')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+        ]
+    )]
     public function cancel(Request $request, Response $response, array $args): Response
     {
         $user = $request->getAttribute('user');
@@ -44,6 +88,21 @@ class ReferralController
         return $this->json($response, 200, true, $result);
     }
 
+    #[OA\Get(
+        path: '/api/v1/teacher/referrals',
+        tags: ['Referrals'],
+        summary: 'List today\'s referrals for the authenticated teacher',
+        operationId: 'referralsTeacherList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'instructor_id', in: 'query', description: 'Admin only: restrict to a single instructor.', schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Referrals for today\'s session', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+        ]
+    )]
     public function teacherReferrals(Request $request, Response $response): Response
     {
         $user = $request->getAttribute('user');
@@ -58,6 +117,22 @@ class ReferralController
         return $this->json($response, 200, true, $result);
     }
 
+    #[OA\Post(
+        path: '/api/v1/referrals/{id}/start',
+        tags: ['Referrals'],
+        summary: 'Start an in-progress referral',
+        operationId: 'referralsStart',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Referral started', content: new OA\JsonContent(ref: '#/components/schemas/Referral')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+        ]
+    )]
     public function start(Request $request, Response $response, array $args): Response
     {
         $user = $request->getAttribute('user');
@@ -71,6 +146,22 @@ class ReferralController
         return $this->json($response, 200, true, $result);
     }
 
+    #[OA\Post(
+        path: '/api/v1/referrals/{id}/end',
+        tags: ['Referrals'],
+        summary: 'End an in-progress referral',
+        operationId: 'referralsEnd',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Referral completed', content: new OA\JsonContent(ref: '#/components/schemas/Referral')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+        ]
+    )]
     public function end(Request $request, Response $response, array $args): Response
     {
         $user = $request->getAttribute('user');

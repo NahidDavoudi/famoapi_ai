@@ -2,6 +2,7 @@
 
 namespace App\Modules\Blog;
 
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -14,6 +15,22 @@ class BlogController
         $this->service = new BlogService();
     }
 
+    #[OA\Get(
+        path: '/api/v1/public/blog/posts',
+        tags: ['Blog'],
+        summary: 'List published blog posts',
+        operationId: 'blogGetPosts',
+        security: [],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Published blog posts', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getPosts(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -50,6 +67,23 @@ class BlogController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/public/blog/categories/{category}/posts',
+        tags: ['Blog'],
+        summary: 'List published blog posts in a category',
+        operationId: 'blogGetPostsByCategory',
+        security: [],
+        parameters: [
+            new OA\Parameter(name: 'category', in: 'path', required: true, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Published blog posts in the category', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getPostsByCategory(Request $request, Response $response, array $args): Response
     {
         $params = $request->getQueryParams();
@@ -92,6 +126,22 @@ class BlogController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/public/blog/posts/{slug}',
+        tags: ['Blog'],
+        summary: 'Get a published blog post by slug',
+        operationId: 'blogGetPost',
+        security: [],
+        parameters: [
+            new OA\Parameter(name: 'slug', in: 'path', required: true, schema: new OA\Schema(type: 'string')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The blog post', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getPost(Request $request, Response $response, array $args): Response
     {
         $slug = isset($args['slug']) ? trim((string) $args['slug']) : '';
@@ -133,6 +183,30 @@ class BlogController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/public/blog/categories',
+        tags: ['Blog'],
+        summary: 'List public blog categories',
+        operationId: 'blogGetCategories',
+        security: [],
+        responses: [
+            new OA\Response(response: 200, description: 'Blog categories', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    #[OA\Get(
+        path: '/api/v1/blog/categories',
+        tags: ['Blog'],
+        summary: 'List blog categories (admin)',
+        operationId: 'blogGetCategoriesAdmin',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Blog categories', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getCategories(Request $request, Response $response): Response
     {
         $result = $this->service->getCategories();
@@ -146,6 +220,25 @@ class BlogController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/blog/posts',
+        tags: ['Blog'],
+        summary: 'List all blog posts (admin)',
+        operationId: 'blogGetAllPosts',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+            new OA\Parameter(name: 'sort', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['published_at', 'title', 'views', 'status'])),
+            new OA\Parameter(name: 'order', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['asc', 'desc'])),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'All blog posts', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getAllPosts(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -163,6 +256,23 @@ class BlogController
         return $response;
     }
 
+    #[OA\Get(
+        path: '/api/v1/blog/posts/{id}',
+        tags: ['Blog'],
+        summary: 'Get a blog post by id (admin)',
+        operationId: 'blogGetPostById',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The blog post', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function getPostById(Request $request, Response $response, array $args): Response
     {
         $id = (int) ($args['id'] ?? 0);
@@ -187,6 +297,35 @@ class BlogController
         return $response;
     }
 
+    #[OA\Post(
+        path: '/api/v1/blog/posts',
+        tags: ['Blog'],
+        summary: 'Create a blog post (admin)',
+        operationId: 'blogCreatePost',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['title'],
+                properties: [
+                    new OA\Property(property: 'title', type: 'string'),
+                    new OA\Property(property: 'slug', type: 'string', nullable: true),
+                    new OA\Property(property: 'content', type: 'string', nullable: true),
+                    new OA\Property(property: 'excerpt', type: 'string', nullable: true),
+                    new OA\Property(property: 'category', type: 'string', nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['draft', 'published'], nullable: true),
+                    new OA\Property(property: 'cover_image', type: 'string', nullable: true, description: 'Cover image URL or previously uploaded path.'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Blog post created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function createPost(Request $request, Response $response): Response
     {
         $data  = $request->getParsedBody() ?? [];
@@ -241,6 +380,38 @@ class BlogController
         }
     }
 
+    #[OA\Put(
+        path: '/api/v1/blog/posts/{id}',
+        tags: ['Blog'],
+        summary: 'Update a blog post (admin)',
+        operationId: 'blogUpdatePost',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'title', type: 'string', nullable: true),
+                    new OA\Property(property: 'slug', type: 'string', nullable: true),
+                    new OA\Property(property: 'content', type: 'string', nullable: true),
+                    new OA\Property(property: 'excerpt', type: 'string', nullable: true),
+                    new OA\Property(property: 'category', type: 'string', nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['draft', 'published'], nullable: true),
+                    new OA\Property(property: 'cover_image', type: 'string', nullable: true, description: 'Cover image URL or previously uploaded path.'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Blog post updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function updatePost(Request $request, Response $response, array $args): Response
     {
         $id    = (int) ($args['id'] ?? 0);
@@ -295,6 +466,23 @@ class BlogController
         }
     }
 
+    #[OA\Delete(
+        path: '/api/v1/blog/posts/{id}',
+        tags: ['Blog'],
+        summary: 'Delete a blog post (admin)',
+        operationId: 'blogDeletePost',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Blog post deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function deletePost(Request $request, Response $response, array $args): Response
     {
         $id = (int) ($args['id'] ?? 0);

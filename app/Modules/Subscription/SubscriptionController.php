@@ -6,6 +6,7 @@ use App\Core\ApiException;
 use App\Core\ResponseHelper;
 use App\Core\StudentScope;
 use App\Core\Validator;
+use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
@@ -19,6 +20,30 @@ class SubscriptionController
      * GET /api/v1/subscriptions
      * Staff/Admin can list all subscriptions with filters; students see only their own.
      */
+    #[OA\Get(
+        path: '/api/v1/subscriptions',
+        tags: ['Subscriptions'],
+        summary: 'List subscriptions',
+        description: 'Staff/admin can list all subscriptions with filters; students see only their own.',
+        operationId: 'subscriptionsList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(ref: '#/components/parameters/PageParam'),
+            new OA\Parameter(ref: '#/components/parameters/PerPageParam'),
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'course_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'status', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['pending', 'active', 'expired', 'cancelled', 'canceled', 'rejected'])),
+            new OA\Parameter(name: 'tuition_status', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['unpaid', 'paid', 'pending', 'exempt', 'partial'])),
+            new OA\Parameter(name: 'is_active', in: 'query', required: false, schema: new OA\Schema(type: 'integer', enum: [0, 1])),
+            new OA\Parameter(name: 'search', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of subscriptions', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function list(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -53,6 +78,22 @@ class SubscriptionController
      * GET /api/v1/subscriptions/me
      * Returns subscriptions for the currently authenticated student.
      */
+    #[OA\Get(
+        path: '/api/v1/subscriptions/me',
+        tags: ['Subscriptions'],
+        summary: 'List the authenticated student subscriptions',
+        operationId: 'subscriptionsMySubscriptions',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'only_active', in: 'query', required: false, schema: new OA\Schema(type: 'boolean')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Subscriptions of the current student', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function mySubscriptions(Request $request, Response $response): Response
     {
         $params = $request->getQueryParams();
@@ -72,6 +113,25 @@ class SubscriptionController
      * GET /api/v1/students/{id}/subscriptions
      * Returns all subscriptions for a specific student (student self-scope enforced).
      */
+    #[OA\Get(
+        path: '/api/v1/students/{id}/subscriptions',
+        tags: ['Subscriptions'],
+        summary: 'List a student subscriptions',
+        description: 'Returns all subscriptions for a specific student (student self-scope enforced).',
+        operationId: 'subscriptionsStudentSubscriptions',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'only_active', in: 'query', required: false, schema: new OA\Schema(type: 'boolean')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Subscriptions of the student', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function studentSubscriptions(Request $request, Response $response, array $args): Response
     {
         $params = $request->getQueryParams();
@@ -90,6 +150,22 @@ class SubscriptionController
     /**
      * GET /api/v1/subscriptions/{id}
      */
+    #[OA\Get(
+        path: '/api/v1/subscriptions/{id}',
+        tags: ['Subscriptions'],
+        summary: 'Get a single subscription',
+        operationId: 'subscriptionsGet',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'The subscription', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+        ]
+    )]
     public function get(Request $request, Response $response, array $args): Response
     {
         try {
@@ -110,6 +186,43 @@ class SubscriptionController
      * POST /api/v1/courses/{id}/enroll
      * Student enrolls directly into a specific course (or staff enrolls a student).
      */
+    #[OA\Post(
+        path: '/api/v1/courses/{id}/enroll',
+        tags: ['Subscriptions'],
+        summary: 'Enroll in a course',
+        description: 'Student enrolls directly into a specific course (or staff enrolls a student). The course id comes from the path.',
+        operationId: 'subscriptionsEnrollCourse',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'note', type: 'string', maxLength: 1000, nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'active', 'expired', 'cancelled', 'canceled', 'rejected'], nullable: true),
+                    new OA\Property(property: 'is_active', type: 'integer', enum: [0, 1], nullable: true),
+                    new OA\Property(property: 'tuition_status', type: 'string', enum: ['unpaid', 'paid', 'pending', 'exempt', 'partial'], nullable: true),
+                    new OA\Property(property: 'tuition_due_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'last_payment_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'tuition_notes', type: 'string', maxLength: 1000, nullable: true),
+                    new OA\Property(property: 'started_at', type: 'string', nullable: true),
+                    new OA\Property(property: 'end_at', type: 'string', nullable: true),
+                    new OA\Property(property: 'monthly_fee', type: 'integer', minimum: 0, nullable: true),
+                    new OA\Property(property: 'fee_change_reason', type: 'string', maxLength: 500, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Enrollment created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function enrollCourse(Request $request, Response $response, array $args): Response
     {
         $courseId = (int) $args['id'];
@@ -125,6 +238,42 @@ class SubscriptionController
      * Students can subscribe themselves (status = 'pending'); staff/admin can create for any student.
      * Only admin can set monthly_fee (required, explicit integer >= 0; supporter sending monthly_fee -> 403).
      */
+    #[OA\Post(
+        path: '/api/v1/subscriptions',
+        tags: ['Subscriptions'],
+        summary: 'Create a subscription',
+        description: 'Students can subscribe themselves (status = pending); staff/admin can create for any student. Only admin may set monthly_fee.',
+        operationId: 'subscriptionsCreate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['course_id'],
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'course_id', type: 'integer'),
+                    new OA\Property(property: 'note', type: 'string', maxLength: 1000, nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'active', 'expired', 'cancelled', 'canceled', 'rejected'], nullable: true),
+                    new OA\Property(property: 'is_active', type: 'integer', enum: [0, 1], nullable: true),
+                    new OA\Property(property: 'tuition_status', type: 'string', enum: ['unpaid', 'paid', 'pending', 'exempt', 'partial'], nullable: true),
+                    new OA\Property(property: 'tuition_due_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'last_payment_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'tuition_notes', type: 'string', maxLength: 1000, nullable: true),
+                    new OA\Property(property: 'started_at', type: 'string', nullable: true),
+                    new OA\Property(property: 'end_at', type: 'string', nullable: true),
+                    new OA\Property(property: 'monthly_fee', type: 'integer', minimum: 0, nullable: true),
+                    new OA\Property(property: 'fee_change_reason', type: 'string', maxLength: 500, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Subscription created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
     public function create(Request $request, Response $response): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
@@ -239,6 +388,44 @@ class SubscriptionController
      * Staff/Admin update of subscription details.
      * Changing monthly_fee is restricted to admin (supporter -> 403 FORBIDDEN) and requires fee_change_reason.
      */
+    #[OA\Put(
+        path: '/api/v1/subscriptions/{id}',
+        tags: ['Subscriptions'],
+        summary: 'Update a subscription',
+        description: 'Staff/admin update of subscription details. Changing monthly_fee is restricted to admin and requires fee_change_reason.',
+        operationId: 'subscriptionsUpdate',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'course_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'active', 'expired', 'cancelled', 'canceled', 'rejected'], nullable: true),
+                    new OA\Property(property: 'is_active', type: 'integer', enum: [0, 1], nullable: true),
+                    new OA\Property(property: 'monthly_fee', type: 'integer', minimum: 0, nullable: true),
+                    new OA\Property(property: 'fee_change_reason', type: 'string', maxLength: 500, nullable: true),
+                    new OA\Property(property: 'tuition_status', type: 'string', enum: ['unpaid', 'paid', 'pending', 'exempt', 'partial'], nullable: true),
+                    new OA\Property(property: 'tuition_due_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'last_payment_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'tuition_notes', type: 'string', maxLength: 1000, nullable: true),
+                    new OA\Property(property: 'note', type: 'string', maxLength: 1000, nullable: true),
+                    new OA\Property(property: 'started_at', type: 'string', nullable: true),
+                    new OA\Property(property: 'end_at', type: 'string', nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Subscription updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function update(Request $request, Response $response, array $args): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
@@ -361,6 +548,68 @@ class SubscriptionController
      * Staff/Admin updates tuition notes (and flat tuition fields only when subscription has no terms).
      * Changing monthly_fee is restricted to admin (supporter -> 403 FORBIDDEN) and requires fee_change_reason.
      */
+    #[OA\Patch(
+        path: '/api/v1/subscriptions/{id}/tuition',
+        tags: ['Subscriptions'],
+        summary: 'Update subscription tuition',
+        description: 'Staff/admin update tuition notes and flat tuition fields (only when the subscription has no terms). Changing monthly_fee is restricted to admin and requires fee_change_reason.',
+        operationId: 'subscriptionsUpdateTuition',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'tuition_status', type: 'string', enum: ['unpaid', 'paid', 'pending', 'exempt', 'partial'], nullable: true),
+                    new OA\Property(property: 'monthly_fee', type: 'integer', minimum: 0, nullable: true),
+                    new OA\Property(property: 'fee_change_reason', type: 'string', maxLength: 500, nullable: true),
+                    new OA\Property(property: 'tuition_due_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'last_payment_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'tuition_notes', type: 'string', maxLength: 1000, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Tuition updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    #[OA\Put(
+        path: '/api/v1/subscriptions/{id}/tuition',
+        tags: ['Subscriptions'],
+        summary: 'Update subscription tuition',
+        description: 'Staff/admin update tuition notes and flat tuition fields (only when the subscription has no terms). Changing monthly_fee is restricted to admin and requires fee_change_reason.',
+        operationId: 'subscriptionsUpdateTuitionPut',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'tuition_status', type: 'string', enum: ['unpaid', 'paid', 'pending', 'exempt', 'partial'], nullable: true),
+                    new OA\Property(property: 'monthly_fee', type: 'integer', minimum: 0, nullable: true),
+                    new OA\Property(property: 'fee_change_reason', type: 'string', maxLength: 500, nullable: true),
+                    new OA\Property(property: 'tuition_due_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'last_payment_date', type: 'string', nullable: true),
+                    new OA\Property(property: 'tuition_notes', type: 'string', maxLength: 1000, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Tuition updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function updateTuition(Request $request, Response $response, array $args): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
@@ -438,6 +687,60 @@ class SubscriptionController
     /**
      * PATCH|PUT /api/v1/subscriptions/{id}/status
      */
+    #[OA\Patch(
+        path: '/api/v1/subscriptions/{id}/status',
+        tags: ['Subscriptions'],
+        summary: 'Update subscription status',
+        operationId: 'subscriptionsUpdateStatus',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['status'],
+                properties: [
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'active', 'expired', 'cancelled', 'canceled', 'rejected']),
+                    new OA\Property(property: 'note', type: 'string', maxLength: 1000, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Status updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    #[OA\Put(
+        path: '/api/v1/subscriptions/{id}/status',
+        tags: ['Subscriptions'],
+        summary: 'Update subscription status',
+        operationId: 'subscriptionsUpdateStatusPut',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['status'],
+                properties: [
+                    new OA\Property(property: 'status', type: 'string', enum: ['pending', 'active', 'expired', 'cancelled', 'canceled', 'rejected']),
+                    new OA\Property(property: 'note', type: 'string', maxLength: 1000, nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Status updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
     public function updateStatus(Request $request, Response $response, array $args): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);
@@ -467,6 +770,22 @@ class SubscriptionController
     /**
      * DELETE /api/v1/subscriptions/{id}
      */
+    #[OA\Delete(
+        path: '/api/v1/subscriptions/{id}',
+        tags: ['Subscriptions'],
+        summary: 'Delete a subscription',
+        operationId: 'subscriptionsDelete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Subscription deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+        ]
+    )]
     public function delete(Request $request, Response $response, array $args): Response
     {
         try {
