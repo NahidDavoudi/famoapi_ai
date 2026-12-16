@@ -12,6 +12,7 @@ use App\Modules\Lernito\LernitoRepository;
 use App\Modules\Lernito\LernitoShelfContentService;
 use App\Modules\Lernito\LernitoSyncJobLauncherInterface;
 use App\Modules\Lernito\LernitoSyncService;
+use App\Modules\Lernito\QuestionNormalizer;
 use Tests\TestCase;
 
 /**
@@ -141,7 +142,7 @@ final class LernitoShelfContentServiceTest extends TestCase
 
         $payload = $service->refresh($shelfId);
         $this->assertSame(2, $fake->fetchAnswersCalls, 'explicit refresh must re-fetch answers');
-        $this->assertSame(2, $payload['answer_key_count']);
+        $this->assertSame(1, $payload['answer_key_count']);
     }
 
     public function testPrepareThrows404ForUnknownShelf(): void
@@ -172,6 +173,56 @@ final class LernitoShelfContentServiceTest extends TestCase
         $service->prepare($shelfId);
         $this->assertSame(1, $fake->fetchQuestionsCalls);
         $this->assertSame(1, $fake->fetchAnswersCalls, 'failed answer sync is retried only via explicit refresh... or next prepare while unsynced');
+    }
+
+    public function testShelfPreviewCountsEffectiveSubQuestionUnitsInsteadOfParentRows(): void
+    {
+        $shelfId = $this->insertShelf('ltest_effective_units_shelf', 'hash_effective');
+        $singleId = 'ltest_effective_single_01';
+        $multipartId = 'ltest_effective_multi_01';
+        $this->insertShelfRecord($shelfId, 0, $singleId, null);
+        $this->insertShelfRecord($shelfId, 1, $multipartId, '[0,1,2]');
+
+        $single = QuestionNormalizer::normalizeQuestion([
+            '_id' => $singleId,
+            'type' => 'multipleChoice',
+            'question' => '<p>single</p>',
+            'choices' => ['A', 'B', 'C', 'D'],
+            'topics' => [],
+        ], 'motevasete1');
+        $multi = QuestionNormalizer::normalizeQuestion([
+            '_id' => $multipartId,
+            'question' => '<p>multipart stem</p>',
+            'subQuestions' => [
+                ['type' => 'multipleChoice', 'question' => 'part 1', 'choices' => ['A', 'B', 'C', 'D']],
+                ['type' => 'description', 'question' => 'written response'],
+                ['type' => 'multipleChoice', 'question' => 'part 3', 'choices' => ['A', 'B', 'C', 'D']],
+            ],
+        ], 'motevasete1');
+        $this->repo->upsertQuestionWithParts($single['question'], $single['parts']);
+        $this->repo->upsertQuestionWithParts($multi['question'], $multi['parts']);
+
+        $fake = new CountingFakeLernitoClient();
+        $fake->answersByShelf['ltest_effective_units_shelf'] = [
+            ['_id' => $singleId, 'answerKey' => 2, 'choices' => ['A', 'B', 'C', 'D']],
+            [
+                '_id' => $multipartId,
+                'answerKey' => null,
+                'subQuestions' => [
+                    ['answerKey' => 1, 'choices' => ['A', 'B', 'C', 'D']],
+                    ['answerKey' => null, 'choices' => []],
+                    ['answerKey' => 4, 'choices' => ['A', 'B', 'C', 'D']],
+                ],
+            ],
+        ];
+
+        $payload = $this->makeService($fake)->prepare($shelfId);
+
+        $this->assertSame(2, $payload['record_count']);
+        $this->assertSame(3, $payload['question_count']);
+        $this->assertSame(3, $payload['answer_key_count']);
+        $this->assertSame([1, 2, 3], array_column($payload['effective_units'], 'position'));
+        $this->assertSame([null, 0, 2], array_column($payload['effective_units'], 'sub_part_index'));
     }
 
     // -----------------------------------------------------------------
@@ -267,9 +318,10 @@ final class LernitoShelfContentServiceTest extends TestCase
             if (!is_string($sql) || trim($sql) === '') {
                 continue;
             }
+            $sql = (string) preg_replace('/^\s*--.*$/m', '', $sql);
             foreach (explode(';', $sql) as $statement) {
                 $trimmed = trim($statement);
-                if ($trimmed === '' || (str_starts_with($trimmed, '--') && !str_contains($trimmed, 'CREATE TABLE'))) {
+                if ($trimmed === '') {
                     continue;
                 }
                 $this->db->exec($trimmed);

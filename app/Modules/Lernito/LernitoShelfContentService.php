@@ -232,9 +232,11 @@ final class LernitoShelfContentService
     private function buildPayload(int $shelfId, array $shelf, array $records, array $ids, array $meta): array
     {
         $questionRows = $this->repository->findQuestionsByLernitoIds($ids);
+        $partsMap = $this->repository->loadQuestionPartsMap($ids);
         $status = $this->repository->findShelfContent($shelfId);
 
         $items = [];
+        $questionMap = [];
         foreach ($records as $record) {
             $qid = (string) $record['question_lernito_id'];
             $row = $questionRows[$qid] ?? null;
@@ -242,6 +244,11 @@ final class LernitoShelfContentService
             if (is_array($row) && $row['answer_key_json'] !== null) {
                 $decoded = json_decode((string) $row['answer_key_json'], true);
                 $key = is_array($decoded) ? $decoded : null;
+            }
+            if (is_array($row)) {
+                $questionMap[$qid] = $row;
+                $questionMap[$qid]['is_multipart'] = $partsMap[$qid]['is_multipart'] ?? ((int) $row['is_multipart'] === 1);
+                $questionMap[$qid]['parts'] = $partsMap[$qid]['parts'] ?? [];
             }
             $items[] = [
                 'position'          => (int) $record['position'],
@@ -265,6 +272,25 @@ final class LernitoShelfContentService
             ];
         }
 
+        $effective = EffectiveQuestionUnits::effectiveUnits($records, $questionMap);
+        $effectiveUnits = array_map(static fn (array $unit): array => [
+            'position'            => (int) $unit['position'],
+            'display_number'      => (int) $unit['position'],
+            'parent_position'     => (int) $unit['parent_position'],
+            'sub_part_index'      => $unit['sub_part_index'],
+            'question_lernito_id' => (string) $unit['question_id'],
+            'question_html'       => (string) $unit['question_html'],
+            'parent_question_html' => (string) $unit['parent_question_html'],
+            'answer_key'          => $unit['correct'],
+            'gradeable'           => (bool) $unit['gradeable'],
+            'choice_count'        => (int) $unit['choice_count'],
+            'warning_code'        => $unit['warning_code'],
+        ], $effective['units']);
+        $gradeableUnitCount = count(array_filter(
+            $effective['units'],
+            static fn (array $unit): bool => (bool) $unit['gradeable']
+        ));
+
         $ensure = is_array($meta['ensure'] ?? null) ? $meta['ensure'] : null;
 
         return [
@@ -277,8 +303,10 @@ final class LernitoShelfContentService
                 'records_hash' => $shelf['records_hash'],
             ],
             'records'          => $items,
-            'question_count'   => count($items),
-            'answer_key_count' => is_array($status) ? (int) ($status['answer_key_count'] ?? 0) : 0,
+            'record_count'     => count($items),
+            'effective_units'  => $effectiveUnits,
+            'question_count'   => count($effectiveUnits),
+            'answer_key_count' => $gradeableUnitCount,
             'missing_count'    => is_array($status) ? (int) ($status['missing_question_count'] ?? 0) : 0,
             'questions_ready_at' => is_array($status) ? ($status['questions_ready_at'] ?? null) : null,
             'answers_synced_at'  => is_array($status) ? ($status['answers_synced_at'] ?? null) : null,
