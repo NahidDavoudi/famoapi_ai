@@ -71,6 +71,21 @@ final class AnswerSheetController
                 required: ['answers'],
                 properties: [
                     new OA\Property(property: 'answers', type: 'array', items: new OA\Items(type: 'object')),
+                    new OA\Property(
+                        property: 'excluded_units',
+                        type: 'array',
+                        nullable: true,
+                        description: 'Question units excluded from grading (flawed / out of program).',
+                        items: new OA\Items(
+                            properties: [
+                                new OA\Property(property: 'question_id', type: 'string'),
+                                new OA\Property(property: 'parent_position', type: 'integer'),
+                                new OA\Property(property: 'sub_part_index', type: 'integer', nullable: true),
+                                new OA\Property(property: 'reason', type: 'string', enum: ['out_of_scope', 'flawed_question', 'other']),
+                                new OA\Property(property: 'note', type: 'string', nullable: true),
+                            ]
+                        )
+                    ),
                     new OA\Property(property: 'triggered_by', type: 'string', nullable: true),
                 ]
             )
@@ -87,8 +102,8 @@ final class AnswerSheetController
     public function saveSheet(Request $request, Response $response, array $args): Response
     {
         try {
-            [$sessionId, $answers, $triggeredBy] = $this->readPayload($request, $args);
-            return ResponseHelper::json($response, $this->service()->save($sessionId, $answers, false, $triggeredBy));
+            [$sessionId, $answers, $triggeredBy, $excludedUnits, $subjects] = $this->readPayload($request, $args);
+            return ResponseHelper::json($response, $this->service()->save($sessionId, $answers, false, $triggeredBy, $excludedUnits));
         } catch (ApiException $e) {
             return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
         }
@@ -112,6 +127,28 @@ final class AnswerSheetController
                 required: ['answers'],
                 properties: [
                     new OA\Property(property: 'answers', type: 'array', items: new OA\Items(type: 'object')),
+                    new OA\Property(
+                        property: 'excluded_units',
+                        type: 'array',
+                        nullable: true,
+                        description: 'Question units excluded from grading (flawed / out of program).',
+                        items: new OA\Items(
+                            properties: [
+                                new OA\Property(property: 'question_id', type: 'string'),
+                                new OA\Property(property: 'parent_position', type: 'integer'),
+                                new OA\Property(property: 'sub_part_index', type: 'integer', nullable: true),
+                                new OA\Property(property: 'reason', type: 'string', enum: ['out_of_scope', 'flawed_question', 'other']),
+                                new OA\Property(property: 'note', type: 'string', nullable: true),
+                            ]
+                        )
+                    ),
+                    new OA\Property(
+                        property: 'subjects',
+                        type: 'array',
+                        nullable: true,
+                        description: 'Final admin-reviewed (merged) result rows; replaces the raw lesson buckets when provided.',
+                        items: new OA\Items(type: 'object')
+                    ),
                     new OA\Property(property: 'triggered_by', type: 'string', nullable: true),
                 ]
             )
@@ -128,8 +165,8 @@ final class AnswerSheetController
     public function applySheet(Request $request, Response $response, array $args): Response
     {
         try {
-            [$sessionId, $answers, $triggeredBy] = $this->readPayload($request, $args);
-            return ResponseHelper::json($response, $this->service()->save($sessionId, $answers, true, $triggeredBy));
+            [$sessionId, $answers, $triggeredBy, $excludedUnits, $subjects] = $this->readPayload($request, $args);
+            return ResponseHelper::json($response, $this->service()->save($sessionId, $answers, true, $triggeredBy, $excludedUnits, $subjects));
         } catch (ApiException $e) {
             return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
         }
@@ -151,8 +188,12 @@ final class AnswerSheetController
         if (!is_array($answers)) {
             throw new ApiException('پاسخبرگ ارسال نشده است.', 422, 'VALIDATION_ERROR');
         }
+        $excludedUnits = isset($body['excluded_units']) && is_array($body['excluded_units'])
+            ? $body['excluded_units'] : [];
+        $subjects = isset($body['subjects']) && is_array($body['subjects'])
+            ? $body['subjects'] : null;
         $triggeredBy = trim((string) ($body['triggered_by'] ?? 'admin_panel'));
-        return [$sessionId, $answers, $triggeredBy];
+        return [$sessionId, $answers, $triggeredBy, $excludedUnits, $subjects];
     }
 
     private function sessionId(array $args): int

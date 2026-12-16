@@ -4434,6 +4434,10 @@ paths:
                 answers:
                   type: array
                   items: { type: object }
+                excluded_units:
+                  type: [array, 'null']
+                  description: 'Question units excluded from grading (flawed / out of program).'
+                  items: { type: object, properties: { question_id: { type: string }, parent_position: { type: integer }, sub_part_index: { type: [integer, 'null'] }, reason: { type: string, enum: [out_of_scope, flawed_question, other] }, note: { type: [string, 'null'] } } }
                 triggered_by:
                   type: [string, 'null']
               required:
@@ -4483,6 +4487,14 @@ paths:
               properties:
                 answers:
                   type: array
+                  items: { type: object }
+                excluded_units:
+                  type: [array, 'null']
+                  description: 'Question units excluded from grading (flawed / out of program).'
+                  items: { type: object, properties: { question_id: { type: string }, parent_position: { type: integer }, sub_part_index: { type: [integer, 'null'] }, reason: { type: string, enum: [out_of_scope, flawed_question, other] }, note: { type: [string, 'null'] } } }
+                subjects:
+                  type: [array, 'null']
+                  description: 'Final admin-reviewed (merged) result rows; replaces the raw lesson buckets when provided.'
                   items: { type: object }
                 triggered_by:
                   type: [string, 'null']
