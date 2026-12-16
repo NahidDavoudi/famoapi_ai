@@ -9,7 +9,4 @@
 **/.env.*
 **/storage/logs/*.log
 **/storage/cache
-**/docs-site
-docker-compose.yml
-.docs-dist
 uploads

@@ -79,11 +79,24 @@ final class AnswerSheetService
      * When `$apply` is true the computed exam_results rows are written in the
      * same transaction with result_source='electronic'.
      *
+     * Excluded units (flawed / out-of-program questions) leave the grading
+     * denominator entirely but stay stored for audit. When `$subjectOverrides`
+     * is a non-empty list, those admin-reviewed (merged) rows are persisted
+     * instead of the raw `(lesson, chapter)` buckets.
+     *
      * @param array<int, array{position: mixed, choice: mixed}> $answers
+     * @param array<int, array<string, mixed>> $excludedUnits
+     * @param array<int, mixed>|null $subjectOverrides
      * @return array<string, mixed>
      */
-    public function save(int $sessionId, array $answers, bool $apply, string $triggeredBy): array
-    {
+    public function save(
+        int $sessionId,
+        array $answers,
+        bool $apply,
+        string $triggeredBy,
+        array $excludedUnits = [],
+        ?array $subjectOverrides = null
+    ): array {
         $session = $this->requireSession($sessionId);
         $studentId = (int) $session['student_id'];
         $examDate = (string) $session['exam_date'];
@@ -103,7 +116,16 @@ final class AnswerSheetService
 
         [$raw, $invalid] = $this->validateRawAnswers($answers, $effectiveUnits);
         [$raw, $invalid] = $this->validateChoiceBounds($raw, $keyRows, $invalid);
-        $grading = $this->grade($sessionId, $effectiveUnits, $keyRows, $raw);
+        [$exclusions, $invalidExclusions] = $this->normalizeExcludedUnits($excludedUnits, $effectiveUnits);
+        $excludedByKey = [];
+        foreach ($exclusions as $exclusion) {
+            $excludedByKey[self::unitKey(
+                (string) $exclusion['question_id'],
+                (int) $exclusion['parent_position'],
+                $exclusion['sub_part_index']
+            )] = $exclusion;
+        }
+        $grading = $this->grade($sessionId, $effectiveUnits, $keyRows, $raw, $excludedByKey);
 
         $db = Database::getConnection();
         $startedTx = !$db->inTransaction();
@@ -116,6 +138,7 @@ final class AnswerSheetService
                 'raw_answers'     => $raw,
                 'key_snapshot'    => $grading['key_snapshot'],
                 'grading'         => $grading['report'],
+                'excluded_units'  => $exclusions,
                 'warnings'        => $grading['warnings'],
                 'question_count'  => $grading['question_count'],
                 'correct_count'   => $grading['correct_count'],
@@ -134,7 +157,7 @@ final class AnswerSheetService
                         'ANSWER_SHEET_KEY_INCOMPLETE'
                     );
                 }
-                $subjects = $grading['subjects'];
+                $subjects = $this->resolveSubjectRows($grading['subjects'], $subjectOverrides);
                 if ($subjects === []) {
                     throw new ApiException('هیچ سوال قابل تصحیحی یافت نشد.', 422, 'ANSWER_SHEET_EMPTY');
                 }
@@ -170,6 +193,10 @@ final class AnswerSheetService
             'report'  => $grading['report'],
             'warnings' => $grading['warnings'],
             'invalid' => $invalid,
+            'excluded_units' => $exclusions,
+            'excluded_count' => count($exclusions),
+            'total_unit_count' => count($effectiveUnits),
+            'invalid_excluded_units' => $invalidExclusions,
             'applied' => $apply,
             'triggered_by' => $triggeredBy,
             'result'  => $appliedResult,
@@ -418,14 +445,17 @@ final class AnswerSheetService
     }
 
     /**
-     * Grade raw answers against the key metadata.
+     * Grade raw answers against the key metadata. Excluded units (by stable
+     * `question_id|parent_position|sub_part_index` key) keep their stored raw
+     * answer for audit but leave every count, group and the denominator.
      *
      * @param array<int, array<string, mixed>> $questions Effective units with 1-based positions.
      * @param array<int, array<string, mixed>> $keyRows
      * @param array<int, array{position: int, choice: int}> $raw
+     * @param array<string, array<string, mixed>> $excludedByKey
      * @return array<string, mixed>
      */
-    private function grade(int $sessionId, array $questions, array $keyRows, array $raw): array
+    private function grade(int $sessionId, array $questions, array $keyRows, array $raw, array $excludedByKey = []): array
     {
         $choiceByPosition = [];
         foreach ($raw as $entry) {
@@ -439,6 +469,7 @@ final class AnswerSheetService
         $wrongCount = 0;
         $blankCount = 0;
         $noKeyCount = 0;
+        $excludedCount = 0;
         $snapshot = [];
         $perQuestion = [];
 
@@ -452,7 +483,6 @@ final class AnswerSheetService
                 'chapter' => null,
                 'warning_code' => 'KEY_MISSING',
             ];
-            $questionCount++;
 
             $choice = $choiceByPosition[$position] ?? null;
             $choiceCount = (int) $meta['choice_count'];
@@ -460,6 +490,33 @@ final class AnswerSheetService
                 // Grading layer guard (validation already rejects via key bounds check below).
                 $choice = null;
             }
+
+            $unitKey = self::unitKey(
+                (string) $q['question_id'],
+                (int) $q['parent_position'],
+                $q['sub_part_index']
+            );
+            if (isset($excludedByKey[$unitKey])) {
+                // Excluded: reported for audit, counted nowhere.
+                $excludedCount++;
+                $exclusion = $excludedByKey[$unitKey];
+                $perQuestion[] = [
+                    'position' => $position,
+                    'parent_position' => (int) $q['parent_position'],
+                    'sub_part_index' => $q['sub_part_index'],
+                    'question_id' => (string) $q['question_id'],
+                    'choice' => $choice,
+                    'correct' => $meta['correct'],
+                    'outcome' => 'excluded',
+                    'lesson' => $meta['lesson'],
+                    'chapter' => $meta['chapter'],
+                    'exclusion_reason' => $exclusion['reason'],
+                    'exclusion_note' => $exclusion['note'],
+                ];
+                continue;
+            }
+
+            $questionCount++;
 
             if ((bool) $meta['gradeable']) {
                 $snapshot[$position] = [
@@ -554,6 +611,8 @@ final class AnswerSheetService
             'wrong_count' => $wrongCount,
             'blank_count' => $blankCount,
             'no_key_count' => $noKeyCount,
+            'excluded_count' => $excludedCount,
+            'total_unit_count' => count($questions),
             'warnings' => $warnings,
             'flags' => $flags,
             'key_snapshot' => $snapshot,
@@ -562,9 +621,160 @@ final class AnswerSheetService
                 'per_question' => $perQuestion,
                 'subjects' => $subjects,
                 'flags' => $flags,
+                'excluded_count' => $excludedCount,
+                'total_unit_count' => count($questions),
             ],
             'subjects' => $subjects,
         ];
+    }
+
+    /**
+     * Stable identity for an effective unit. The visible 1-based position is
+     * intentionally NOT part of the key: exclusions must survive re-grading
+     * even when positions shift after other exclusions or snapshot changes.
+     *
+     * @param string|int|null $subPartIndex
+     */
+    private static function unitKey(string $questionId, int $parentPosition, $subPartIndex): string
+    {
+        return $questionId . '|' . $parentPosition . '|'
+            . ($subPartIndex === null ? 'single' : (string) (int) $subPartIndex);
+    }
+
+    /**
+     * Validates admin-requested unit exclusions against the effective units.
+     * Unknown units and invalid reasons are reported, never silently dropped.
+     *
+     * @param array<int, mixed> $excludedUnits
+     * @param array<int, array<string, mixed>> $effectiveUnits
+     * @return array{0: array<int, array<string, mixed>>, 1: array<int, array<string, mixed>>}
+     */
+    private function normalizeExcludedUnits(array $excludedUnits, array $effectiveUnits): array
+    {
+        $allowedReasons = ['out_of_scope', 'flawed_question', 'other'];
+        $validKeys = [];
+        foreach ($effectiveUnits as $unit) {
+            $validKeys[self::unitKey(
+                (string) $unit['question_id'],
+                (int) $unit['parent_position'],
+                $unit['sub_part_index']
+            )] = true;
+        }
+
+        $normalized = [];
+        $invalid = [];
+        $seen = [];
+        foreach ($excludedUnits as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $questionId = trim((string) ($entry['question_id'] ?? ''));
+            $parentPosition = (int) ($entry['parent_position'] ?? -1);
+            $subPartRaw = $entry['sub_part_index'] ?? null;
+            $subPartIndex = $subPartRaw === null ? null : (int) $subPartRaw;
+            $reason = trim((string) ($entry['reason'] ?? ''));
+            $note = trim((string) ($entry['note'] ?? ''));
+            $key = self::unitKey($questionId, $parentPosition, $subPartIndex);
+            $identity = [
+                'question_id' => $questionId,
+                'parent_position' => $parentPosition,
+                'sub_part_index' => $subPartIndex,
+            ];
+
+            if ($questionId === '' || !isset($validKeys[$key])) {
+                $invalid[] = $identity + ['error' => 'UNKNOWN_UNIT'];
+                continue;
+            }
+            if (!in_array($reason, $allowedReasons, true)) {
+                $invalid[] = $identity + ['error' => 'INVALID_REASON'];
+                continue;
+            }
+            if ($reason === 'other' && $note === '') {
+                $invalid[] = $identity + ['error' => 'NOTE_REQUIRED'];
+                continue;
+            }
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $normalized[] = $identity + [
+                'reason' => $reason,
+                'note' => $note !== '' ? $note : null,
+            ];
+        }
+
+        return [$normalized, $invalid];
+    }
+
+    /**
+     * Applies the final, admin-reviewed subject rows for `apply` when provided
+     * (answer-sheet transfer flow with merged form rows). Falls back to the
+     * computed `(lesson, chapter)` buckets for backward compatibility.
+     *
+     * @param array<int, array<string, mixed>> $computed
+     * @param array<int, mixed>|null $overrides
+     * @return array<int, array<string, mixed>>
+     */
+    private function resolveSubjectRows(array $computed, ?array $overrides): array
+    {
+        if ($overrides === null || $overrides === []) {
+            return $computed;
+        }
+
+        $resolved = [];
+        foreach ($overrides as $row) {
+            if (!is_array($row)) {
+                throw new ApiException('ردیف درس نامعتبر است', 422, 'VALIDATION_ERROR');
+            }
+            $subject = trim((string) ($row['subject'] ?? ''));
+            $subjectId = isset($row['subject_id']) && $row['subject_id'] !== null && $row['subject_id'] !== ''
+                ? (int) $row['subject_id'] : null;
+            if ($subject === '' && $subjectId === null) {
+                throw new ApiException('ردیف درس نامعتبر است', 422, 'VALIDATION_ERROR');
+            }
+
+            $total = (int) ($row['total_q'] ?? -1);
+            $correct = (int) ($row['correct'] ?? -1);
+            $wrong = (int) ($row['wrong'] ?? -1);
+            $skipped = (int) ($row['skipped'] ?? -1);
+            foreach ([$total, $correct, $wrong, $skipped] as $count) {
+                if ($count < 0) {
+                    throw new ApiException('تعداد پاسخ‌ها باید عدد صحیح نامنفی باشد', 422, 'VALIDATION_ERROR');
+                }
+            }
+            if ($correct + $wrong + $skipped > $total) {
+                throw new ApiException('مجموع پاسخ‌ها از تعداد سوالات بیشتر است', 422, 'VALIDATION_ERROR');
+            }
+
+            $topicIds = [];
+            if (isset($row['topic_ids']) && is_array($row['topic_ids'])) {
+                foreach ($row['topic_ids'] as $tid) {
+                    $tid = (int) $tid;
+                    if ($tid > 0 && !in_array($tid, $topicIds, true)) {
+                        $topicIds[] = $tid;
+                    }
+                }
+            }
+
+            $chapter = isset($row['chapter']) && is_string($row['chapter']) && trim($row['chapter']) !== ''
+                ? trim($row['chapter']) : null;
+            $sessionTopicId = isset($row['exam_session_topic_id']) && $row['exam_session_topic_id'] !== null
+                && (int) $row['exam_session_topic_id'] > 0 ? (int) $row['exam_session_topic_id'] : null;
+
+            $resolved[] = [
+                'subject' => $subject,
+                'chapter' => $chapter,
+                'total_q' => $total,
+                'correct' => $correct,
+                'wrong' => $wrong,
+                'skipped' => $skipped,
+                'subject_id' => $subjectId,
+                'exam_session_topic_id' => $sessionTopicId,
+                'topic_ids' => $topicIds,
+            ];
+        }
+
+        return $resolved;
     }
 
     /**
@@ -640,12 +850,19 @@ final class AnswerSheetService
                 ? $projectedDraft['key_snapshot']
                 : $sheet['answer_key_snapshot'],
             'grading' => $grading,
+            'excluded_units' => is_array($sheet['excluded_units'] ?? null) ? $sheet['excluded_units'] : [],
             'warnings' => is_array($projectedDraft) ? $projectedDraft['warnings'] : $sheet['warnings'],
             'question_count' => is_array($projectedDraft) ? (int) $projectedDraft['question_count'] : (int) $sheet['question_count'],
             'correct_count' => is_array($projectedDraft) ? (int) $projectedDraft['correct_count'] : (int) $sheet['correct_count'],
             'wrong_count' => is_array($projectedDraft) ? (int) $projectedDraft['wrong_count'] : (int) $sheet['wrong_count'],
             'blank_count' => is_array($projectedDraft) ? (int) $projectedDraft['blank_count'] : (int) $sheet['blank_count'],
             'no_key_count' => is_array($projectedDraft) ? (int) $projectedDraft['no_key_count'] : (int) $sheet['no_key_count'],
+            'excluded_count' => is_array($projectedDraft)
+                ? (int) $projectedDraft['excluded_count']
+                : (is_array($sheet['excluded_units'] ?? null) ? count($sheet['excluded_units']) : 0),
+            'total_unit_count' => is_array($projectedDraft)
+                ? (int) $projectedDraft['total_unit_count']
+                : (int) $sheet['question_count'] + (is_array($sheet['excluded_units'] ?? null) ? count($sheet['excluded_units']) : 0),
             'status' => (string) $sheet['status'],
             'created_at' => (string) $sheet['created_at'],
             'updated_at' => (string) $sheet['updated_at'],

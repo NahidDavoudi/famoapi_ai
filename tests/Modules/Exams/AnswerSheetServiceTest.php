@@ -555,6 +555,269 @@ final class AnswerSheetServiceTest extends TestCase
         $this->assertSame(43, (int) $snapshotCount->fetchColumn(), 'the 43 parent snapshot rows remain unchanged');
     }
 
+    public function testExcludedUnitsLeaveCountsDenominatorAndSubjects(): void
+    {
+        $db = $this->db;
+        [$sessionId, $questionIds] = $this->createSingleChoiceSession([
+            ['id' => 'asheet_ex_q1', 'key' => 2, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+            ['id' => 'asheet_ex_q2', 'key' => 1, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+            ['id' => 'asheet_ex_q3', 'key' => 0, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+        ]);
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db));
+        $saved = $service->save($sessionId, [
+            ['position' => 1, 'choice' => 2], // q1 correct
+            ['position' => 2, 'choice' => 0], // q2 answered but excluded below
+            ['position' => 3, 'choice' => 3], // q3 wrong
+        ], false, 'test', [
+            [
+                'question_id' => $questionIds[1],
+                'parent_position' => 1,
+                'sub_part_index' => null,
+                'reason' => 'out_of_scope',
+            ],
+            // Unknown unit must be reported, not silently applied.
+            ['question_id' => 'nope', 'parent_position' => 9, 'sub_part_index' => null, 'reason' => 'other'],
+        ]);
+
+        $this->assertSame(1, count($saved['invalid_excluded_units']));
+        $this->assertSame(3, $saved['total_unit_count']);
+        $this->assertSame(1, $saved['excluded_count']);
+        $this->assertSame(2, $saved['report']['question_count'], 'excluded unit must leave the denominator');
+        $this->assertSame(1, $saved['sheet']['correct_count']);
+        $this->assertSame(1, $saved['sheet']['wrong_count']);
+        $this->assertSame(0, $saved['sheet']['blank_count']);
+
+        $excludedEntry = null;
+        foreach ($saved['report']['per_question'] as $pq) {
+            if ($pq['outcome'] === 'excluded') {
+                $excludedEntry = $pq;
+            }
+        }
+        $this->assertNotNull($excludedEntry, 'excluded unit must stay visible for audit');
+        $this->assertSame($questionIds[1], $excludedEntry['question_id']);
+        $this->assertSame('out_of_scope', $excludedEntry['exclusion_reason']);
+
+        $this->assertSame(2, $saved['report']['subjects'][0]['total_q']);
+        $this->assertSame(1, $saved['report']['subjects'][0]['correct']);
+        $this->assertSame(1, $saved['report']['subjects'][0]['wrong']);
+        $this->assertSame(0, $saved['report']['subjects'][0]['skipped']);
+
+        // Raw answer of the excluded unit is kept for audit.
+        $this->assertSame(
+            [1, 2, 3],
+            array_column($saved['sheet']['raw_answers'], 'position')
+        );
+
+        $stmt = $db->prepare('SELECT excluded_units_json FROM exam_answer_sheets WHERE exam_session_id = ?');
+        $stmt->execute([$sessionId]);
+        $stored = json_decode((string) $stmt->fetchColumn(), true);
+        $this->assertCount(1, $stored);
+        $this->assertSame($questionIds[1], $stored[0]['question_id']);
+        $this->assertSame('out_of_scope', $stored[0]['reason']);
+    }
+
+    public function testExcludedNoKeyUnitDoesNotBlockApply(): void
+    {
+        $db = $this->db;
+        // q1 gradeable, q2 has NO key (answer null) — excluded below.
+        [$sessionId, $questionIds] = $this->createSingleChoiceSession([
+            ['id' => 'asheet_exnk_q1', 'key' => 1, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+            ['id' => 'asheet_exnk_q2', 'key' => null, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+        ]);
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db));
+        $applied = $service->save($sessionId, [
+            ['position' => 1, 'choice' => 1],
+        ], true, 'test', [
+            [
+                'question_id' => $questionIds[1],
+                'parent_position' => 1,
+                'sub_part_index' => null,
+                'reason' => 'flawed_question',
+                'note' => 'گزینه‌ها ناقص بود',
+            ],
+        ]);
+
+        $this->assertSame(0, $applied['sheet']['no_key_count'], 'excluded no-key unit must not block apply');
+        $this->assertTrue($applied['applied']);
+        $this->assertSame(1, $applied['result']['subjects_written']);
+        $this->assertSame('applied', $applied['sheet']['status']);
+
+        $stmt = $db->prepare(
+            'SELECT result_source, total_q, correct FROM exam_results WHERE exam_session_id = ?'
+        );
+        $stmt->execute([$sessionId]);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        $this->assertNotFalse($row);
+        $this->assertSame('electronic', $row['result_source']);
+        $this->assertSame(1, (int) $row['total_q']);
+        $this->assertSame(1, (int) $row['correct']);
+    }
+
+    public function testApplyPersistsMergedSubjectRowsFromClient(): void
+    {
+        $db = $this->db;
+        // Two chapters -> raw grading produces TWO buckets; the merged form sends ONE row.
+        [$sessionId, $questionIds] = $this->createSingleChoiceSession([
+            ['id' => 'asheet_mrg_q1', 'key' => 0, 'lesson' => 'مطالعات اجتماعی', 'chapter' => 'درس ۴'],
+            ['id' => 'asheet_mrg_q2', 'key' => 0, 'lesson' => 'مطالعات اجتماعی', 'chapter' => 'درس ۴'],
+            ['id' => 'asheet_mrg_q3', 'key' => 1, 'lesson' => 'مطالعات اجتماعی', 'chapter' => 'درس ۶'],
+        ]);
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db));
+        $applied = $service->save($sessionId, [
+            ['position' => 1, 'choice' => 0], // correct (درس ۴)
+            ['position' => 2, 'choice' => 1], // wrong   (درس ۴)
+            ['position' => 3, 'choice' => 2], // wrong   (درس ۶)
+        ], true, 'admin_panel_merged', [], [
+            [
+                'subject' => 'مطالعات اجتماعی',
+                'chapter' => 'درس ۴ | درس ۶',
+                'total_q' => 3,
+                'correct' => 1,
+                'wrong' => 2,
+                'skipped' => 0,
+                'subject_id' => null,
+                'topic_ids' => [4101, 4102],
+            ],
+        ]);
+
+        $this->assertSame(1, $applied['result']['subjects_written'], 'merged row wins over raw buckets');
+
+        $stmt = $db->prepare(
+            'SELECT subject, chapter, total_q, correct, wrong, skipped, topic_ids_json
+             FROM exam_results WHERE exam_session_id = ?'
+        );
+        $stmt->execute([$sessionId]);
+        $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
+        $this->assertCount(1, $rows);
+        $this->assertSame('مطالعات اجتماعی', $rows[0]['subject']);
+        $this->assertSame('درس ۴ | درس ۶', $rows[0]['chapter']);
+        $this->assertSame(3, (int) $rows[0]['total_q']);
+        $this->assertSame(1, (int) $rows[0]['correct']);
+        $this->assertSame(2, (int) $rows[0]['wrong']);
+        $this->assertSame(0, (int) $rows[0]['skipped']);
+        $this->assertSame([4101, 4102], json_decode((string) $rows[0]['topic_ids_json'], true));
+    }
+
+    public function testApplyRejectsInvalidMergedSubjectRows(): void
+    {
+        $db = $this->db;
+        [$sessionId] = $this->createSingleChoiceSession([
+            ['id' => 'asheet_inv_q1', 'key' => 0, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+        ]);
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db));
+
+        try {
+            $service->save($sessionId, [['position' => 1, 'choice' => 0]], true, 'test', [], [
+                ['subject' => 'زیست‌شناسی', 'total_q' => 1, 'correct' => 1, 'wrong' => 1, 'skipped' => 0],
+            ]);
+            $this->fail('correct+wrong > total must be rejected');
+        } catch (\App\Core\ApiException $e) {
+            $this->assertSame(422, $e->getHttpStatus());
+        }
+
+        // No row must have been written by the failed transaction.
+        $stmt = $db->prepare('SELECT COUNT(*) FROM exam_results WHERE exam_session_id = ?');
+        $stmt->execute([$sessionId]);
+        $this->assertSame(0, (int) $stmt->fetchColumn());
+    }
+
+    public function testApplyRejectsWhenEveryUnitIsExcluded(): void
+    {
+        $db = $this->db;
+        [$sessionId, $questionIds] = $this->createSingleChoiceSession([
+            ['id' => 'asheet_all_q1', 'key' => 0, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+            ['id' => 'asheet_all_q2', 'key' => 1, 'lesson' => 'زیست‌شناسی', 'chapter' => 'فصل ۱'],
+        ]);
+
+        $service = new AnswerSheetService(new ExamSessionRepository($db));
+
+        try {
+            $service->save($sessionId, [], true, 'test', [
+                ['question_id' => $questionIds[0], 'parent_position' => 0, 'sub_part_index' => null, 'reason' => 'out_of_scope'],
+                ['question_id' => $questionIds[1], 'parent_position' => 1, 'sub_part_index' => null, 'reason' => 'out_of_scope'],
+            ]);
+            $this->fail('applying a fully-excluded sheet must be rejected');
+        } catch (\App\Core\ApiException $e) {
+            $this->assertSame('ANSWER_SHEET_EMPTY', $e->getErrorCode());
+        }
+    }
+
+    /**
+     * Creates a session with one single-choice question per spec and returns
+     * [sessionId, questionLernitoIds]. `key === null` stores a synced-but-empty
+     * key (KEY_MISSING, no gateway sync attempt).
+     *
+     * @param array<int, array{id: string, key: int|null, lesson: string, chapter: string}> $specs
+     * @return array{0: int, 1: array<int, string>}
+     */
+    private function createSingleChoiceSession(array $specs): array
+    {
+        $db = $this->db;
+        $db->prepare(
+            'INSERT INTO exam_sessions
+                (student_id, shelf_id, exam_date, shelf_name_snapshot, shelf_account_snapshot, total_questions)
+             VALUES (:student_id, 0, :date, :name, :account, :total)'
+        )->execute([
+            ':student_id' => $this->createTestStudent(),
+            ':date'    => '2026-03-01',
+            ':name'    => 'Excluded units fixture',
+            ':account' => 'motevasete2',
+            ':total'   => count($specs),
+        ]);
+        $sessionId = (int) $db->lastInsertId();
+
+        $questionInsert = $db->prepare(
+            'INSERT INTO lernito_questions
+                (lernito_id, source_account, question_type, is_multipart, is_descriptive, part_count,
+                 difficulty, question_html, choices_json, sub_questions_json, topics_json,
+                 references_json, flags_json, has_topic, primary_segment, primary_group,
+                 primary_grade, primary_lesson, primary_chapter, primary_subject,
+                 answer_key_json, answer_synced_at, lernito_version, lernito_created_at, raw_json, last_synced_at)
+             VALUES
+                 (:id, :account, :type, 0, 0, 1, 2, :html, :choices, NULL, NULL, NULL, NULL, 0,
+                  NULL, NULL, NULL, :lesson, :chapter, NULL,
+                  :answer_key, :answer_synced, 1, :created, :raw, :synced)'
+        );
+        $snapshotInsert = $db->prepare(
+            'INSERT INTO exam_session_questions
+                (exam_session_id, position, question_lernito_id, doc_type, sub_parts_json)
+             VALUES (:session_id, :position, :question_id, :doc_type, NULL)'
+        );
+
+        $questionIds = [];
+        foreach ($specs as $position => $spec) {
+            $questionIds[] = $spec['id'];
+            $questionInsert->execute([
+                ':id' => $spec['id'],
+                ':account' => 'motevasete2',
+                ':type' => 'multipleChoice',
+                ':html' => '<p>Q ' . $spec['id'] . '</p>',
+                ':choices' => json_encode(['الف', 'ب', 'پ', 'ت'], JSON_UNESCAPED_UNICODE),
+                ':lesson' => $spec['lesson'],
+                ':chapter' => $spec['chapter'],
+                ':answer_key' => $spec['key'] === null
+                    ? json_encode(['answer' => null, 'sub_questions' => []], JSON_UNESCAPED_UNICODE)
+                    : json_encode(['answer' => $spec['key'], 'sub_questions' => []], JSON_UNESCAPED_UNICODE),
+                ':answer_synced' => '2026-01-01 00:00:00',
+                ':created' => '2026-01-01 00:00:00',
+                ':raw' => '{}',
+                ':synced' => '2026-01-01 00:00:00',
+            ]);
+            $snapshotInsert->execute([
+                ':session_id' => $sessionId,
+                ':position' => $position,
+                ':question_id' => $spec['id'],
+                ':doc_type' => 'Question',
+            ]);
+        }
+
+        return [$sessionId, $questionIds];
+    }
+
     private function createTestStudent(): int
     {
         $this->db->prepare('INSERT INTO students (name, grade, field) VALUES (?, ?, ?)')

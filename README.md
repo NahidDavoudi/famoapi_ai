@@ -134,7 +134,8 @@ famo-api/
 ├── tests/                           # PHPUnit test suite (Core & Modules)
 ├── api.Dockerfile                   # Multi-stage Composer 2 + PHP 8.4 Apache production image
 ├── Dockerfile                       # Default Docker build entrypoint (uses install-php-extensions)
-├── docker-compose.yml               # Docs service (nginx:alpine on the external `proxy` network)
+├── docker-compose.yml               # Docs service (pulls the GHCR docs image, external `proxy` net)
+├── docs.Dockerfile                  # nginx:alpine image baking the Swagger UI + spec
 ├── docs.nginx.conf                  # nginx config for the docs container
 ├── openapi.yaml                     # Generated OpenAPI 3.1.0 spec (build artifact — do not edit)
 └── composer.json                    # PHP dependencies & PSR-4 autoloading

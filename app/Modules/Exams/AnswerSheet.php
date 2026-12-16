@@ -42,16 +42,17 @@ class AnswerSheet
         $db->prepare(
             'INSERT INTO exam_answer_sheets
                 (exam_session_id, student_id, raw_answers_json, answer_key_snapshot_json, grading_json,
-                 warnings_json, question_count, correct_count, wrong_count, blank_count, no_key_count, status)
+                 excluded_units_json, warnings_json, question_count, correct_count, wrong_count, blank_count, no_key_count, status)
              VALUES
                 (:exam_session_id, :student_id, :raw_answers_json, :answer_key_snapshot_json, :grading_json,
-                 :warnings_json, :question_count, :correct_count, :wrong_count, :blank_count, :no_key_count, :status)'
+                 :excluded_units_json, :warnings_json, :question_count, :correct_count, :wrong_count, :blank_count, :no_key_count, :status)'
         )->execute([
             ':exam_session_id'          => $sessionId,
             ':student_id'               => (int) $data['student_id'],
             ':raw_answers_json'         => json_encode($data['raw_answers'], JSON_UNESCAPED_UNICODE),
             ':answer_key_snapshot_json' => json_encode($data['key_snapshot'], JSON_UNESCAPED_UNICODE),
             ':grading_json'             => json_encode($data['grading'], JSON_UNESCAPED_UNICODE),
+            ':excluded_units_json'      => json_encode($data['excluded_units'] ?? [], JSON_UNESCAPED_UNICODE),
             ':warnings_json'            => json_encode($data['warnings'], JSON_UNESCAPED_UNICODE),
             ':question_count'           => (int) $data['question_count'],
             ':correct_count'            => (int) $data['correct_count'],
@@ -83,6 +84,7 @@ class AnswerSheet
             'raw_answers'              => $decode($row['raw_answers_json']),
             'answer_key_snapshot'      => $decode($row['answer_key_snapshot_json']),
             'grading'                  => $decode($row['grading_json']),
+            'excluded_units'           => $decode($row['excluded_units_json'] ?? null) ?? [],
             'warnings'                 => $decode($row['warnings_json']),
             'question_count'           => (int) $row['question_count'],
             'correct_count'            => (int) $row['correct_count'],

@@ -113,41 +113,49 @@ composer docs:check
 ## 3. How publishing works
 
 `.github/workflows/publish-docs.yml` runs on pushes to `main` that touch the
-API source or route definitions. It:
+API source, route definitions or docs assets. It:
 
-1. installs dependencies on PHP 8.3,
+1. installs dependencies on PHP 8.4,
 2. runs `composer docs:generate`,
 3. fails on Redocly **errors**,
 4. fails if a registered route is missing from the spec (`composer docs:check`),
 5. converts the spec to `openapi.json`,
-6. `rsync`s `openapi.yaml` + `openapi.json` to the docs server.
+6. builds the docs image (`docs.Dockerfile`) and pushes it to GHCR.
 
-The docs server (a `nginx:alpine` container, see `docker-compose.yml` and
-`docs.nginx.conf`) serves `docs-site/` and the two spec files. The container
-joins the external `proxy` network so the existing reverse proxy routes
-`doc.famoacademy.ir` to it; it publishes no host port itself.
+The docs image bakes in the Swagger UI, `docs.nginx.conf` and both spec files,
+so the VPS only pulls an image — there are no source files or bind mounts on the
+server. The container joins the external `proxy` network (no host port); the
+reverse proxy routes `doc.famoacademy.ir` to it.
 
-Secrets used by the workflow: `HOST`, `USER`, `SSH_KEY`. The destination
-directory is the repository variable `REMOTE_PATH`. None of these are stored in
-the repository.
+On the server:
+
+```bash
+docker compose pull famo-docs
+docker compose up -d famo-docs
+```
+
+`FAMO_DOCS_IMAGE` in `docker-compose.yml` must match the pushed image
+(`ghcr.io/<owner>/<repo>-docs:latest`).
+
+Optional auto-deploy: if the `REMOTE_PATH` repository variable is set (the
+directory holding the VPS `docker-compose.yml`, e.g. `/opt/apps/famo`), the
+workflow SSHes in and runs `docker compose pull && docker compose up -d`.
+Secrets used: `HOST`, `USER`, `SSH_KEY`. None are stored in the repository.
 
 ---
 
 ## 4. Local preview of the docs site
 
-The Compose service deliberately publishes **no host port** — it joins the
-external `proxy` network and is reached through the VPS reverse proxy. For a
-local preview, map a port just for the session:
-
 ```bash
 composer docs:generate
-cp openapi.yaml docs-site/openapi.yaml
-docker run --rm -p 8081:80 \
-  -v "$PWD/docs-site:/usr/share/nginx/html:ro" \
-  -v "$PWD/docs.nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
-  nginx:alpine
+npx @redocly/cli@1 bundle openapi.yaml -o openapi.json
+docker build -f docs.Dockerfile -t famo-docs:local .
+docker run --rm -p 8081:80 famo-docs:local
 # http://localhost:8081/
 ```
 
-(The container config lives in `docker-compose.yml`; the `proxy` network is
-created once on the server with `docker network create proxy`.)
+`docs.Dockerfile` copies `docs-site/`, `docs.nginx.conf`, `openapi.yaml` and
+`openapi.json` into an `nginx:alpine` image. The production service in
+`docker-compose.yml` publishes no host port — it is reached through the VPS
+reverse proxy on the external `proxy` network (created once with
+`docker network create proxy`).
