@@ -6,10 +6,11 @@ namespace App\Modules\Exams;
 
 use App\Core\ApiException;
 use App\Core\Database;
+use App\Modules\Lernito\EffectiveQuestionUnits;
 use App\Modules\Lernito\LernitoAnswerKeyStore;
 use App\Modules\Lernito\LernitoClient;
 use App\Modules\Lernito\LernitoClientInterface;
-use App\Modules\Lernito\QuestionNormalizer;
+use App\Modules\Lernito\LernitoRepository;
 use RuntimeException;
 use Throwable;
 
@@ -50,21 +51,9 @@ final class AnswerSheetService
             throw new ApiException('این جلسه آزمون فهرست سوال ندارد.', 422, 'ANSWER_SHEET_NO_QUESTIONS');
         }
 
-        $keyRows = $this->loadAnswerKeys($questions, $session);
-        $items = [];
-        foreach ($questions as $q) {
-            $position = (int) $q['position'];
-            $meta = $keyRows[$position] ?? null;
-            $items[] = [
-                'position'     => $position,
-                'question_id'  => (string) $q['question_lernito_id'],
-                'gradeable'    => $meta['gradeable'] ?? false,
-                'correct'      => $meta['correct'] ?? null,
-                'choice_count' => $meta['choice_count'] ?? 0,
-                'lesson'       => $meta['lesson'] ?? null,
-                'chapter'      => $meta['chapter'] ?? null,
-                'warning_code' => $meta['warning_code'] ?? null,
-            ];
+        $items = $this->loadEffectiveUnits($questions, $session);
+        if ($items === []) {
+            throw new ApiException('این جلسه آزمون سؤال مؤثری برای پاسخبرگ ندارد.', 422, 'ANSWER_SHEET_NO_QUESTIONS');
         }
 
         $stored = AnswerSheet::findBySessionId($sessionId);
@@ -77,7 +66,7 @@ final class AnswerSheetService
             'questions'         => $items,
             'question_count'    => count($items),
             'gradeable_count'   => $gradeableCount,
-            'sheet'             => $stored !== null ? $this->presentSheet($stored) : null,
+            'sheet'             => $stored !== null ? $this->presentSheet($stored, $items, $sessionId) : null,
         ];
         if ($this->lastSyncError !== null) {
             $result['key_sync_error'] = $this->lastSyncError;
@@ -103,11 +92,18 @@ final class AnswerSheetService
             throw new ApiException('این جلسه آزمون فهرست سوال ندارد.', 422, 'ANSWER_SHEET_NO_QUESTIONS');
         }
 
-        [$raw, $invalid] = $this->validateRawAnswers($answers, $questions);
+        $effectiveUnits = $this->loadEffectiveUnits($questions, $session);
+        if ($effectiveUnits === []) {
+            throw new ApiException('این جلسه آزمون سؤال مؤثری برای پاسخبرگ ندارد.', 422, 'ANSWER_SHEET_NO_QUESTIONS');
+        }
+        $keyRows = [];
+        foreach ($effectiveUnits as $unit) {
+            $keyRows[(int) $unit['position']] = $unit;
+        }
 
-        $keyRows = $this->loadAnswerKeys($questions, $session);
+        [$raw, $invalid] = $this->validateRawAnswers($answers, $effectiveUnits);
         [$raw, $invalid] = $this->validateChoiceBounds($raw, $keyRows, $invalid);
-        $grading = $this->grade($sessionId, $questions, $keyRows, $raw);
+        $grading = $this->grade($sessionId, $effectiveUnits, $keyRows, $raw);
 
         $db = Database::getConnection();
         $startedTx = !$db->inTransaction();
@@ -170,7 +166,7 @@ final class AnswerSheetService
         $sheet = AnswerSheet::findBySessionId($sessionId);
 
         $result = [
-            'sheet'   => $sheet !== null ? $this->presentSheet($sheet) : null,
+            'sheet'   => $sheet !== null ? $this->presentSheet($sheet, $effectiveUnits, $sessionId) : null,
             'report'  => $grading['report'],
             'warnings' => $grading['warnings'],
             'invalid' => $invalid,
@@ -204,29 +200,32 @@ final class AnswerSheetService
     }
 
     /**
-     * Build per-position key metadata. Ensures keys exist in MySQL by syncing
-     * them on demand from the internal gateway into answer_key_json.
+     * Load keys and normalized parts, then use the shared effective-unit projection.
+     * Each returned unit has a sequential, 1-based answer-sheet position.
      *
-     * @param array<int, array<string, mixed>> $questions
+     * @param array<int, array<string, mixed>> $records Parent-level snapshot rows.
      * @param array<string, mixed> $session
-     * @return array<int, array<string, mixed>> keyed by position
+     * @return array<int, array<string, mixed>>
      */
-    private function loadAnswerKeys(array $questions, array $session): array
+    private function loadEffectiveUnits(array $records, array $session): array
     {
-        $byPosition = [];
         $ids = [];
-        foreach ($questions as $q) {
-            $ids[$q['question_lernito_id']] = true;
+        foreach ($records as $record) {
+            $id = trim((string) ($record['question_lernito_id'] ?? ''));
+            if ($id !== '') {
+                $ids[$id] = true;
+            }
         }
         if ($ids === []) {
-            return $byPosition;
+            return [];
         }
         $ids = array_keys($ids);
         $db = Database::getConnection();
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $stmt = $db->prepare(
             "SELECT q.id, q.lernito_id, q.question_type, q.is_descriptive, q.is_multipart,
-                    q.choices_json, q.sub_questions_json, q.answer_key_json, q.answer_synced_at
+                    q.choices_json, q.sub_questions_json, q.answer_key_json, q.answer_synced_at,
+                    q.question_html, q.primary_lesson, q.primary_chapter
              FROM lernito_questions q
              WHERE q.lernito_id IN ({$placeholders})"
         );
@@ -243,75 +242,33 @@ final class AnswerSheetService
         });
         if ($missing !== [] && $this->lernitoClient === null) {
             $this->lernitoClient = new LernitoClient();
-        }        if ($missing !== []) {
+        }
+        if ($missing !== []) {
             $this->syncAnswerKeys($session, $rows);
         }
 
-        foreach ($questions as $q) {
-            $position = (int) $q['position'];
-            $row = $rows[$q['question_lernito_id']] ?? null;
-            if ($row === null) {
-                $byPosition[$position] = [
-                    'gradeable' => false, 'correct' => null, 'choice_count' => 0,
-                    'lesson' => null, 'chapter' => null, 'warning_code' => 'QUESTION_NOT_SYNCED',
-                ];
-                continue;
-            }
-
-            $lessonPart = $this->loadPartMeta((int) $row['id']);
-            $base = [
-                'lesson' => $lessonPart['lesson'] ?? null,
-                'chapter' => $lessonPart['chapter'] ?? null,
-            ];
-
-            if ((int) $row['is_descriptive'] === 1 || (string) $row['question_type'] === 'descriptive') {
-                $byPosition[$position] = $base + [
-                    'gradeable' => false, 'correct' => null, 'choice_count' => 0,
-                    'warning_code' => 'DESCRIPTIVE_NOT_SUPPORTED',
-                ];
-                continue;
-            }
-
-            $key = $this->decode($row['answer_key_json'] ?? null) ?? [];
-            $subParts = QuestionNormalizer::normalizeSubParts($q['sub_parts'] ?? null);
-            $isMultipart = (int) $row['is_multipart'] === 1;
-
-            if ($isMultipart) {
-                if (is_array($subParts) && count($subParts) === 1) {
-                    $subIdx = (int) $subParts[0];
-                    $subKey = is_array($key['sub_questions'] ?? null)
-                        ? ($key['sub_questions'][$subIdx] ?? null) : null;
-                    $correct = is_array($subKey) && array_key_exists('answer', $subKey)
-                        ? $subKey['answer'] : null;
-                    $correct = is_int($correct) ? $correct : null;
-                    $byPosition[$position] = $base + [
-                        'gradeable' => $correct !== null,
-                        'correct' => $correct,
-                        'choice_count' => is_array($subKey) ? (int) ($subKey['choice_count'] ?? 0) : 0,
-                        'warning_code' => $correct === null ? 'KEY_MISSING' : null,
-                    ];
-                } else {
-                    // Multipart without a unique sub-part index can't map to one answer.
-                    $byPosition[$position] = $base + [
-                        'gradeable' => false, 'correct' => null, 'choice_count' => 0,
-                        'warning_code' => $subParts === null ? 'MULTIPART_WITHOUT_SUBPARTS' : 'KEY_MISSING',
-                    ];
-                }
-                continue;
-            }
-
-            $correct = is_array($key) && array_key_exists('answer', $key) ? $key['answer'] : null;
-            $correct = is_int($correct) ? $correct : null;
-            $choicesCount = is_array($this->decode($row['choices_json'] ?? null))
-                ? count($this->decode($row['choices_json'])) : 0;
-            $byPosition[$position] = $base + [
-                'gradeable' => $correct !== null,
-                'correct' => $correct,
-                'choice_count' => $choicesCount,
-                'warning_code' => $correct === null ? 'KEY_MISSING' : null,
-            ];
+        $partsMap = (new LernitoRepository($db))->loadQuestionPartsMap($ids);
+        $questionsById = [];
+        foreach ($rows as $id => $row) {
+            $parts = $partsMap[$id] ?? null;
+            $row['is_multipart'] = $parts['is_multipart'] ?? ((int) $row['is_multipart'] === 1);
+            $row['parts'] = $parts['parts'] ?? [];
+            $questionsById[$id] = $row;
         }
-        return $byPosition;
+
+        $expanded = EffectiveQuestionUnits::effectiveUnits($records, $questionsById);
+        return array_map(static fn (array $unit): array => [
+            'position'        => (int) $unit['position'],
+            'parent_position' => (int) $unit['parent_position'],
+            'sub_part_index'  => $unit['sub_part_index'],
+            'question_id'     => (string) $unit['question_id'],
+            'gradeable'       => (bool) $unit['gradeable'],
+            'correct'         => $unit['correct'],
+            'choice_count'    => (int) $unit['choice_count'],
+            'lesson'          => $unit['lesson'],
+            'chapter'         => $unit['chapter'],
+            'warning_code'    => $unit['warning_code'],
+        ], $expanded['units']);
     }
 
     /**
@@ -375,34 +332,11 @@ final class AnswerSheetService
     }
 
     /**
-     * Lesson/chapter of a question's first non-descriptive part (subject grouping).
-     *
-     * @return array{lesson: ?string, chapter: ?string}
-     */
-    private function loadPartMeta(int $questionId): array
-    {
-        $stmt = Database::getConnection()->prepare(
-            'SELECT lesson, chapter FROM lernito_question_parts
-             WHERE question_id = :qid AND is_descriptive = 0
-             ORDER BY part_index ASC LIMIT 1'
-        );
-        $stmt->execute([':qid' => $questionId]);
-        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
-        if (!is_array($row)) {
-            return ['lesson' => null, 'chapter' => null];
-        }
-        return [
-            'lesson'  => ($row['lesson'] ?? '') !== '' ? (string) $row['lesson'] : null,
-            'chapter' => ($row['chapter'] ?? '') !== '' ? (string) $row['chapter'] : null,
-        ];
-    }
-
-    /**
      * Validate admin-entered answers: integer positions within range, integer
      * choices within per-question choice bounds, no duplicate positions.
      *
      * @param array<int, mixed> $answers
-     * @param array<int, array<string, mixed>> $questions
+     * @param array<int, array<string, mixed>> $questions Effective units with 1-based positions.
      * @return array{0: array<int, array{position: int, choice: int}>, 1: array<int, array{position: int, error: string}>}
      */
     private function validateRawAnswers(array $answers, array $questions): array
@@ -410,11 +344,8 @@ final class AnswerSheetService
         if ($answers === []) {
             throw new ApiException('پاسخبری وارد نشده است.', 422, 'ANSWER_SHEET_EMPTY');
         }
-        $maxPosition = 0;
+        $maxPosition = count($questions);
         $seen = [];
-        foreach ($questions as $q) {
-            $maxPosition = max($maxPosition, (int) $q['position']);
-        }
 
         $raw = [];
         $invalid = [];
@@ -489,7 +420,7 @@ final class AnswerSheetService
     /**
      * Grade raw answers against the key metadata.
      *
-     * @param array<int, array<string, mixed>> $questions
+     * @param array<int, array<string, mixed>> $questions Effective units with 1-based positions.
      * @param array<int, array<string, mixed>> $keyRows
      * @param array<int, array{position: int, choice: int}> $raw
      * @return array<string, mixed>
@@ -513,7 +444,14 @@ final class AnswerSheetService
 
         foreach ($questions as $q) {
             $position = (int) $q['position'];
-            $meta = $keyRows[$position] ?? ['gradeable' => false, 'correct' => null, 'choice_count' => 0, 'lesson' => null, 'chapter' => null, 'warning_code' => 'KEY_MISSING'];
+            $meta = $keyRows[$position] ?? [
+                'gradeable' => false,
+                'correct' => null,
+                'choice_count' => 0,
+                'lesson' => null,
+                'chapter' => null,
+                'warning_code' => 'KEY_MISSING',
+            ];
             $questionCount++;
 
             $choice = $choiceByPosition[$position] ?? null;
@@ -524,7 +462,12 @@ final class AnswerSheetService
             }
 
             if ((bool) $meta['gradeable']) {
-                $snapshot[$position] = ['question_id' => (string) $q['question_lernito_id'], 'correct' => (int) $meta['correct']];
+                $snapshot[$position] = [
+                    'question_id' => (string) $q['question_id'],
+                    'correct' => (int) $meta['correct'],
+                    'parent_position' => (int) $q['parent_position'],
+                    'sub_part_index' => $q['sub_part_index'],
+                ];
                 if ($choice === null) {
                     $blankCount++;
                     $outcome = 'blank';
@@ -549,12 +492,15 @@ final class AnswerSheetService
                 $warnings[] = [
                     'code' => (string) ($meta['warning_code'] ?? 'KEY_MISSING'),
                     'position' => $position,
-                    'question_id' => (string) $q['question_lernito_id'],
+                    'question_id' => (string) $q['question_id'],
                 ];
             }
 
             $perQuestion[] = [
                 'position' => $position,
+                'parent_position' => (int) $q['parent_position'],
+                'sub_part_index' => $q['sub_part_index'],
+                'question_id' => (string) $q['question_id'],
                 'choice' => $choice,
                 'correct' => $meta['correct'],
                 'outcome' => $outcome,
@@ -611,7 +557,12 @@ final class AnswerSheetService
             'warnings' => $warnings,
             'flags' => $flags,
             'key_snapshot' => $snapshot,
-            'report' => ['per_question' => $perQuestion, 'subjects' => $subjects, 'flags' => $flags],
+            'report' => [
+                'position_encoding' => 'effective_units_v1',
+                'per_question' => $perQuestion,
+                'subjects' => $subjects,
+                'flags' => $flags,
+            ],
             'subjects' => $subjects,
         ];
     }
@@ -633,20 +584,68 @@ final class AnswerSheetService
      * @param array<string, mixed> $sheet
      * @return array<string, mixed>
      */
-    private function presentSheet(array $sheet): array
+    private function presentSheet(array $sheet, array $effectiveUnits = [], ?int $sessionId = null): array
     {
+        $rawAnswers = is_array($sheet['raw_answers'] ?? null) ? $sheet['raw_answers'] : [];
+        $grading = is_array($sheet['grading'] ?? null) ? $sheet['grading'] : null;
+        $isEffectiveEncoding = ($grading['position_encoding'] ?? null) === 'effective_units_v1';
+        $projectedDraft = null;
+
+        // Legacy rows stored the zero-based parent snapshot position. Project
+        // those answers onto the new sequential unit positions at read time;
+        // do not rewrite the persisted draft or its 43-row snapshot.
+        if (!$isEffectiveEncoding && $effectiveUnits !== []) {
+            $unitsByParentPosition = [];
+            foreach ($effectiveUnits as $unit) {
+                $unitsByParentPosition[(int) $unit['parent_position']][] = $unit;
+            }
+            $mapped = [];
+            foreach ($rawAnswers as $answer) {
+                if (!is_array($answer)) {
+                    continue;
+                }
+                $parentPosition = (int) ($answer['position'] ?? -1);
+                $parentUnits = $unitsByParentPosition[$parentPosition] ?? [];
+                // An old answer at a multi-unit parent has no reliable per-part
+                // interpretation. Existing code could not enter keys for such
+                // parents, so only uniquely mapped parents are restored.
+                if (count($parentUnits) !== 1) {
+                    continue;
+                }
+                $mapped[] = [
+                    'position' => (int) $parentUnits[0]['position'],
+                    'choice' => (int) ($answer['choice'] ?? 0),
+                ];
+            }
+            $rawAnswers = $mapped;
+
+            if (($sheet['status'] ?? null) === 'draft' && $sessionId !== null) {
+                $keyRows = [];
+                foreach ($effectiveUnits as $unit) {
+                    $keyRows[(int) $unit['position']] = $unit;
+                }
+                $projectedDraft = $this->grade($sessionId, $effectiveUnits, $keyRows, $rawAnswers);
+            }
+        }
+
+        if (is_array($projectedDraft)) {
+            $grading = $projectedDraft['report'];
+        }
+
         return [
             'exam_session_id' => (int) $sheet['exam_session_id'],
             'student_id' => (int) $sheet['student_id'],
-            'raw_answers' => $sheet['raw_answers'],
-            'answer_key_snapshot' => $sheet['answer_key_snapshot'],
-            'grading' => $sheet['grading'],
-            'warnings' => $sheet['warnings'],
-            'question_count' => (int) $sheet['question_count'],
-            'correct_count' => (int) $sheet['correct_count'],
-            'wrong_count' => (int) $sheet['wrong_count'],
-            'blank_count' => (int) $sheet['blank_count'],
-            'no_key_count' => (int) $sheet['no_key_count'],
+            'raw_answers' => $rawAnswers,
+            'answer_key_snapshot' => is_array($projectedDraft)
+                ? $projectedDraft['key_snapshot']
+                : $sheet['answer_key_snapshot'],
+            'grading' => $grading,
+            'warnings' => is_array($projectedDraft) ? $projectedDraft['warnings'] : $sheet['warnings'],
+            'question_count' => is_array($projectedDraft) ? (int) $projectedDraft['question_count'] : (int) $sheet['question_count'],
+            'correct_count' => is_array($projectedDraft) ? (int) $projectedDraft['correct_count'] : (int) $sheet['correct_count'],
+            'wrong_count' => is_array($projectedDraft) ? (int) $projectedDraft['wrong_count'] : (int) $sheet['wrong_count'],
+            'blank_count' => is_array($projectedDraft) ? (int) $projectedDraft['blank_count'] : (int) $sheet['blank_count'],
+            'no_key_count' => is_array($projectedDraft) ? (int) $projectedDraft['no_key_count'] : (int) $sheet['no_key_count'],
             'status' => (string) $sheet['status'],
             'created_at' => (string) $sheet['created_at'],
             'updated_at' => (string) $sheet['updated_at'],
