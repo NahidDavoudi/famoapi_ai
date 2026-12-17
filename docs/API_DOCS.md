@@ -139,7 +139,8 @@ docker compose up -d famo-docs
 
 Optional auto-deploy: if the `REMOTE_PATH` repository variable is set (the
 directory holding the VPS `docker-compose.yml`, e.g. `/opt/apps/famo`), the
-workflow SSHes in and runs `docker compose pull && docker compose up -d`.
+workflow SSHes in, passes the exact image tag it just published as
+`FAMO_DOCS_IMAGE`, and pulls/restarts only the `famo-docs` service.
 Secrets used: `HOST`, `USER`, `SSH_KEY`. None are stored in the repository.
 
 ---

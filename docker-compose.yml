@@ -17,7 +17,7 @@
 
 services:
   famo-docs:
-    image: ${FAMO_DOCS_IMAGE:-ghcr.io/nahiddavoudi/famoapi-docs:latest}
+    image: ${FAMO_DOCS_IMAGE:-ghcr.io/nahiddavoudi/famoapi_ai-docs:latest}
     container_name: famo-docs
     pull_policy: always
     restart: unless-stopped

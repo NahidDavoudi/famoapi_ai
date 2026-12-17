@@ -91,5 +91,6 @@ jobs:
           key: ${{ secrets.SSH_KEY }}
           script: |
             cd ${{ vars.REMOTE_PATH }}
-            docker compose pull
-            docker compose up -d
+            export FAMO_DOCS_IMAGE="${{ env.DOCS_IMAGE }}:latest"
+            docker compose pull famo-docs
+            docker compose up -d famo-docs
