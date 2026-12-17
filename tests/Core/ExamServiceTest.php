@@ -67,10 +67,10 @@ class ExamServiceTest extends TestCase
             percentage REAL NOT NULL DEFAULT 60.0
         )');
 
-        $this->db->exec('CREATE TRIGGER trg_exam_results_pct_update AFTER UPDATE OF total_q, correct ON exam_results
+        $this->db->exec('CREATE TRIGGER trg_exam_results_pct_update AFTER UPDATE OF total_q, correct, wrong ON exam_results
         BEGIN
             UPDATE exam_results
-            SET percentage = ROUND((CAST(NEW.correct AS REAL) / NULLIF(NEW.total_q, 0)) * 100, 2)
+            SET percentage = ROUND((((CAST(NEW.correct AS REAL) * 3) - NEW.wrong) / NULLIF(NEW.total_q, 0) / 3) * 100, 2)
             WHERE id = NEW.id;
         END');
 
@@ -165,7 +165,8 @@ class ExamServiceTest extends TestCase
         $this->seedStudentAndExam(17, '2026-09-01');
         $examId = (int) $this->db->query('SELECT id FROM exam_results LIMIT 1')->fetchColumn();
 
-        // Full update: percentage is recomputed server-side from correct / total_q * 100
+        // Full update: percentage is recomputed server-side with Konkur negative marking
+        // ((3*correct - wrong) / (3*total_q)) * 100 -> ((3*20 - 3) / (3*25)) * 100 = 76.0%
         $updated = $this->service->update($examId, [
             'subject'    => 'ریاضی',
             'chapter'    => 'انتگرال',
@@ -186,7 +187,7 @@ class ExamServiceTest extends TestCase
         self::assertSame(20, $updated['correct']);
         self::assertSame(3, $updated['wrong']);
         self::assertSame(2, $updated['skipped']);
-        self::assertSame(80.0, $updated['percentage']);
+        self::assertSame(76.0, $updated['percentage']);
 
         // Partial update merges existing metrics and clears blank chapter to null
         $patched = $this->service->update($examId, [
@@ -196,10 +197,11 @@ class ExamServiceTest extends TestCase
             'skipped' => 5,
         ]);
 
+        // Partial update: correct=15, wrong=5 of total_q=25 -> ((45 - 5) / 75) * 100 = 53.33%
         self::assertSame(25, $patched['total_q']);
         self::assertSame(15, $patched['correct']);
         self::assertNull($patched['chapter']);
-        self::assertSame(60.0, $patched['percentage']);
+        self::assertSame(53.33, $patched['percentage']);
     }
 
     public function testUpdateExamResultRejectsInvalidMetricsAndMissingRecord(): void
