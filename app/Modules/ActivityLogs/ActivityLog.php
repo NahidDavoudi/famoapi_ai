@@ -657,6 +657,19 @@ class ActivityLog
                     'summary'     => sprintf('ویرایش نمره آزمون #%s', $second),
                 ];
             }
+            if ($second === null && $method === 'DELETE') {
+                $studentId = $body['student_id'] ?? $responseData['student_id'] ?? null;
+                return [
+                    'module'      => 'exams',
+                    'action'      => 'delete_exam',
+                    'target_type' => 'exam',
+                    'target_id'   => $studentId !== null ? (string) $studentId : null,
+                    'summary'     => sprintf(
+                        'حذف کامل نتایج آزمون%s',
+                        $studentId !== null ? " دانش‌آموز #{$studentId}" : ''
+                    ),
+                ];
+            }
             return [
                 'module'      => 'exams',
                 'action'      => 'save_exam',

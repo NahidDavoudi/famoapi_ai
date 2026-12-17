@@ -186,6 +186,78 @@ class ExamController
         return $response;
     }
 
+    #[OA\Delete(
+        path: '/api/v1/exams',
+        tags: ['Exams'],
+        summary: 'Delete an entire exam (all subject rows) for a student on a date',
+        description: 'Removes every exam_results row for student_id + exam_date (all subject rows), together with the dependent exam comments and share links. Accessible to admin and internal_manager. Returns 404 when no exam exists.',
+        operationId: 'examsDelete',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'exam_date', in: 'query', required: true, schema: new OA\Schema(type: 'string', format: 'date')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Exam deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function delete(Request $request, Response $response): Response
+    {
+        $params = $request->getQueryParams();
+        $studentId = isset($params['student_id']) && $params['student_id'] !== ''
+            ? (int) $params['student_id']
+            : 0;
+        $examDate = isset($params['exam_date']) ? trim((string) $params['exam_date']) : '';
+
+        $validator = new \App\Core\Validator();
+        $validator
+            ->required('student_id', 'شناسه دانش‌آموز', $studentId > 0 ? $studentId : null)
+            ->positiveInt('student_id', 'شناسه دانش‌آموز', $studentId)
+            ->required('exam_date', 'تاریخ آزمون', $examDate !== '' ? $examDate : null)
+            ->date('exam_date', 'تاریخ آزمون', $examDate);
+
+        if (!$validator->passes()) {
+            $response->getBody()->write(json_encode([
+                'success' => false, 'data' => null, 'pagination' => null,
+                'error' => ['code' => 'VALIDATION_ERROR', 'message' => $validator->firstError()],
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withStatus(422)->withHeader('Content-Type', 'application/json; charset=utf-8');
+        }
+
+        $decoded = $request->getAttribute('user');
+        $actor = null;
+        if (is_object($decoded)) {
+            $actor = [
+                'id'          => isset($decoded->sub) ? (int) $decoded->sub : (isset($decoded->id) ? (int) $decoded->id : 0),
+                'role'        => strtolower(trim((string) ($decoded->role ?? ''))),
+                'linked_id'   => isset($decoded->linked_id) && $decoded->linked_id !== null ? (int) $decoded->linked_id : null,
+                'ip_address'  => \App\Core\ClientIp::fromRequest($request),
+                'http_method' => strtoupper($request->getMethod()),
+                'endpoint'    => $request->getUri()->getPath(),
+            ];
+        }
+
+        try {
+            $result = $this->service->deleteByStudentAndDate($studentId, $examDate, $actor);
+        } catch (\App\Core\ApiException $e) {
+            $response->getBody()->write(json_encode([
+                'success' => false, 'data' => null, 'pagination' => null,
+                'error' => ['code' => $e->getErrorCode(), 'message' => $e->getMessage()],
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withStatus($e->getHttpStatus())->withHeader('Content-Type', 'application/json; charset=utf-8');
+        }
+
+        $response->getBody()->write(json_encode([
+            'success' => true, 'data' => $result, 'pagination' => null, 'error' => null,
+        ], JSON_UNESCAPED_UNICODE));
+        return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
+    }
+
     #[OA\Post(
         path: '/api/v1/exams',
         tags: ['Exams'],

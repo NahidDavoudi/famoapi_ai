@@ -4693,6 +4693,48 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+    delete:
+      tags:
+        - Exams
+      summary: 'Delete an entire exam (all subject rows) for a student on a date'
+      description: 'Removes every exam_results row for student_id + exam_date (all subject rows), together with the dependent exam comments and share links. Accessible to admin and internal_manager. Returns 404 when no exam exists.'
+      operationId: examsDelete
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        -
+          name: exam_date
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Exam deleted'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
     post:
       tags:
         - Exams

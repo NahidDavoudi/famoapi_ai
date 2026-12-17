@@ -451,6 +451,93 @@ class ExamService
         return $result;
     }
 
+    /**
+     * Delete an entire exam (all subject rows) for one student on one date, plus the
+     * dependent comments and share links. Logged to the staff activity trail with a
+     * snapshot of the removed rows.
+     *
+     * @return array{student_id: int, exam_date: string, deleted: int, comments: int, links: int, subjects: array<int, array<string, mixed>>}
+     */
+    public function deleteByStudentAndDate(int $studentId, string $examDate, ?array $actor = null): array
+    {
+        if ($studentId <= 0) {
+            throw new \App\Core\ApiException('شناسه دانش‌آموز نامعتبر است', 422, 'VALIDATION_ERROR');
+        }
+
+        $examDate = trim($examDate);
+        if (!$this->isValidDate($examDate)) {
+            throw new \App\Core\ApiException('فرمت تاریخ آزمون باید به صورت YYYY-MM-DD باشد', 422, 'VALIDATION_ERROR');
+        }
+
+        $existing = ExamResult::findDetailedByStudentAndDate($studentId, $examDate);
+        if ($existing === []) {
+            throw new \App\Core\ApiException('آزمونی برای این دانش‌آموز در این تاریخ یافت نشد', 404, 'NOT_FOUND');
+        }
+
+        $deleted = ExamResult::deleteByStudentAndDate($studentId, $examDate);
+
+        $subjects = array_map(
+            static fn(array $row): array => [
+                'id'         => (int) $row['id'],
+                'subject'    => (string) $row['subject'],
+                'chapter'    => $row['chapter'] !== null ? (string) $row['chapter'] : null,
+                'total_q'    => (int) $row['total_q'],
+                'correct'    => (int) $row['correct'],
+                'wrong'      => (int) $row['wrong'],
+                'skipped'    => (int) $row['skipped'],
+                'percentage' => isset($row['percentage']) && $row['percentage'] !== null
+                    ? round((float) $row['percentage'], 2)
+                    : null,
+            ],
+            $existing
+        );
+
+        $result = [
+            'student_id' => $studentId,
+            'exam_date'  => $examDate,
+            'deleted'    => (int) $deleted['results'],
+            'comments'   => (int) $deleted['comments'],
+            'links'      => (int) $deleted['links'],
+            'subjects'   => $subjects,
+        ];
+
+        $actorUserId = isset($actor['id']) ? (int) $actor['id'] : 0;
+        $actorRole = strtolower(trim((string) ($actor['role'] ?? '')));
+        if ($actorUserId > 0 && in_array($actorRole, ['admin', 'internal_manager'], true)) {
+            try {
+                ActivityLog::record([
+                    'actor_user_id'   => $actorUserId,
+                    'actor_role'      => $actorRole,
+                    'actor_linked_id' => $actor['linked_id'] ?? null,
+                    'module'          => 'exams',
+                    'action'          => 'delete_exam',
+                    'target_type'     => 'exam',
+                    'target_id'       => (string) $studentId,
+                    'summary'         => sprintf(
+                        'حذف کامل نتایج آزمون (دانش‌آموز #%d، تاریخ %s)',
+                        $studentId,
+                        $examDate
+                    ),
+                    'http_method'     => (string) ($actor['http_method'] ?? 'DELETE'),
+                    'endpoint'        => (string) ($actor['endpoint'] ?? '/api/v1/exams'),
+                    'status_code'     => 200,
+                    'ip_address'      => $actor['ip_address'] ?? null,
+                    'details'         => [
+                        'student_id' => $studentId,
+                        'exam_date'  => $examDate,
+                        'deleted'    => $result['deleted'],
+                        'subjects'   => $subjects,
+                    ],
+                ]);
+                ActivityLog::markRequestRecorded();
+            } catch (\Throwable) {
+                // Never fail the deletion if activity log storage is unavailable (e.g. unit tests)
+            }
+        }
+
+        return $result;
+    }
+
     private function parseStrictInt(mixed $value, string $label, int $min): int
     {
         if (is_bool($value) || !is_scalar($value) || preg_match('/^-?\d+$/', trim((string) $value)) !== 1) {

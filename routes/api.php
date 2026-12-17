@@ -420,6 +420,7 @@ return function (App $app) {
     $app->delete('/api/v1/exams/share-links/{id:[0-9]+}', [$examController, 'revokeShareLink'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/exams/share-links/{id:[0-9]+}/revoke', [$examController, 'revokeShareLink'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/exams', [$examController, 'save'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/exams', [$examController, 'delete'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->map(['PUT', 'PATCH'], '/api/v1/exams/{id:[0-9]+}', [$examController, 'update'])->add($requireExamEditor)->add($authRateLimit)->add($authMiddleware);
 
     // Exam Sessions (Phase 2: Lernito shelf -> smart pre-filled exam entry form)
