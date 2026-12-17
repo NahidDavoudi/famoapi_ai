@@ -266,6 +266,41 @@ final class InternalManagerRbacMatrixTest extends TestCase
             'correct' => 18,
         ]));
         $this->assertSame(403, $resSupPatch->getStatusCode(), 'supporter must remain forbidden on PATCH /exams/{id}');
+
+        // DELETE /api/v1/exams (whole exam) is admin/internal_manager only; teacher & supporter stay 403
+        $deleteUri = "/api/v1/exams?student_id={$this->studentId}&exam_date=2026-12-10";
+        $resSupDelete = $this->handleRequest($this->roleRequest('supporter', 'DELETE', $deleteUri));
+        $this->assertSame(403, $resSupDelete->getStatusCode(), 'supporter must be forbidden on DELETE /exams');
+
+        $resTeacherDelete = $this->handleRequest($this->roleRequest('teacher', 'DELETE', $deleteUri));
+        $this->assertSame(403, $resTeacherDelete->getStatusCode(), 'teacher must be forbidden on DELETE /exams');
+
+        $resDelete = $this->handleRequest($this->roleRequest('internal_manager', 'DELETE', $deleteUri));
+        $this->assertSame(200, $resDelete->getStatusCode(), 'internal_manager must delete a whole exam via DELETE /exams');
+        $deleteJson = json_decode((string) $resDelete->getBody(), true);
+        $this->assertSame(1, $deleteJson['data']['deleted']);
+        $this->assertSame($this->studentId, $deleteJson['data']['student_id']);
+        $this->assertSame('2026-12-10', $deleteJson['data']['exam_date']);
+
+        $countStmt = $this->db->prepare(
+            "SELECT COUNT(*) FROM exam_results WHERE student_id = :sid AND exam_date = '2026-12-10'"
+        );
+        $countStmt->execute([':sid' => $this->studentId]);
+        $this->assertSame(0, (int) $countStmt->fetchColumn(), 'DELETE /exams must remove every subject row for the exam');
+
+        $delLogStmt = $this->db->prepare(
+            "SELECT * FROM staff_activity_logs
+             WHERE module = 'exams' AND action = 'delete_exam' AND actor_user_id = :uid
+             ORDER BY id DESC LIMIT 1"
+        );
+        $delLogStmt->execute([':uid' => $this->internalManagerUserId]);
+        $delLogRow = $delLogStmt->fetch(\PDO::FETCH_ASSOC);
+        $this->assertIsArray($delLogRow, 'DELETE /exams must log a delete_exam activity row');
+        $this->assertSame('internal_manager', $delLogRow['actor_role']);
+
+        // A second DELETE for the now-empty exam returns 404 (no orphan delete)
+        $resDeleteAgain = $this->handleRequest($this->roleRequest('internal_manager', 'DELETE', $deleteUri));
+        $this->assertSame(404, $resDeleteAgain->getStatusCode(), 'deleting a missing exam must return 404');
     }
 
     public function testTuitionMatrixPositiveNegativeAndAuditLog(): void

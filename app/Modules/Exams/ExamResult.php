@@ -258,6 +258,71 @@ class ExamResult
         return (bool) $stmt->fetchColumn();
     }
 
+    /**
+     * Full subject rows for a student on a date. Used to snapshot an exam before
+     * deleting it (audit trail) and to detect "no exam" (empty array -> 404).
+     */
+    public static function findDetailedByStudentAndDate(int $studentId, string $examDate): array
+    {
+        $stmt = Database::getConnection()->prepare(
+            'SELECT id, subject, chapter, total_q, correct, wrong, skipped, percentage
+             FROM exam_results
+             WHERE student_id = ? AND exam_date = ?
+             ORDER BY id ASC'
+        );
+        $stmt->execute([$studentId, $examDate]);
+        return $stmt->fetchAll() ?: [];
+    }
+
+    /**
+     * Delete every exam result row for a student on a date, together with the
+     * dependent comments and share links so no orphaned data is left behind.
+     *
+     * `exam_result_topics` rows are removed automatically via the
+     * `fk_exam_result_topics_result` foreign key (`ON DELETE CASCADE`).
+     *
+     * @return array{results: int, comments: int, links: int}
+     */
+    public static function deleteByStudentAndDate(int $studentId, string $examDate): array
+    {
+        $db = Database::getConnection();
+        $startedTx = !$db->inTransaction();
+        if ($startedTx) {
+            $db->beginTransaction();
+        }
+
+        try {
+            $resultsStmt = $db->prepare(
+                'DELETE FROM exam_results WHERE student_id = ? AND exam_date = ?'
+            );
+            $resultsStmt->execute([$studentId, $examDate]);
+            $results = $resultsStmt->rowCount();
+
+            $commentsStmt = $db->prepare(
+                'DELETE FROM exam_comments WHERE student_id = ? AND exam_date = ?'
+            );
+            $commentsStmt->execute([$studentId, $examDate]);
+            $comments = $commentsStmt->rowCount();
+
+            $linksStmt = $db->prepare(
+                'DELETE FROM exam_result_links WHERE student_id = ? AND exam_date = ?'
+            );
+            $linksStmt->execute([$studentId, $examDate]);
+            $links = $linksStmt->rowCount();
+
+            if ($startedTx) {
+                $db->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($startedTx && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['results' => $results, 'comments' => $comments, 'links' => $links];
+    }
+
     public static function findComments(string $examDate, int $studentId): array
     {
         $stmt = Database::getConnection()->prepare(

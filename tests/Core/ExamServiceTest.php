@@ -242,6 +242,80 @@ class ExamServiceTest extends TestCase
         }
     }
 
+    public function testDeleteExamRemovesAllRowsCommentsAndLinksForStudentAndDate(): void
+    {
+        $this->seedStudentAndExam(17, '2026-09-01');
+        $this->db->prepare(
+            "INSERT INTO exam_results (student_id, exam_date, subject, chapter, total_q, correct, wrong, skipped, percentage)
+             VALUES (17, '2026-09-01', 'ریاضی', 'مشتق', 10, 5, 3, 2, 40.0)"
+        )->execute();
+
+        $this->db->prepare(
+            "INSERT INTO exam_comments (student_id, exam_date, teacher_user_id, body)
+             VALUES (17, '2026-09-01', 5, 'تحلیل عملکرد')"
+        )->execute();
+        $this->db->prepare(
+            "INSERT INTO exam_result_links (token_hash, student_id, exam_date, expires_at)
+             VALUES ('hash-17', 17, '2026-09-01', '2099-01-01 00:00:00')"
+        )->execute();
+
+        // Unrelated exam for another student must stay untouched.
+        $this->seedStudentAndExam(18, '2026-09-02');
+
+        $result = $this->service->deleteByStudentAndDate(17, '2026-09-01');
+
+        self::assertSame(17, $result['student_id']);
+        self::assertSame('2026-09-01', $result['exam_date']);
+        self::assertSame(2, $result['deleted']);
+        self::assertSame(1, $result['comments']);
+        self::assertSame(1, $result['links']);
+        self::assertCount(2, $result['subjects']);
+
+        self::assertSame(
+            0,
+            (int) $this->db->query("SELECT COUNT(*) FROM exam_results WHERE student_id = 17 AND exam_date = '2026-09-01'")->fetchColumn()
+        );
+        self::assertSame(
+            0,
+            (int) $this->db->query('SELECT COUNT(*) FROM exam_comments WHERE student_id = 17')->fetchColumn()
+        );
+        self::assertSame(
+            0,
+            (int) $this->db->query('SELECT COUNT(*) FROM exam_result_links WHERE student_id = 17')->fetchColumn()
+        );
+        self::assertSame(
+            1,
+            (int) $this->db->query('SELECT COUNT(*) FROM exam_results WHERE student_id = 18')->fetchColumn()
+        );
+    }
+
+    public function testDeleteExamThrowsNotFoundOrValidationErrors(): void
+    {
+        try {
+            $this->service->deleteByStudentAndDate(17, '2026-09-01');
+            self::fail('Expected a missing exam to throw 404');
+        } catch (ApiException $e) {
+            self::assertSame(404, $e->getHttpStatus());
+            self::assertSame('NOT_FOUND', $e->getErrorCode());
+        }
+
+        $this->seedStudentAndExam(17, '2026-09-01');
+
+        try {
+            $this->service->deleteByStudentAndDate(17, '2026-02-30');
+            self::fail('Expected an invalid date to throw 422');
+        } catch (ApiException $e) {
+            self::assertSame(422, $e->getHttpStatus());
+            self::assertSame('VALIDATION_ERROR', $e->getErrorCode());
+        }
+
+        // Invalid date must never delete the existing rows.
+        self::assertSame(
+            1,
+            (int) $this->db->query('SELECT COUNT(*) FROM exam_results WHERE student_id = 17')->fetchColumn()
+        );
+    }
+
     public function testCreateShareLinkUsesPublicSiteUrlSpaRouteAndRequiresEnvInProduction(): void
     {
         $this->seedStudentAndExam(17, '2026-09-01');
