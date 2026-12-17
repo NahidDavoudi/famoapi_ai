@@ -350,11 +350,12 @@ class ExamService
 
         if (array_key_exists('percentage', $data) && $data['percentage'] !== null) {
             if (!is_scalar($data['percentage']) || is_bool($data['percentage']) || !is_numeric($data['percentage'])) {
-                throw new \App\Core\ApiException('درصد باید مقدار عددی بین ۰ تا ۱۰۰ باشد', 422, 'VALIDATION_ERROR');
+                throw new \App\Core\ApiException('درصد باید مقدار عددی باشد', 422, 'VALIDATION_ERROR');
             }
             $pct = (float) $data['percentage'];
-            if (!is_finite($pct) || $pct < 0 || $pct > 100) {
-                throw new \App\Core\ApiException('درصد باید بین ۰ تا ۱۰۰ باشد', 422, 'VALIDATION_ERROR');
+            // Konkur negative marking can yield a negative percentage (down to -33.33)
+            if (!is_finite($pct) || $pct < -100 || $pct > 100) {
+                throw new \App\Core\ApiException('درصد باید بین ۱۰۰- تا ۱۰۰ باشد', 422, 'VALIDATION_ERROR');
             }
         }
 
@@ -384,7 +385,8 @@ class ExamService
             throw new \App\Core\ApiException('نتیجه آزمون یافت نشد', 404, 'NOT_FOUND');
         }
 
-        $computedPercentage = round(($effectiveCorrect / $effectiveTotal) * 100, 2);
+        // Konkur negative marking: ((3*correct - wrong) / (3*total_q)) * 100
+        $computedPercentage = round((((($effectiveCorrect * 3) - $effectiveWrong) / ($effectiveTotal * 3)) * 100), 2);
 
         $result = [
             'id'                    => (int) $updated['id'],

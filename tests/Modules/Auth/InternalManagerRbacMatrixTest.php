@@ -216,7 +216,7 @@ final class InternalManagerRbacMatrixTest extends TestCase
         $this->assertSame(200, $resPatch->getStatusCode(), 'internal_manager must edit exam scores via PATCH /exams/{id}');
         $patchJson = json_decode((string) $resPatch->getBody(), true);
         $this->assertSame(16, $patchJson['data']['exam']['correct']);
-        $this->assertEquals(80.0, (float) $patchJson['data']['exam']['percentage']);
+        $this->assertEquals(76.67, (float) $patchJson['data']['exam']['percentage']);
 
         $logStmt = $this->db->prepare(
             "SELECT * FROM staff_activity_logs
@@ -235,7 +235,7 @@ final class InternalManagerRbacMatrixTest extends TestCase
         $this->assertSame(5, $details['before']['wrong']);
         $this->assertSame(16, $details['after']['correct']);
         $this->assertSame(2, $details['after']['wrong']);
-        $this->assertEquals(80.0, (float) $details['after']['percentage']);
+        $this->assertEquals(76.67, (float) $details['after']['percentage']);
 
         // internal_manager: admin-only Lernito sync endpoints remain 403
         foreach ([
