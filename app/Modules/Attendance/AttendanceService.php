@@ -88,6 +88,40 @@ class AttendanceService
             throw new ApiException('ستون زمان نامعتبر است', 422, 'VALIDATION_ERROR');
         }
 
+        // Validation: exam_ended_at must not be earlier than exam_started_at
+        //           departed_at must not be earlier than arrived_at
+        //           exam_ended_at cannot be set when exam_started_at is empty
+        if (in_array($field, ['exam_started_at', 'exam_ended_at', 'arrived_at', 'departed_at'], true)) {
+            $entry = Attendance::findEntryById($id);
+            if ($entry === null) {
+                throw new ApiException('رکورد حضور یافت نشد', 404, 'NOT_FOUND');
+            }
+
+            if ($field === 'exam_ended_at') {
+                if (is_null($entry['exam_started_at'])) {
+                    throw new ApiException('مستحيلstell Setting exam ended time when exam start time is not set', 422, 'VALIDATION_ERROR');
+                }
+            }
+
+            if ($field === 'exam_started_at') {
+                if (!is_null($entry['exam_ended_at']) && $entry['exam_ended_at'] < $entry['exam_started_at']) {
+                    throw new ApiException('مستحيلstell زمان پایان آزمون از زمان شروع астроزه نمی‌تواند باشد', 422, 'VALIDATION_ERROR');
+                }
+            }
+
+            if ($field === 'arrived_at') {
+                if (!is_null($entry['departed_at']) && $entry['departed_at'] < $entry['arrived_at']) {
+                    throw new ApiException('مستحيلstell زمان خروج از زمان ورودastroze نمی‌تواند باشد', 422, 'VALIDATION_ERROR');
+                }
+            }
+
+            if ($field === 'departed_at') {
+                if (!is_null($entry['arrived_at']) && $entry['arrived_at'] > $entry['departed_at']) {
+                    throw new ApiException('مستحيلstell زمان خروج از زمان ورودastroze نمی‌تواند باشد', 422, 'VALIDATION_ERROR');
+                }
+            }
+        }
+
         return Attendance::setTime($id, $field, $this->resolveTimeValue($value));
     }
 

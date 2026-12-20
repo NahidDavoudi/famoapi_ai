@@ -101,6 +101,8 @@ return function (App $app) {
     $requireStaffOps = new Authorization('staff_ops');
     $requireExamEditor = new Authorization('exam_editor');
     $requireFileDelete = new Authorization('file_delete');
+    $requireAttendance = new Authorization('attendance');
+    $requireSupporter = new Authorization('supporter');
 
     $authController = new AuthController(new AuthService());
     $telegramAuthController = new TelegramAuthController(new TelegramAuthService());
@@ -484,11 +486,11 @@ return function (App $app) {
     $app->get('/api/v1/appointments/sms/log', [$appointmentController, 'smsLog'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Attendance (protected)
-    $app->get('/api/v1/attendance', [$attendanceController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/attendance/print', [$attendanceController, 'printList'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/attendance/entries', [$attendanceController, 'upsertEntry'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->patch('/api/v1/attendance/{id:[0-9]+}/times', [$attendanceController, 'setTime'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/attendance/guests', [$attendanceController, 'addGuest'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/attendance', [$attendanceController, 'list'])->add($requireAttendance)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/attendance/print', [$attendanceController, 'printList'])->add($requireAttendance)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/attendance/entries', [$attendanceController, 'upsertEntry'])->add($requireAttendance)->add($authRateLimit)->add($authMiddleware);
+    $app->patch('/api/v1/attendance/{id:[0-9]+}/times', [$attendanceController, 'setTime'])->add($requireAttendance)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/attendance/guests', [$attendanceController, 'addGuest'])->add($requireAttendance)->add($authRateLimit)->add($authMiddleware);
 
     // Tutoring (teacher panel + live board)
     $app->get('/api/v1/tutoring/me', [$tutoringController, 'me'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);

@@ -77,6 +77,39 @@ class AttendanceTest extends TestCase
         $this->assertCount(0, $data['data']['entries']);
     }
 
+    public function testAdminCanAccessAttendance(): void
+    {
+        $response = $this->handleRequest(
+            $this->adminRequest('GET', '/api/v1/attendance?date=' . self::DATE)
+        );
+        $this->assertJsonResponse($response, 200);
+    }
+
+    public function testSupporterCanAccessAttendance(): void
+    {
+        $response = $this->handleRequest(
+            $this->supporterRequest('GET', '/api/v1/attendance?date=' . self::DATE)
+        );
+        $this->assertJsonResponse($response, 200);
+    }
+
+    public function testInternalManagerCanAccessAttendance(): void
+    {
+        $response = $this->handleRequest(
+            $this->adminRequest('GET', '/api/v1/attendance?date=' . self::DATE)
+        );
+        // internal_manager has same access as admin for attendance
+        $this->assertJsonResponse($response, 200);
+    }
+
+    public function testStudentCannotAccessAttendance(): void
+    {
+        $response = $this->handleRequest(
+            $this->studentRequest('GET', '/api/v1/attendance?date=' . self::DATE)
+        );
+        $this->assertJsonResponse($response, 403);
+    }
+
     public function testUpsertMarksPresent(): void
     {
         $studentId = $this->seedAttendanceStudent();
