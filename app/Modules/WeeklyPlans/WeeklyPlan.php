@@ -214,7 +214,7 @@ class WeeklyPlan
                 'day_index'       => $dayIndex,
                 'day_name'        => self::DAY_NAMES[$dayIndex] ?? 'نامشخص',
                 'time_index'      => $timeIndex,
-                'time_label'      => $event['time_label'] ?? $event['timeLabel'] ?? ($times[$timeIndex] ?? null),
+                'time_label'      => self::formatTimeLabel($event['time_label'] ?? $event['timeLabel'] ?? ($times[$timeIndex] ?? null)),
                 'topic_id'        => $first['id'] ?? null,
                 'topic_path'      => $first['path'] ?? null,
                 'topic_path_short'=> $first['pathShort'] ?? null,
@@ -243,6 +243,25 @@ class WeeklyPlan
         }
 
         return $count;
+    }
+
+    /** Format a time slot (string or {start, end}) for storage in events.time_label. */
+    private static function formatTimeLabel(mixed $value): ?string
+    {
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            return $trimmed !== '' ? $trimmed : null;
+        }
+        if (is_array($value)) {
+            $start = trim((string) ($value['start'] ?? ''));
+            $end = trim((string) ($value['end'] ?? ''));
+            if ($start !== '' && $end !== '') {
+                return "{$start} - {$end}";
+            }
+            $single = $start !== '' ? $start : $end;
+            return $single !== '' ? $single : null;
+        }
+        return null;
     }
 
     /** Normalize the topic chips of an event from either payload shape. */

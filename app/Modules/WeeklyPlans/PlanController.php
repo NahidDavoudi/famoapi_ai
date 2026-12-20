@@ -114,20 +114,30 @@ class PlanController
             new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
         ]
     )]
-    public function save(Request $request, Response $response): Response
+    private function validatePlanPayload(array $body): \App\Core\Validator
     {
-        $body = $request->getParsedBody() ?? [];
-
         $validator = new \App\Core\Validator();
+
+        if (isset($body['student_id']) && $body['student_id'] !== '' && $body['student_id'] !== null) {
+            $validator->positiveInt('student_id', 'شناسه دانش‌آموز', $body['student_id']);
+        }
+
+        $weekDate = $body['week_date'] ?? $body['week_start_date'] ?? ($body['meta']['date'] ?? null);
         $validator
-            ->required('student_id', 'شناسه دانش‌آموز', $body['student_id'] ?? null)
-            ->positiveInt('student_id', 'شناسه دانش‌آموز', $body['student_id'] ?? null)
-            ->required('week_start_date', 'تاریخ شروع هفته', $body['week_start_date'] ?? null)
-            ->string('week_start_date', 'تاریخ شروع هفته', $body['week_start_date'] ?? null);
+            ->required('week_date', 'تاریخ شروع هفته', $weekDate)
+            ->string('week_date', 'تاریخ شروع هفته', $weekDate);
 
         if (isset($body['days']) && !is_array($body['days'])) {
             $validator->addError('days', 'روزهای برنامه باید آرایه باشند');
         }
+
+        return $validator;
+    }
+
+    public function save(Request $request, Response $response): Response
+    {
+        $body = $request->getParsedBody() ?? [];
+        $validator = $this->validatePlanPayload($body);
 
         if (!$validator->passes()) {
             return $this->fail($response, new \App\Core\ApiException($validator->firstError(), 422, 'VALIDATION_ERROR'));
@@ -179,16 +189,7 @@ class PlanController
         $body = $request->getParsedBody() ?? [];
         $body['plan_id'] = (int) $args['id'];
 
-        $validator = new \App\Core\Validator();
-        $validator
-            ->required('student_id', 'شناسه دانش‌آموز', $body['student_id'] ?? null)
-            ->positiveInt('student_id', 'شناسه دانش‌آموز', $body['student_id'] ?? null)
-            ->required('week_start_date', 'تاریخ شروع هفته', $body['week_start_date'] ?? null)
-            ->string('week_start_date', 'تاریخ شروع هفته', $body['week_start_date'] ?? null);
-
-        if (isset($body['days']) && !is_array($body['days'])) {
-            $validator->addError('days', 'روزهای برنامه باید آرایه باشند');
-        }
+        $validator = $this->validatePlanPayload($body);
 
         if (!$validator->passes()) {
             return $this->fail($response, new \App\Core\ApiException($validator->firstError(), 422, 'VALIDATION_ERROR'));

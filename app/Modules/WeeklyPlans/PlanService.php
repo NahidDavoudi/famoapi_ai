@@ -12,6 +12,7 @@ class PlanService
 
     private const FIELD_MAP = [
         'math'       => 'ریاضی',
+        'tajrobi'    => 'تجربی',
         'تجربی'    => 'تجربی',
         'humanities' => 'انسانی',
         'middle'     => 'راهنمایی',
@@ -59,7 +60,7 @@ class PlanService
         $meta = is_array($payload['meta'] ?? null) ? $payload['meta'] : [];
         $planId = (int) ($payload['plan_id'] ?? 0);
 
-        $weekDate = trim((string) ($payload['week_date'] ?? $meta['date'] ?? ''));
+        $weekDate = trim((string) ($payload['week_date'] ?? $payload['week_start_date'] ?? $meta['date'] ?? ''));
         $weeklyNotes = $payload['weekly_notes'] ?? $payload['weeklyNotes'] ?? null;
         $times = is_array($payload['times'] ?? null) ? $payload['times'] : [];
         $events = is_array($payload['events'] ?? null) ? $payload['events'] : [];
