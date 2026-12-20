@@ -26,16 +26,19 @@ final class AnswerSheetService
 {
     private ?ExamSessionRepository $sessionRepo;
     private ?LernitoClientInterface $lernitoClient;
+    private ?AnswerSheetSubjectGrouper $subjectGrouper;
 
     /** Last on-demand key-sync error, surfaced to the UI when non-null. */
     private ?string $lastSyncError = null;
 
     public function __construct(
         ?ExamSessionRepository $sessionRepo = null,
-        ?LernitoClientInterface $lernitoClient = null
+        ?LernitoClientInterface $lernitoClient = null,
+        ?AnswerSheetSubjectGrouper $subjectGrouper = null
     ) {
         $this->sessionRepo = $sessionRepo;
         $this->lernitoClient = $lernitoClient;
+        $this->subjectGrouper = $subjectGrouper;
     }
 
     /**
@@ -125,7 +128,16 @@ final class AnswerSheetService
                 $exclusion['sub_part_index']
             )] = $exclusion;
         }
-        $grading = $this->grade($sessionId, $effectiveUnits, $keyRows, $raw, $excludedByKey);
+        $studentMeta = $this->sessionRepo()->findStudentFieldAndGrade($studentId) ?? [];
+        $grading = $this->grade(
+            $sessionId,
+            $effectiveUnits,
+            $keyRows,
+            $raw,
+            $excludedByKey,
+            isset($studentMeta['field']) ? (string) $studentMeta['field'] : null,
+            $studentMeta['grade'] ?? null
+        );
 
         $db = Database::getConnection();
         $startedTx = !$db->inTransaction();
@@ -214,6 +226,72 @@ final class AnswerSheetService
         return $this->sessionRepo ?? new ExamSessionRepository();
     }
 
+    private function subjectGrouper(): AnswerSheetSubjectGrouper
+    {
+        return $this->subjectGrouper ?? new AnswerSheetSubjectGrouper();
+    }
+
+    /**
+     * Attach curriculum metadata only when the saved session topic resolves to
+     * the same canonical lesson AND grade. Multiple matching rows contribute
+     * their topic IDs; a singular session-topic ID is returned only if unique.
+     *
+     * @param array<string, mixed> $subjectRow
+     * @param array<int, array<string, mixed>> $sessionTopics
+     * @return array{subject_id: ?int, exam_session_topic_id: ?int, topic_ids: array<int, int>}
+     */
+    private function matchSessionTopics(
+        array $subjectRow,
+        array $sessionTopics,
+        ?string $studentField,
+        int|string|null $studentGrade
+    ): array {
+        $matched = [];
+        foreach ($sessionTopics as $topic) {
+            $resolved = $this->subjectGrouper()->resolveUnit(
+                [
+                    'lesson' => (string) ($topic['lesson'] ?? ''),
+                    'chapter' => (string) ($topic['topic'] ?? ''),
+                ],
+                $studentField,
+                $subjectRow['grade'] ?? $studentGrade
+            );
+            if (
+                $resolved['canonical_lesson'] !== ($subjectRow['canonical_lesson'] ?? null)
+                || $resolved['grade'] !== ($subjectRow['grade'] ?? null)
+            ) {
+                continue;
+            }
+            $matched[] = $topic;
+        }
+
+        $subjectIds = [];
+        $sessionTopicIds = [];
+        $topicIds = [];
+        foreach ($matched as $topic) {
+            $subjectId = isset($topic['subject_id']) ? (int) $topic['subject_id'] : 0;
+            if ($subjectId > 0 && !in_array($subjectId, $subjectIds, true)) {
+                $subjectIds[] = $subjectId;
+            }
+            $sessionTopicId = isset($topic['id']) ? (int) $topic['id'] : 0;
+            if ($sessionTopicId > 0 && !in_array($sessionTopicId, $sessionTopicIds, true)) {
+                $sessionTopicIds[] = $sessionTopicId;
+            }
+            foreach ((array) ($topic['topic_ids'] ?? []) as $rawTopicId) {
+                $topicId = (int) $rawTopicId;
+                if ($topicId > 0 && !in_array($topicId, $topicIds, true)) {
+                    $topicIds[] = $topicId;
+                }
+            }
+        }
+
+        return [
+            'subject_id' => count($subjectIds) === 1 ? $subjectIds[0] : null,
+            'exam_session_topic_id' => count($sessionTopicIds) === 1 ? $sessionTopicIds[0] : null,
+            'topic_ids' => $topicIds,
+        ];
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -252,7 +330,8 @@ final class AnswerSheetService
         $stmt = $db->prepare(
             "SELECT q.id, q.lernito_id, q.question_type, q.is_descriptive, q.is_multipart,
                     q.choices_json, q.sub_questions_json, q.answer_key_json, q.answer_synced_at,
-                    q.question_html, q.primary_lesson, q.primary_chapter
+                    q.question_html, q.topics_json, q.primary_segment, q.primary_group,
+                    q.primary_grade, q.primary_lesson, q.primary_chapter, q.primary_subject
              FROM lernito_questions q
              WHERE q.lernito_id IN ({$placeholders})"
         );
@@ -295,6 +374,11 @@ final class AnswerSheetService
             'lesson'          => $unit['lesson'],
             'chapter'         => $unit['chapter'],
             'warning_code'    => $unit['warning_code'],
+            'grade'           => $unit['grade'] ?? null,
+            'group_name'      => $unit['group_name'] ?? null,
+            'segment'         => $unit['segment'] ?? null,
+            'subject0'        => $unit['subject0'] ?? null,
+            'topics'          => is_array($unit['topics'] ?? null) ? $unit['topics'] : [],
         ], $expanded['units']);
     }
 
@@ -453,16 +537,27 @@ final class AnswerSheetService
      * @param array<int, array<string, mixed>> $keyRows
      * @param array<int, array{position: int, choice: int}> $raw
      * @param array<string, array<string, mixed>> $excludedByKey
+     * @param string|null $studentField
      * @return array<string, mixed>
      */
-    private function grade(int $sessionId, array $questions, array $keyRows, array $raw, array $excludedByKey = []): array
+    private function grade(
+        int $sessionId,
+        array $questions,
+        array $keyRows,
+        array $raw,
+        array $excludedByKey = [],
+        ?string $studentField = null,
+        int|string|null $studentGrade = null,
+        bool $canonicalGrouping = true
+    ): array
     {
         $choiceByPosition = [];
         foreach ($raw as $entry) {
             $choiceByPosition[(int) $entry['position']] = (int) $entry['choice'];
         }
 
-        $groups = []; // (lesson, chapter) => counts
+        $groupUnits = [];
+        $legacyGroups = [];
         $warnings = [];
         $questionCount = 0;
         $correctCount = 0;
@@ -475,6 +570,9 @@ final class AnswerSheetService
 
         foreach ($questions as $q) {
             $position = (int) $q['position'];
+            $canonical = $canonicalGrouping
+                ? $this->subjectGrouper()->resolveUnit($q, $studentField, $studentGrade)
+                : $this->legacyUnitLabels($q);
             $meta = $keyRows[$position] ?? [
                 'gradeable' => false,
                 'correct' => null,
@@ -483,6 +581,8 @@ final class AnswerSheetService
                 'chapter' => null,
                 'warning_code' => 'KEY_MISSING',
             ];
+            $meta['lesson'] = $canonical['raw_lesson'] !== '' ? $canonical['raw_lesson'] : $meta['lesson'];
+            $meta['chapter'] = $canonical['raw_chapter'] !== '' ? $canonical['raw_chapter'] : $meta['chapter'];
 
             $choice = $choiceByPosition[$position] ?? null;
             $choiceCount = (int) $meta['choice_count'];
@@ -510,6 +610,9 @@ final class AnswerSheetService
                     'outcome' => 'excluded',
                     'lesson' => $meta['lesson'],
                     'chapter' => $meta['chapter'],
+                    'canonical_lesson' => $canonical['canonical_lesson'],
+                    'grade' => $canonical['grade'],
+                    'flags' => $canonical['flags'],
                     'exclusion_reason' => $exclusion['reason'],
                     'exclusion_note' => $exclusion['note'],
                 ];
@@ -535,14 +638,22 @@ final class AnswerSheetService
                     $wrongCount++;
                     $outcome = 'wrong';
                 }
-                $groupKey = ($meta['lesson'] ?? 'سایر') . "\0" . ($meta['chapter'] ?? '');
-                $bucket = $groups[$groupKey] ?? [
-                    'lesson' => $meta['lesson'] ?? 'سایر', 'chapter' => $meta['chapter'],
-                    'total_q' => 0, 'correct' => 0, 'wrong' => 0, 'skipped' => 0,
-                ];
-                $bucket['total_q']++;
-                $bucket[$outcome === 'blank' ? 'skipped' : $outcome]++;
-                $groups[$groupKey] = $bucket;
+                if ($canonicalGrouping) {
+                    $groupUnits[] = $canonical + ['outcome' => $outcome];
+                } else {
+                    $legacyKey = ($meta['lesson'] ?? 'سایر') . "\0" . ($meta['chapter'] ?? '');
+                    $bucket = $legacyGroups[$legacyKey] ?? [
+                        'lesson' => $meta['lesson'] ?? 'سایر',
+                        'chapter' => $meta['chapter'],
+                        'total_q' => 0,
+                        'correct' => 0,
+                        'wrong' => 0,
+                        'skipped' => 0,
+                    ];
+                    $bucket['total_q']++;
+                    $bucket[$outcome === 'blank' ? 'skipped' : $outcome]++;
+                    $legacyGroups[$legacyKey] = $bucket;
+                }
             } else {
                 $noKeyCount++;
                 $outcome = 'no_key';
@@ -563,37 +674,26 @@ final class AnswerSheetService
                 'outcome' => $outcome,
                 'lesson' => $meta['lesson'],
                 'chapter' => $meta['chapter'],
+                'canonical_lesson' => $canonical['canonical_lesson'],
+                'grade' => $canonical['grade'],
+                'flags' => $canonical['flags'],
             ];
         }
 
-        $subjects = [];
+        $subjects = $this->subjectGrouper()->groupResolvedUnits($groupUnits);
         $sessionTopics = $this->sessionRepo()->loadSessionTopics($sessionId);
-        foreach ($groups as $bucket) {
-            $matchedTopic = null;
-            foreach ($sessionTopics as $t) {
-                if (($t['lesson'] ?? '') === $bucket['lesson']) {
-                    $topic = $t['topic'] ?? null;
-                    if (($bucket['chapter'] ?? null) !== null && $topic !== null && $topic === $bucket['chapter']) {
-                        $matchedTopic = $t;
-                        break;
-                    }
-                    if ($matchedTopic === null && $topic === null) {
-                        $matchedTopic = $t; // lesson-level fallback row
-                    }
-                }
-            }
-            $subjects[] = [
-                'subject' => (string) $bucket['lesson'],
-                'chapter' => $bucket['chapter'],
-                'total_q' => (int) $bucket['total_q'],
-                'correct' => (int) $bucket['correct'],
-                'wrong' => (int) $bucket['wrong'],
-                'skipped' => (int) $bucket['skipped'],
-                'subject_id' => $matchedTopic !== null ? ($matchedTopic['subject_id'] ?? null) : null,
-                'exam_session_topic_id' => $matchedTopic !== null ? ($matchedTopic['id'] ?? null) : null,
-                'topic_ids' => $matchedTopic !== null ? ($matchedTopic['topic_ids'] ?? []) : [],
-            ];
+        foreach ($subjects as &$subjectRow) {
+            $matches = $this->matchSessionTopics(
+                $subjectRow,
+                $sessionTopics,
+                $studentField,
+                $studentGrade
+            );
+            $subjectRow['subject_id'] = $matches['subject_id'];
+            $subjectRow['exam_session_topic_id'] = $matches['exam_session_topic_id'];
+            $subjectRow['topic_ids'] = $matches['topic_ids'];
         }
+        unset($subjectRow);
 
         // High blank ratio / incomplete key warnings for UI confirmation gate.
         $answered = $correctCount + $wrongCount;
@@ -708,8 +808,8 @@ final class AnswerSheetService
 
     /**
      * Applies the final, admin-reviewed subject rows for `apply` when provided
-     * (answer-sheet transfer flow with merged form rows). Falls back to the
-     * computed `(lesson, chapter)` buckets for backward compatibility.
+     * (answer-sheet transfer flow with reviewed form rows). Falls back to the
+     * server-computed canonical `(lesson, grade)` rows when no override exists.
      *
      * @param array<int, array<string, mixed>> $computed
      * @param array<int, mixed>|null $overrides
@@ -834,7 +934,16 @@ final class AnswerSheetService
                 foreach ($effectiveUnits as $unit) {
                     $keyRows[(int) $unit['position']] = $unit;
                 }
-                $projectedDraft = $this->grade($sessionId, $effectiveUnits, $keyRows, $rawAnswers);
+                $studentMeta = $this->sessionRepo()->findStudentFieldAndGrade((int) ($sheet['student_id'] ?? 0)) ?? [];
+                $projectedDraft = $this->grade(
+                    $sessionId,
+                    $effectiveUnits,
+                    $keyRows,
+                    $rawAnswers,
+                    [],
+                    isset($studentMeta['field']) ? (string) $studentMeta['field'] : null,
+                    $studentMeta['grade'] ?? null
+                );
             }
         }
 
