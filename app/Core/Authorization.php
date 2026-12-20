@@ -48,8 +48,35 @@ class Authorization implements MiddlewareInterface
             'message' => 'دسترسی محدود به کادر آموزشی و اجرایی',
         ],
         'exam_editor' => [
-            'roles'   => ['admin', 'teacher', 'internal_manager'],
-            'message' => 'دسترسی محدود به مدیر، مدرس و مدیر داخلی',
+            'roles'   => ['admin', 'teacher', 'internal_manager', 'supporter'],
+            'message' => 'دسترسی محدود به مدیر، مدرس، مدیر داخلی و پشتیبان',
+        ],
+        // Exam permissions are intentionally separate from the broad `ops`
+        // group: supporters own the exam workflow, but must not inherit access
+        // to unrelated operational or financial endpoints.
+        'exam_read' => [
+            'roles'   => ['admin', 'supporter', 'internal_manager', 'teacher', 'student'],
+            'message' => 'دسترسی محدود به اطلاعات آزمون',
+        ],
+        'exam_ops' => [
+            'roles'   => ['admin', 'supporter', 'internal_manager'],
+            'message' => 'مدیریت آزمون برای این نقش مجاز نیست',
+        ],
+        'exam_delete' => [
+            'roles'   => ['admin', 'internal_manager'],
+            'message' => 'حذف گروهی قدیمی آزمون فقط برای مدیران مجاز است',
+        ],
+        'exam_result_delete' => [
+            'roles'   => ['admin', 'supporter', 'internal_manager'],
+            'message' => 'حذف نتیجه آزمون برای این نقش مجاز نیست',
+        ],
+        'exam_bin_restore' => [
+            'roles'   => ['admin', 'supporter', 'internal_manager'],
+            'message' => 'بازیابی آزمون برای این نقش مجاز نیست',
+        ],
+        'exam_bin_purge' => [
+            'roles'   => ['admin'],
+            'message' => 'پاک‌سازی دائمی Bin فقط برای ادمین مجاز است',
         ],
         'file_delete' => [
             'roles'   => ['admin', 'supporter', 'teacher', 'student'],

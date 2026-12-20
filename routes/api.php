@@ -23,6 +23,8 @@ use App\Modules\Supporters\SupporterController;
 use App\Modules\Supporters\SupporterService;
 use App\Modules\Exams\ExamController;
 use App\Modules\Exams\ExamService;
+use App\Modules\Exams\ExamEventController;
+use App\Modules\Exams\ExamBinController;
 use App\Modules\WeeklyPlans\PlanController;
 use App\Modules\WeeklyPlans\PlanService;
 use App\Modules\Reports\ReportController;
@@ -100,6 +102,12 @@ return function (App $app) {
     $requireOps = new Authorization('ops');
     $requireStaffOps = new Authorization('staff_ops');
     $requireExamEditor = new Authorization('exam_editor');
+    $requireExamRead = new Authorization('exam_read');
+    $requireExamOps = new Authorization('exam_ops');
+    $requireExamDelete = new Authorization('exam_delete');
+    $requireExamResultDelete = new Authorization('exam_result_delete');
+    $requireExamBinRestore = new Authorization('exam_bin_restore');
+    $requireExamBinPurge = new Authorization('exam_bin_purge');
     $requireFileDelete = new Authorization('file_delete');
     $requireAttendance = new Authorization('attendance');
     $requireSupporter = new Authorization('supporter');
@@ -115,6 +123,8 @@ return function (App $app) {
     $instructorController = new InstructorController(new InstructorService());
     $supporterController = new SupporterController(new SupporterService());
     $examController = new ExamController(new ExamService());
+    $examEventController = new ExamEventController();
+    $examBinController = new ExamBinController();
     $planController = new PlanController(new PlanService());
     $reportController = new ReportController(new ReportService());
     $fileController = new FileController(new FileService());
@@ -256,9 +266,9 @@ return function (App $app) {
     $app->post('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'update'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'delete'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'listStudentShelves'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'assignStudentShelf'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/students/{id:[0-9]+}/shelves/{shelfId:[0-9]+}', [$examSessionController, 'unassignStudentShelf'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'listStudentShelves'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'assignStudentShelf'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/students/{id:[0-9]+}/shelves/{shelfId:[0-9]+}', [$examSessionController, 'unassignStudentShelf'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
 
     // Courses (protected)
     $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
@@ -411,32 +421,40 @@ return function (App $app) {
         ->add(new BotServiceMiddleware());
 
     // Exams (protected)
-    $app->get('/api/v1/exams', [$examController, 'getAll'])->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/exams/dates', [$examController, 'getDates'])->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-bin', [$examBinController, 'list'])->add($requireExamBinRestore)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-bin/{id:[0-9]+}/restore', [$examBinController, 'restore'])->add($requireExamBinRestore)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/exam-bin/{id:[0-9]+}', [$examBinController, 'purge'])->add($requireExamBinPurge)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/exam-results/{id:[0-9]+}', [$examBinController, 'deleteResult'])->add($requireExamResultDelete)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-events', [$examEventController, 'list'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-events', [$examEventController, 'create'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-events/{eventId:[0-9]+}/students/{studentId:[0-9]+}/start', [$examEventController, 'start'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-events/{eventId:[0-9]+}/students/{studentId:[0-9]+}/finish', [$examEventController, 'finish'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exams', [$examController, 'getAll'])->add($requireExamRead)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exams/dates', [$examController, 'getDates'])->add($requireExamRead)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/exams/students', [$examController, 'getStudents'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/exams/details', [$examController, 'getDetails'])->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exams/details', [$examController, 'getDetails'])->add($requireExamRead)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/exams/comments', [$examController, 'upsertComment'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/exams/share-links', [$examController, 'listShareLinks'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/exams/share-links', [$examController, 'createShareLink'])->add($smsShareIpLimit)->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/exams/share-links/send-sms', [$examController, 'sendShareLinkSms'])->add($smsIpLimit)->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/exams/share-links/{id:[0-9]+}', [$examController, 'revokeShareLink'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/exams/share-links/{id:[0-9]+}/revoke', [$examController, 'revokeShareLink'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exams', [$examController, 'save'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/exams', [$examController, 'delete'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exams', [$examController, 'save'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/exams', [$examController, 'delete'])->add($requireExamDelete)->add($authRateLimit)->add($authMiddleware);
     $app->map(['PUT', 'PATCH'], '/api/v1/exams/{id:[0-9]+}', [$examController, 'update'])->add($requireExamEditor)->add($authRateLimit)->add($authMiddleware);
 
     // Exam Sessions (Phase 2: Lernito shelf -> smart pre-filled exam entry form)
-    $app->get('/api/v1/exam-sessions', [$examSessionController, 'listSessions'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exam-sessions', [$examSessionController, 'createSession'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/exam-sessions/{id:[0-9]+}', [$examSessionController, 'getSession'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/exam-sessions/{id:[0-9]+}/topics', [$examSessionController, 'updateTopics'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exam-sessions/{id:[0-9]+}/recalculate', [$examSessionController, 'recalculateTopics'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-sessions', [$examSessionController, 'listSessions'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-sessions', [$examSessionController, 'createSession'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-sessions/{id:[0-9]+}', [$examSessionController, 'getSession'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/exam-sessions/{id:[0-9]+}/topics', [$examSessionController, 'updateTopics'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-sessions/{id:[0-9]+}/recalculate', [$examSessionController, 'recalculateTopics'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
 
     // Electronic Answer Sheet (beta) — raw answers -> key-based grading -> results
     $answerSheetController = new AnswerSheetController();
-    $app->get('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'getKeyPreview'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'saveSheet'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet/apply', [$answerSheetController, 'applySheet'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'getKeyPreview'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'saveSheet'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet/apply', [$answerSheetController, 'applySheet'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
 
     // Curriculum Tree & Smart Autocomplete (backed by canonical `curriculum_nodes`)
     $app->get('/api/v1/curriculum/autocomplete', [$curriculumController, 'autocomplete'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
@@ -548,8 +566,8 @@ return function (App $app) {
     $app->map(['PUT', 'PATCH'], '/api/v1/admin/sms/patterns', [$smsSettingsController, 'updatePatterns'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Admin Lernito Question Bank Sync & Shelf Search
-    $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content', [$lernitoController, 'shelfContent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content', [$lernitoController, 'shelfContent'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content/refresh', [$lernitoController, 'refreshShelfContent'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/sync', [$lernitoController, 'triggerSync'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/sync/status', [$lernitoController, 'syncStatus'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
