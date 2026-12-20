@@ -722,7 +722,8 @@ final class LernitoRepository
         $stmt = $this->db->prepare(
             "SELECT q.lernito_id, q.is_multipart,
                     p.part_index, p.part_type, p.is_descriptive,
-                    p.segment, p.grade, p.group_name, p.lesson, p.chapter, p.subject, p.has_topic
+                    p.segment, p.grade, p.group_name, p.lesson, p.chapter, p.subject, p.has_topic,
+                    p.topics_json
              FROM lernito_questions q
              LEFT JOIN lernito_question_parts p ON p.question_id = q.id
              WHERE q.lernito_id IN ({$placeholders})
@@ -751,6 +752,7 @@ final class LernitoRepository
                     'chapter'        => $row['chapter'],
                     'subject'        => $row['subject'],
                     'has_topic'      => (int) $row['has_topic'],
+                    'topics_json'    => $row['topics_json'],
                 ];
             }
         }

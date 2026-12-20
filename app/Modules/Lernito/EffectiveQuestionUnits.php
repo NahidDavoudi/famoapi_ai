@@ -63,8 +63,13 @@ final class EffectiveQuestionUnits
                         'part_index'     => (int) $partIndex,
                         'part_type'      => $partType,
                         'is_descriptive' => QuestionNormalizer::isDescriptiveType($partType) ? 1 : 0,
+                        'segment'        => $topic['segment'] ?? null,
+                        'grade'          => $topic['grade'] ?? null,
+                        'group_name'     => $topic['group'] ?? $topic['group_name'] ?? null,
                         'lesson'         => $topic['lesson'] ?? null,
                         'chapter'        => $topic['chapter'] ?? null,
+                        'subject'        => $topic['subject0'] ?? $topic['subject'] ?? null,
+                        'topics_json'    => $topics,
                     ];
                 }
             } elseif (
@@ -72,13 +77,20 @@ final class EffectiveQuestionUnits
                 && (array_key_exists('question_html', $question) || array_key_exists('choices_json', $question))
             ) {
                 $partType = (string) ($question['question_type'] ?? $question['type'] ?? 'unknown');
+                $questionTopics = self::decodeArray($question['topics_json'] ?? $question['topics'] ?? null) ?? [];
+                $topic = self::firstTopic($questionTopics);
                 $partsByIndex[0] = [
                     'part_index'     => 0,
                     'part_type'      => $partType,
                     'is_descriptive' => !empty($question['is_descriptive'])
                         || QuestionNormalizer::isDescriptiveType($partType) ? 1 : 0,
-                    'lesson'         => $question['primary_lesson'] ?? null,
-                    'chapter'        => $question['primary_chapter'] ?? null,
+                    'segment'        => $topic['segment'] ?? $question['primary_segment'] ?? null,
+                    'grade'          => $topic['grade'] ?? $question['primary_grade'] ?? null,
+                    'group_name'     => $topic['group'] ?? $topic['group_name'] ?? $question['primary_group'] ?? null,
+                    'lesson'         => $topic['lesson'] ?? $question['primary_lesson'] ?? null,
+                    'chapter'        => $topic['chapter'] ?? $question['primary_chapter'] ?? null,
+                    'subject'        => $topic['subject0'] ?? $topic['subject'] ?? $question['primary_subject'] ?? null,
+                    'topics_json'    => $questionTopics,
                 ];
             }
 
@@ -164,6 +176,10 @@ final class EffectiveQuestionUnits
 
                 $lesson = $part['lesson'] ?? $question['primary_lesson'] ?? null;
                 $chapter = $part['chapter'] ?? $question['primary_chapter'] ?? null;
+                $topics = self::decodeArray($part['topics_json'] ?? null) ?? [];
+                if ($topics === []) {
+                    $topics = self::decodeArray($question['topics_json'] ?? $question['topics'] ?? null) ?? [];
+                }
                 $units[] = [
                     // Answer-sheet positions are sequential and 1-based, independent of parent snapshot positions.
                     'position'           => count($units) + 1,
@@ -176,6 +192,11 @@ final class EffectiveQuestionUnits
                     'warning_code'       => $correct === null ? 'KEY_MISSING' : null,
                     'lesson'             => is_string($lesson) && $lesson !== '' ? $lesson : null,
                     'chapter'            => is_string($chapter) && $chapter !== '' ? $chapter : null,
+                    'grade'              => $part['grade'] ?? $question['primary_grade'] ?? null,
+                    'group_name'         => $part['group_name'] ?? $part['group'] ?? $question['primary_group'] ?? null,
+                    'segment'            => $part['segment'] ?? $question['primary_segment'] ?? null,
+                    'subject0'           => $part['subject'] ?? $question['primary_subject'] ?? null,
+                    'topics'             => $topics,
                     'question_html'      => (string) ($subQuestion['question'] ?? $parentHtml),
                     'parent_question_html' => $parentHtml,
                     'part_type'          => $partType,
