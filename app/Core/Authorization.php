@@ -19,6 +19,10 @@ class Authorization implements MiddlewareInterface
             'roles'   => ['admin', 'supporter'],
             'message' => 'دسترسی محدود به پشتیبانان',
         ],
+        'attendance' => [
+            'roles'   => ['admin', 'supporter', 'internal_manager'],
+            'message' => 'دسترسی محدود به مدیر، پشتیبان و مدیر داخلي',
+        ],
         'internal' => [
             'roles'   => ['admin', 'internal_manager'],
             'message' => 'دسترسی محدود به مدیر داخلی و ادمین',

@@ -343,8 +343,12 @@ class PlanController
             ->string('name', 'نام قالب', $body['name'] ?? null)
             ->maxLength('name', 'نام قالب', $body['name'] ?? null, 150);
 
-        if (!isset($body['days']) || !is_array($body['days']) || empty($body['days'])) {
-            $validator->addError('days', 'روزهای قالب الزامی است');
+        $hasDays = isset($body['days']) && is_array($body['days']) && !empty($body['days']);
+        $hasItems = isset($body['items']) && is_array($body['items']) && !empty($body['items']);
+        $hasEvents = isset($body['events']) && is_array($body['events']) && !empty($body['events']);
+
+        if (!$hasDays && !$hasItems && !$hasEvents) {
+            $validator->addError('items', 'حداقل یک رویداد برای ذخیره قالب الزامی است');
         }
 
         if (!$validator->passes()) {
