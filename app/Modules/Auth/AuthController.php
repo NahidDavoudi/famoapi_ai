@@ -824,6 +824,7 @@ class AuthController
     public function me(Request $request, Response $response): Response
     {
         $decoded = $request->getAttribute('user');
+        $impersonation = $request->getAttribute('impersonation');
 
         try {
             $userData = $this->service->me((int) $decoded->sub);
@@ -838,6 +839,18 @@ class AuthController
                 ],
             ], JSON_UNESCAPED_UNICODE));
             return $response->withStatus($e->getHttpStatus())->withHeader('Content-Type', 'application/json; charset=utf-8');
+        }
+
+        // Add impersonation info if applicable
+        if ($impersonation !== null && is_array($impersonation)) {
+            $userData['impersonation'] = true;
+            $userData['impersonation_admin_id'] = $impersonation['admin_id'] ?? null;
+            $userData['impersonation_target_id'] = $impersonation['target_id'] ?? null;
+            $userData['impersonation_target_role'] = $impersonation['target_role'] ?? null;
+            $userData['impersonation_scope'] = $impersonation['scope'] ?? 'read_only';
+            $userData['impersonation_panel'] = $impersonation['panel'] ?? null;
+            // Include token expiry for client-side countdown
+            $userData['token_exp'] = $decoded->exp ?? null;
         }
 
         $response->getBody()->write(json_encode([
@@ -1091,5 +1104,381 @@ class AuthController
             return $default;
         }
         return max(1, (int) $value);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Impersonation
+    // ─────────────────────────────────────────────────────────────
+
+    #[OA\Post(
+        path: '/api/v1/auth/impersonation/start',
+        tags: ['Auth'],
+        summary: 'Start impersonation: generate one-time code for target user',
+        description: 'Admin only (2FA verified). Returns a one-time code in a URL fragment for secure exchange. Target must not be admin.',
+        operationId: 'authImpersonationStart',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['target_id', 'target_panel'],
+                properties: [
+                    new OA\Property(property: 'target_id', type: 'integer', description: 'Target user ID'),
+                    new OA\Property(property: 'target_panel', type: 'string', enum: ['dash', 'teacher', 'manager', 'admin', 'plan', 'shelf'], description: 'Target panel for impersonation'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Code generated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+            new OA\Response(response: 503, ref: '#/components/responses/ServiceUnavailable'),
+        ]
+    )]
+    public function impersonationStart(Request $request, Response $response): Response
+    {
+        $decoded = $request->getAttribute('user');
+        $adminId = (int) ($decoded->sub ?? 0);
+
+        // Check admin allowlist
+        if (!\App\Core\ImpersonationService::isAdminAllowed($adminId)) {
+            return $this->forbiddenResponse($response, 'شما مجاز به استفاده از ایمپرسونیشن نیستید');
+        }
+
+        $body = $request->getParsedBody() ?? [];
+
+        $validator = new Validator();
+        $validator
+            ->required('target_id', 'شناسه کاربر هدف', $body['target_id'] ?? null)
+            ->positiveInt('target_id', 'شناسه کاربر هدف', $body['target_id'] ?? null)
+            ->required('target_panel', 'پنل هدف', $body['target_panel'] ?? null)
+            ->inArray('target_panel', 'پنل هدف', $body['target_panel'] ?? '', ['dash', 'teacher', 'manager', 'admin', 'plan', 'shelf']);
+
+        if (!$validator->passes()) {
+            return $this->validationFailure($response, $validator->firstError());
+        }
+
+        $targetId = (int) $body['target_id'];
+        $targetPanel = (string) $body['target_panel'];
+
+        try {
+            // Validate target user
+            $target = \App\Core\ImpersonationService::validateTarget($targetId);
+
+            // Check if target panel matches target role
+            $allowedPanels = \App\Core\ImpersonationService::getAllowedPanelsForRole($target['role']);
+            if (!in_array($targetPanel, $allowedPanels, true)) {
+                throw new \App\Core\ApiException('پنل هدف با نقش کاربر همخوانی ندارد', 422, 'PANEL_ROLE_MISMATCH');
+            }
+
+            // Generate one-time code
+            $codeData = \App\Core\ImpersonationService::generateCode($adminId, $targetId, $targetPanel);
+
+            // Audit log
+            try {
+                \App\Modules\ActivityLogs\ActivityLog::record([
+                    'actor_user_id'   => $adminId,
+                    'actor_role'      => 'admin',
+                    'actor_linked_id' => isset($decoded->linked_id) ? (int) $decoded->linked_id : null,
+                    'actor_name'      => $decoded->full_name ?? $decoded->username ?? null,
+                    'module'          => 'auth',
+                    'action'          => 'impersonation_start',
+                    'target_type'     => 'user',
+                    'target_id'       => (string) $targetId,
+                    'summary'         => "شروع ایمپرسونیشن کاربر {$target['full_name']} (ID: {$targetId}) برای پنل {$targetPanel}",
+                    'http_method'     => 'POST',
+                    'endpoint'        => '/api/v1/auth/impersonation/start',
+                    'status_code'     => 200,
+                    'ip_address'      => \App\Core\ClientIp::fromRequest($request),
+                    'details'         => [
+                        'target_id'     => $targetId,
+                        'target_role'   => $target['role'],
+                        'target_panel'  => $targetPanel,
+                        'code_expires'  => gmdate('Y-m-d H:i:s', time() + 60),
+                    ],
+                ]);
+            } catch (\Throwable) {
+            }
+
+            $exchangeBase = $this->getImpersonationExchangeBase($targetPanel);
+            $exchangeUrl = $exchangeBase . $codeData['fragment'];
+
+            $response->getBody()->write(json_encode([
+                'success'    => true,
+                'data'       => [
+                    'code'          => $codeData['code'],
+                    'fragment'      => $codeData['fragment'],
+                    'exchange_url'  => $exchangeUrl,
+                    'expires_in'    => 60,
+                    'target'        => [
+                        'id'   => $targetId,
+                        'role' => $target['role'],
+                        'name' => $target['full_name'],
+                        'panel'=> $targetPanel,
+                    ],
+                ],
+                'pagination' => null,
+                'error'      => null,
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
+
+        } catch (\App\Core\ApiException $e) {
+            return $this->failure($response, $e);
+        }
+    }
+
+    #[OA\Post(
+        path: '/api/v1/auth/impersonation/exchange',
+        tags: ['Auth'],
+        summary: 'Exchange one-time code for impersonation token',
+        description: 'Consumes the one-time code atomically and returns a 15-min read-only impersonation JWT. No auth required; uses code from body.',
+        operationId: 'authImpersonationExchange',
+        security: [],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['code'],
+                properties: [
+                    new OA\Property(property: 'code', type: 'string', description: 'One-time code from start response'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Impersonation token issued', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 400, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 404, description: 'Code not found, expired, or already used'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 503, ref: '#/components/responses/ServiceUnavailable'),
+        ]
+    )]
+    public function impersonationExchange(Request $request, Response $response): Response
+    {
+        $body = $request->getParsedBody() ?? [];
+
+        $validator = new Validator();
+        $validator
+            ->required('code', 'کد یک‌بارمصرف', $body['code'] ?? null)
+            ->string('code', 'کد یک‌بارمصرف', $body['code'] ?? null);
+
+        if (!$validator->passes()) {
+            return $this->validationFailure($response, $validator->firstError());
+        }
+
+        $code = (string) $body['code'];
+
+        try {
+            // Atomically consume code
+            $codeData = \App\Core\ImpersonationService::consumeCode($code);
+            if (!$codeData) {
+                throw new \App\Core\ApiException('کد یک‌بارمصرف نامعتبر، منقضی شده، یا قبلاً استفاده شده است', 404, 'CODE_INVALID');
+            }
+
+            $adminId = $codeData['admin_id'];
+            $targetId = $codeData['target_id'];
+            $targetPanel = $codeData['target_panel'];
+
+            // Validate target again (defense in depth)
+            $target = \App\Core\ImpersonationService::validateTarget($targetId);
+
+            // Issue impersonation token
+            $tokenData = \App\Core\ImpersonationService::issueToken(
+                $adminId,
+                $targetId,
+                $target['role'],
+                $target['student_id'],
+                $target['instructor_id'],
+                $targetPanel
+            );
+
+            // Audit log
+            try {
+                \App\Modules\ActivityLogs\ActivityLog::record([
+                    'actor_user_id'   => $adminId,
+                    'actor_role'      => 'admin',
+                    'actor_linked_id' => null,
+                    'actor_name'      => null,
+                    'module'          => 'auth',
+                    'action'          => 'impersonation_exchange',
+                    'target_type'     => 'user',
+                    'target_id'       => (string) $targetId,
+                    'summary'         => "تبدیل کد ایمپرسونیشن برای کاربر ID {$targetId} در پنل {$targetPanel}",
+                    'http_method'     => 'POST',
+                    'endpoint'        => '/api/v1/auth/impersonation/exchange',
+                    'status_code'     => 200,
+                    'ip_address'      => \App\Core\ClientIp::fromRequest($request),
+                    'details'         => [
+                        'target_id'     => $targetId,
+                        'target_role'   => $target['role'],
+                        'target_panel'  => $targetPanel,
+                        'token_expires' => gmdate('Y-m-d H:i:s', time() + ($tokenData['expires_in'] ?? 900)),
+                    ],
+                ]);
+            } catch (\Throwable) {
+            }
+
+            // Return token in body (NO Set-Cookie)
+            $response->getBody()->write(json_encode([
+                'success'    => true,
+                'data'       => [
+                    'token'       => $tokenData['token'],
+                    'expires_in'  => $tokenData['expires_in'],
+                    'target'      => $tokenData['target'],
+                    'impersonation' => true,
+                ],
+                'pagination' => null,
+                'error'      => null,
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
+
+        } catch (\App\Core\ApiException $e) {
+            return $this->failure($response, $e);
+        }
+    }
+
+    #[OA\Post(
+        path: '/api/v1/auth/impersonation/exit',
+        tags: ['Auth'],
+        summary: 'Exit impersonation: revoke the impersonation token',
+        description: 'Revokes the current impersonation JWT (blacklists jti). Only works with impersonation token in Bearer header. Returns 200 with no cookie changes.',
+        operationId: 'authImpersonationExit',
+        security: [['bearerAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Impersonation ended', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, description: 'Not an impersonation session'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function impersonationExit(Request $request, Response $response): Response
+    {
+        $authHeader = $request->getHeaderLine('Authorization');
+        $token = str_starts_with($authHeader, 'Bearer ') ? trim(substr($authHeader, 7)) : null;
+
+        if (!$token) {
+            return $this->unauthorized('توکن ایمپرسونیشن ارسال نشده است');
+        }
+
+        try {
+            $decoded = \App\Core\Auth::decode($token);
+        } catch (\Exception) {
+            return $this->unauthorized('توکن نامعتبر یا منقضی شده است');
+        }
+
+        if (!\App\Core\Auth::isImpersonation($decoded)) {
+            return $this->forbiddenResponse($response, 'این نشست ایمپرسونیشن نیست');
+        }
+
+        // Revoke token (blacklist jti)
+        \App\Core\ImpersonationService::revokeToken($token);
+
+        // Audit log
+        $impData = \App\Core\Auth::getImpersonationData($decoded);
+        try {
+            \App\Modules\ActivityLogs\ActivityLog::record([
+                'actor_user_id'   => $impData['admin_id'] ?? 0,
+                'actor_role'      => 'admin',
+                'actor_linked_id' => null,
+                'actor_name'      => null,
+                'module'          => 'auth',
+                'action'          => 'impersonation_exit',
+                'target_type'     => 'user',
+                'target_id'       => (string) ($impData['target_id'] ?? 0),
+                'summary'         => "خروج از ایمپرسونیشن کاربر ID {$impData['target_id']}",
+                'http_method'     => 'POST',
+                'endpoint'        => '/api/v1/auth/impersonation/exit',
+                'status_code'     => 200,
+                'ip_address'      => \App\Core\ClientIp::fromRequest($request),
+                'details'         => [
+                    'target_id'     => $impData['target_id'] ?? 0,
+                    'target_role'   => $impData['target_role'] ?? '',
+                    'target_panel'  => $impData['panel'] ?? '',
+                ],
+            ]);
+        } catch (\Throwable) {
+        }
+
+        // Return success - NO Set-Cookie (client clears sessionStorage)
+        $response->getBody()->write(json_encode([
+            'success'    => true,
+            'data'       => ['message' => 'ایمپرسونیشن پایان یافت'],
+            'pagination' => null,
+            'error'      => null,
+        ], JSON_UNESCAPED_UNICODE));
+        return $response->withHeader('Content-Type', 'application/json; charset=utf-8');
+    }
+
+    /**
+     * Get the base URL for impersonation exchange for a target panel.
+     */
+    private function getImpersonationExchangeBase(string $panel): string
+    {
+        $bases = [
+            'dash'      => 'https://dash.famoacademy.ir',
+            'teacher'   => 'https://teacher.famoacademy.ir',
+            'manager'   => 'https://manager.famoacademy.ir',
+            'admin'     => 'https://admin.famoacademy.ir',
+            'plan'      => 'https://plan.famoacademy.ir',
+            'shelf'     => 'https://shelf.famoacademy.ir',
+        ];
+        return $bases[$panel] ?? 'https://famoacademy.ir';
+    }
+
+    private function forbiddenResponse(Response $response, string $message): Response
+    {
+        $response->getBody()->write(json_encode([
+            'success'    => false,
+            'data'       => null,
+            'pagination' => null,
+            'error'      => [
+                'code'    => 'FORBIDDEN',
+                'message' => $message,
+            ],
+        ], JSON_UNESCAPED_UNICODE));
+        return $response->withStatus(403)->withHeader('Content-Type', 'application/json; charset=utf-8');
+    }
+
+    private function validationFailure(Response $response, string $message): Response
+    {
+        $response->getBody()->write(json_encode([
+            'success'    => false,
+            'data'       => null,
+            'pagination' => null,
+            'error'      => [
+                'code'    => 'VALIDATION_ERROR',
+                'message' => $message,
+            ],
+        ], JSON_UNESCAPED_UNICODE));
+        return $response->withStatus(422)->withHeader('Content-Type', 'application/json; charset=utf-8');
+    }
+
+    private function failure(Response $response, \App\Core\ApiException $e): Response
+    {
+        $response->getBody()->write(json_encode([
+            'success'    => false,
+            'data'       => null,
+            'pagination' => null,
+            'error'      => [
+                'code'    => $e->getErrorCode(),
+                'message' => $e->getMessage(),
+            ],
+        ], JSON_UNESCAPED_UNICODE));
+        return $response->withStatus($e->getHttpStatus())->withHeader('Content-Type', 'application/json; charset=utf-8');
+    }
+
+    private function unauthorized(string $message): Response
+    {
+        $response = new \Slim\Psr7\Response();
+        $response->getBody()->write(json_encode([
+            'success'    => false,
+            'data'       => null,
+            'pagination' => null,
+            'error'      => [
+                'code'    => 'UNAUTHORIZED',
+                'message' => $message,
+            ],
+        ], JSON_UNESCAPED_UNICODE));
+        return $response->withStatus(401)->withHeader('Content-Type', 'application/json; charset=utf-8');
     }
 }

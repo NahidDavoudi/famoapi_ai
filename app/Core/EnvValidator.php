@@ -21,6 +21,7 @@ final class EnvValidator
 
     private const POSITIVE_INT_KEYS = [
         'JWT_TTL',
+        'JWT_IMP_TTL',
         'UPLOAD_MAX_SIZE',
         'AUTH_2FA_CHALLENGE_TTL',
         'AUTH_2FA_LOCKOUT_SECONDS',
