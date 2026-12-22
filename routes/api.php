@@ -207,6 +207,14 @@ return function (App $app) {
     // Logout clears the shared auth cookie and blacklists the active JWT (must work for expired cookies too).
     $app->post('/api/v1/auth/logout', [$authController, 'logout'])->add($publicIpLimit);
 
+    // Impersonation (admin only, 2FA verified)
+    $app->post('/api/v1/auth/impersonation/start', [$authController, 'impersonationStart'])
+        ->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/auth/impersonation/exchange', [$authController, 'impersonationExchange'])
+        ->add($publicIpLimit); // No auth middleware - uses one-time code
+    $app->post('/api/v1/auth/impersonation/exit', [$authController, 'impersonationExit'])
+        ->add($authRateLimit)->add($authMiddleware); // Requires impersonation token
+
     // Telegram Login Widget handoff (public; no JWT, no bot service key).
     $app->post('/api/v1/auth/telegram/verify', [$telegramAuthController, 'verify'])->add($publicIpLimit);
     $app->post('/api/v1/auth/telegram/register', [$telegramAuthController, 'register'])->add($publicIpLimit);
