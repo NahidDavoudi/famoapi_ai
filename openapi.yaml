@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: 'Famo Unified API'
-  description: "REST API for Famo Academy — the unified backend serving the admin panel,\npublic website, student dashboard, appointments, and the Telegram bot gateway.\n\n## Authentication\nProtected routes accept a JWT in **either** of these forms:\n- `Authorization: Bearer <token>`\n- the `famo_jwt` HttpOnly cookie (sent automatically by browsers)\n\nTelegram bot gateway routes (`/api/v1/bot/*`) are **not** JWT-protected. They\nuse the `X-Bot-Key` service key, and actor routes additionally identify the\nacting account through `X-Bot-Role` / `X-Bot-Account-Id` headers.\n\n## Response envelope\nEvery JSON response shares the same envelope: `success`, `data`,\n`pagination`, `error`."
+  description: "REST API for Famo Academy — the unified backend serving the admin panel,\r\npublic website, student dashboard, appointments, and the Telegram bot gateway.\r\n\r\n## Authentication\r\nProtected routes accept a JWT in **either** of these forms:\r\n- `Authorization: Bearer <token>`\r\n- the `famo_jwt` HttpOnly cookie (sent automatically by browsers)\r\n\r\nTelegram bot gateway routes (`/api/v1/bot/*`) are **not** JWT-protected. They\r\nuse the `X-Bot-Key` service key, and actor routes additionally identify the\r\nacting account through `X-Bot-Role` / `X-Bot-Account-Id` headers.\r\n\r\n## Response envelope\r\nEvery JSON response shares the same envelope: `success`, `data`,\r\n`pagination`, `error`."
   contact:
     name: 'Famo Academy'
     url: 'https://famoacademy.ir'
@@ -2233,6 +2233,112 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  /api/v1/auth/impersonation/start:
+    post:
+      tags:
+        - Auth
+      summary: 'Start impersonation: generate one-time code for target user'
+      description: 'Admin only (2FA verified). Returns a one-time code in a URL fragment for secure exchange. Target must not be admin.'
+      operationId: authImpersonationStart
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_id:
+                  type: integer
+                  description: 'Target user ID'
+                target_panel:
+                  type: string
+                  description: 'Target panel for impersonation'
+                  enum: [dash, teacher, manager, admin, plan, shelf]
+              required:
+                - target_id
+                - target_panel
+        required: true
+      responses:
+        '200':
+          description: 'Code generated'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/auth/impersonation/exchange:
+    post:
+      tags:
+        - Auth
+      summary: 'Exchange one-time code for impersonation token'
+      description: 'Consumes the one-time code atomically and returns a 15-min read-only impersonation JWT. No auth required; uses code from body.'
+      operationId: authImpersonationExchange
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                  description: 'One-time code from start response'
+              required:
+                - code
+        required: true
+      responses:
+        '200':
+          description: 'Impersonation token issued'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          description: 'Code not found, expired, or already used'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+      security: []
+  /api/v1/auth/impersonation/exit:
+    post:
+      tags:
+        - Auth
+      summary: 'Exit impersonation: revoke the impersonation token'
+      description: 'Revokes the current impersonation JWT (blacklists jti). Only works with impersonation token in Bearer header. Returns 200 with no cookie changes.'
+      operationId: authImpersonationExit
+      responses:
+        '200':
+          description: 'Impersonation ended'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Not an impersonation session'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
   /api/v1/auth/telegram/verify:
     post:
       tags:
@@ -4523,6 +4629,113 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  /api/v1/exam-bin:
+    get:
+      tags:
+        - ExamBin
+      summary: 'List recoverable exam results without exposing snapshot payloads'
+      operationId: examBinList
+      responses:
+        '200':
+          description: 'Recoverable exam items'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-results/{id}':
+    delete:
+      tags:
+        - ExamBin
+      summary: 'Move one exam result row into the recoverable Bin'
+      operationId: examResultsDeleteRow
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Exam result moved to Bin'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-bin/{id}/restore':
+    post:
+      tags:
+        - ExamBin
+      summary: 'Restore one exam result from Bin'
+      operationId: examBinRestore
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Exam result restored'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Restore conflict'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-bin/{id}':
+    delete:
+      tags:
+        - ExamBin
+      summary: 'Permanently purge an expired exam Bin record (admin only)'
+      operationId: examBinPurge
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Exam Bin item purged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Purge is not allowed yet'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   /api/v1/exams/dates:
     get:
       tags:
@@ -5177,6 +5390,153 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security: []
+  /api/v1/exam-events:
+    get:
+      tags:
+        - ExamEvents
+      summary: 'List exam events and participant entry/finish status for a date'
+      operationId: examEventsList
+      parameters:
+        -
+          name: exam_date
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Exam events'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    post:
+      tags:
+        - ExamEvents
+      summary: 'Create an exam event with its participant roster'
+      operationId: examEventsCreate
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                exam_date:
+                  type: string
+                  format: date
+                title:
+                  type: string
+                  maxLength: 180
+                student_ids:
+                  type: array
+                  items: { type: integer }
+              required:
+                - exam_date
+                - title
+                - student_ids
+        required: true
+      responses:
+        '201':
+          description: 'Exam event created'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-events/{eventId}/students/{studentId}/start':
+    post:
+      tags:
+        - ExamEvents
+      summary: 'Record a participant entering an exam; no supervisor approval is required'
+      operationId: examEventsStartParticipant
+      parameters:
+        -
+          name: eventId
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: studentId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Exam start recorded'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Invalid participant state'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-events/{eventId}/students/{studentId}/finish':
+    post:
+      tags:
+        - ExamEvents
+      summary: 'Record a participant finishing an exam'
+      operationId: examEventsFinishParticipant
+      parameters:
+        -
+          name: eventId
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: studentId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Exam finish recorded'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Invalid participant state'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   /api/v1/admin/lernito/shelves:
     get:
       tags:
@@ -5342,66 +5702,6 @@ paths:
       responses:
         '200':
           description: 'Shelf unassigned'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-      security:
-        -
-          bearerAuth: []
-        -
-          cookieAuth: []
-  '/api/v1/student/shelves':
-    get:
-      tags:
-        - StudentShelves
-      summary: 'List Lernito shelves assigned to the current student'
-      description: 'Returns shelves assigned to the authenticated student. Only shelves past the visibility time (default 23:00 Asia/Tehran on the day after assignment) are included.'
-      operationId: studentShelvesList
-      responses:
-        '200':
-          description: 'Assigned shelves'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-      security:
-        -
-          bearerAuth: []
-        -
-          cookieAuth: []
-  '/api/v1/student/shelves/{id}/content':
-    get:
-      tags:
-        - StudentShelves
-      summary: 'Get shelf content (questions) for the current student'
-      description: 'Returns shelf questions for the authenticated student. Content is only visible past the visibility time. Answer keys are NOT included.'
-      operationId: studentShelvesGetContent
-      parameters:
-        -
-          name: id
-          in: path
-          required: true
-          description: 'Local shelf ID (numeric)'
-          schema:
-            type: integer
-      responses:
-        '200':
-          description: 'Shelf content'
           content:
             application/json:
               schema:
@@ -8111,6 +8411,66 @@ paths:
       responses:
         '200':
           description: 'Exam trend analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/student/shelves:
+    get:
+      tags:
+        - StudentShelves
+      summary: 'List Lernito shelves assigned to the current student'
+      description: "Get shelves assigned to the authenticated student.\n\nOnly shelves where content is visible (past the configured visibility hour)\nare returned. The visibility hour is checked in Asia/Tehran timezone."
+      operationId: studentShelvesList
+      responses:
+        '200':
+          description: 'Assigned shelves'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/student/shelves/{id}/content':
+    get:
+      tags:
+        - StudentShelves
+      summary: 'Get shelf content (questions) for the current student'
+      description: "Get shelf content (questions) for the authenticated student.\n\nContent is only visible if past the configured visibility hour.\nAnswer keys are NOT included in the response."
+      operationId: studentShelvesGetContent
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Local shelf ID (numeric)'
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Shelf content'
           content:
             application/json:
               schema:
@@ -12349,6 +12709,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: 'The service is temporarily unavailable. Retry later.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     BotUnauthorized:
       description: 'Missing or invalid `X-Bot-Key` service key.'
       content:
@@ -12468,8 +12834,14 @@ tags:
     name: AnswerSheets
     description: AnswerSheets
   -
+    name: ExamBin
+    description: ExamBin
+  -
     name: Exams
     description: Exams
+  -
+    name: ExamEvents
+    description: ExamEvents
   -
     name: ExamSessions
     description: ExamSessions
@@ -12511,7 +12883,7 @@ tags:
     description: Students
   -
     name: StudentShelves
-    description: Student-facing Lernito shelves
+    description: StudentShelves
   -
     name: Subscriptions
     description: Subscriptions

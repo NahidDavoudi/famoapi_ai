@@ -40,6 +40,11 @@ use OpenApi\Attributes as OA;
     content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')
 )]
 #[OA\Response(
+    response: 'ServiceUnavailable',
+    description: 'The service is temporarily unavailable. Retry later.',
+    content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')
+)]
+#[OA\Response(
     response: 'BotUnauthorized',
     description: 'Missing or invalid `X-Bot-Key` service key.',
     content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')

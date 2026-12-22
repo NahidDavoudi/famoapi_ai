@@ -7,6 +7,7 @@ namespace App\Modules\Students;
 use App\Core\ApiException;
 use App\Core\ResponseHelper;
 use App\Core\StudentScope;
+use App\Modules\Exams\ExamSessionRepository;
 use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
