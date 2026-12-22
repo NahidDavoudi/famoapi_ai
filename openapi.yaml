@@ -5359,6 +5359,66 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  '/api/v1/student/shelves':
+    get:
+      tags:
+        - StudentShelves
+      summary: 'List Lernito shelves assigned to the current student'
+      description: 'Returns shelves assigned to the authenticated student. Only shelves past the visibility time (default 23:00 Asia/Tehran on the day after assignment) are included.'
+      operationId: studentShelvesList
+      responses:
+        '200':
+          description: 'Assigned shelves'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/student/shelves/{id}/content':
+    get:
+      tags:
+        - StudentShelves
+      summary: 'Get shelf content (questions) for the current student'
+      description: 'Returns shelf questions for the authenticated student. Content is only visible past the visibility time. Answer keys are NOT included.'
+      operationId: studentShelvesGetContent
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          description: 'Local shelf ID (numeric)'
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Shelf content'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   /api/v1/exam-sessions:
     get:
       tags:
@@ -12449,6 +12509,9 @@ tags:
   -
     name: Students
     description: Students
+  -
+    name: StudentShelves
+    description: Student-facing Lernito shelves
   -
     name: Subscriptions
     description: Subscriptions

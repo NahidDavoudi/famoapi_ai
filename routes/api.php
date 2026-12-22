@@ -270,6 +270,11 @@ return function (App $app) {
     $app->post('/api/v1/students/{id:[0-9]+}/shelves', [$examSessionController, 'assignStudentShelf'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/students/{id:[0-9]+}/shelves/{shelfId:[0-9]+}', [$examSessionController, 'unassignStudentShelf'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
 
+    // Student-facing shelves (student role only, ownership enforced via StudentScope)
+    $studentShelfController = new \App\Modules\Students\StudentShelfController();
+    $app->get('/api/v1/student/shelves', [$studentShelfController, 'listShelves'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/shelves/{id:[0-9]+}/content', [$studentShelfController, 'getShelfContent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+
     // Courses (protected)
     $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/courses', [$courseController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
