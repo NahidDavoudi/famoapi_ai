@@ -67,7 +67,9 @@ use App\Modules\Testimonials\TestimonialService;
 use App\Modules\Curriculum\CurriculumController;
 use App\Modules\Exams\ExamSessionController;
 use App\Modules\Exams\AnswerSheetController;
+use App\Modules\Exams\StudentAnswerSheetController;
 use App\Modules\Lernito\LernitoController;
+use App\Modules\Lernito\LernitoShelfArtifactController;
 use App\Modules\Tuition\TuitionController;
 use App\Modules\InternalManagers\InternalManagerController;
 use App\Modules\InternalManagers\InternalManagerService;
@@ -282,6 +284,12 @@ return function (App $app) {
     $studentShelfController = new \App\Modules\Students\StudentShelfController();
     $app->get('/api/v1/student/shelves', [$studentShelfController, 'listShelves'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/student/shelves/{id:[0-9]+}/content', [$studentShelfController, 'getShelfContent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/shelves/{id:[0-9]+}/download', [$studentShelfController, 'downloadQuestionPdf'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+
+    // Student answer reports (read-only; owner is derived from JWT in the controller).
+    $studentAnswerSheetController = new StudentAnswerSheetController();
+    $app->get('/api/v1/student/answer-sheets', [$studentAnswerSheetController, 'list'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/answer-sheets/{id:[0-9]+}', [$studentAnswerSheetController, 'get'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
 
     // Courses (protected)
     $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
@@ -582,6 +590,8 @@ return function (App $app) {
     $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content', [$lernitoController, 'shelfContent'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content/refresh', [$lernitoController, 'refreshShelfContent'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $shelfArtifactController = new LernitoShelfArtifactController();
+    $app->post('/api/v1/admin/lernito/shelf-artifacts', [$shelfArtifactController, 'register'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/sync', [$lernitoController, 'triggerSync'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/sync/status', [$lernitoController, 'syncStatus'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/missing/retry', [$lernitoController, 'retryMissing'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);

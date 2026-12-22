@@ -8,6 +8,8 @@ use App\Core\ApiException;
 use App\Core\ResponseHelper;
 use App\Core\StudentScope;
 use App\Modules\Exams\ExamSessionRepository;
+use App\Modules\Lernito\LernitoPdfArtifactClient;
+use App\Modules\Lernito\LernitoShelfArtifactRepository;
 use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
@@ -20,17 +22,24 @@ use Psr\Http\Message\ServerRequestInterface as Request;
 final class StudentShelfController
 {
     private ?ExamSessionRepository $sessionRepo;
+    private ?LernitoShelfArtifactRepository $artifactRepo;
+    private ?LernitoPdfArtifactClient $pdfClient;
 
-    public function __construct(?ExamSessionRepository $sessionRepo = null)
-    {
+    public function __construct(
+        ?ExamSessionRepository $sessionRepo = null,
+        ?LernitoShelfArtifactRepository $artifactRepo = null,
+        ?LernitoPdfArtifactClient $pdfClient = null
+    ) {
         $this->sessionRepo = $sessionRepo;
+        $this->artifactRepo = $artifactRepo;
+        $this->pdfClient = $pdfClient;
     }
 
     /**
      * Get shelves assigned to the authenticated student.
      *
-     * Only shelves where content is visible (past the configured visibility hour)
-     * are returned. The visibility hour is checked in Asia/Tehran timezone.
+     * All assigned shelves are returned. Content/download remain gated until
+     * the configured visibility time, so students can see pending assignments.
      */
     #[OA\Get(
         path: '/api/v1/student/shelves',
@@ -51,13 +60,8 @@ final class StudentShelfController
             $studentId = StudentScope::studentId($request, null, true);
             $shelves = $this->sessionRepo()->listStudentShelves($studentId);
 
-            // Filter shelves by visibility time (default 23:00 Asia/Tehran)
-            $visibleShelves = array_filter($shelves, function (array $shelf): bool {
-                return $this->isShelfVisible($shelf);
-            });
-
             // Build response with allowlisted fields only
-            $data = array_map([$this, 'formatShelfForStudent'], array_values($visibleShelves));
+            $data = array_map([$this, 'formatShelfForStudent'], $shelves);
 
             return ResponseHelper::json($response, ['shelves' => $data]);
         } catch (ApiException $e) {
@@ -98,15 +102,8 @@ final class StudentShelfController
                 throw new ApiException('شناسه شلف نامعتبر است', 422, 'VALIDATION_ERROR');
             }
 
-            // Verify the shelf is assigned to this student
-            $shelves = $this->sessionRepo()->listStudentShelves($studentId);
-            $shelf = null;
-            foreach ($shelves as $s) {
-                if ((int) $s['shelf_id'] === $shelfId) {
-                    $shelf = $s;
-                    break;
-                }
-            }
+            // Verify ownership using the authenticated student's ID.
+            $shelf = $this->findAssignedShelf($studentId, $shelfId);
 
             if ($shelf === null) {
                 throw new ApiException('شلف برای این دانش‌آموز یافت نشد', 404, 'NOT_FOUND');
@@ -129,9 +126,89 @@ final class StudentShelfController
         }
     }
 
+    /**
+     * GET /api/v1/student/shelves/{id}/download
+     * Stream the already-generated question PDF through the authenticated API.
+     */
+    #[OA\Get(
+        path: '/api/v1/student/shelves/{id}/download',
+        tags: ['StudentShelves'],
+        summary: 'Download the published question PDF for an assigned shelf',
+        operationId: 'studentShelvesDownloadPdf',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'PDF file', content: new OA\MediaType(mediaType: 'application/pdf', schema: new OA\Schema(type: 'string', format: 'binary'))),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+            new OA\Response(response: 502, ref: '#/components/responses/ServerError'),
+        ]
+    )]
+    public function downloadQuestionPdf(Request $request, Response $response, array $args): Response
+    {
+        try {
+            $studentId = (int) StudentScope::studentId($request, null, true);
+            $shelfId = (int) ($args['id'] ?? 0);
+            if ($shelfId <= 0) {
+                throw new ApiException('شناسه شلف نامعتبر است.', 422, 'VALIDATION_ERROR');
+            }
+
+            $shelf = $this->findAssignedShelf($studentId, $shelfId);
+            if ($shelf === null) {
+                throw new ApiException('شلف برای این دانش‌آموز یافت نشد.', 404, 'NOT_FOUND');
+            }
+            if (!$this->isShelfVisible($shelf)) {
+                throw new ApiException('دانلود این شلف هنوز قابل دسترسی نیست.', 403, 'SHELF_NOT_VISIBLE_YET');
+            }
+
+            $artifact = $this->artifactRepo()->findCurrentQuestionPdf($shelfId);
+            if ($artifact === null) {
+                throw new ApiException('PDF فعلی این شلف هنوز توسط ادمین منتشر نشده است.', 404, 'SHELF_PDF_NOT_FOUND');
+            }
+
+            $pdf = $this->pdfClient()->download($artifact['artifact_id']);
+            $response->getBody()->write($pdf['bytes']);
+            return $response
+                ->withHeader('Content-Type', 'application/pdf')
+                ->withHeader('Content-Length', (string) strlen($pdf['bytes']))
+                ->withHeader('Content-Disposition', 'attachment; filename="shelf-' . $shelfId . '.pdf"')
+                ->withHeader('X-Content-Type-Options', 'nosniff')
+                ->withHeader('Cache-Control', 'private, no-store');
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        } catch (\Throwable $e) {
+            error_log('[StudentShelfController] PDF download failed: ' . $e->getMessage());
+            return ResponseHelper::error($response, 'PDF_DOWNLOAD_FAILED', 'دریافت PDF موقتاً ممکن نیست.', 502);
+        }
+    }
+
     private function sessionRepo(): ExamSessionRepository
     {
         return $this->sessionRepo ?? new ExamSessionRepository();
+    }
+
+    private function artifactRepo(): LernitoShelfArtifactRepository
+    {
+        return $this->artifactRepo ?? new LernitoShelfArtifactRepository();
+    }
+
+    private function pdfClient(): LernitoPdfArtifactClient
+    {
+        return $this->pdfClient ?? new LernitoPdfArtifactClient();
+    }
+
+    private function findAssignedShelf(int $studentId, int $shelfId): ?array
+    {
+        foreach ($this->sessionRepo()->listStudentShelves($studentId) as $shelf) {
+            if ((int) ($shelf['shelf_id'] ?? 0) === $shelfId) {
+                return $shelf;
+            }
+        }
+        return null;
     }
 
     /**
@@ -246,6 +323,7 @@ final class StudentShelfController
             $visibilityDate = $visibilityDate->format('Y-m-d H:i:s');
         }
 
+        $visible = $this->isShelfVisible($shelf);
         return [
             'shelf_id'         => (int) $shelf['shelf_id'],
             'lernito_id'       => (string) $shelf['lernito_id'],
@@ -254,7 +332,8 @@ final class StudentShelfController
             'record_count'     => (int) $shelf['record_count'],
             'assigned_at'      => $assignedAt,
             'visibility_at'    => $visibilityDate,
-            'is_visible'       => $this->isShelfVisible($shelf),
+            'is_visible'       => $visible,
+            'has_question_pdf' => $visible && $this->artifactRepo()->hasCurrentQuestionPdf((int) $shelf['shelf_id']),
             'last_synced_at'   => $shelf['last_synced_at'],
         ];
     }

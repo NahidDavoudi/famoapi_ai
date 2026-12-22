@@ -215,6 +215,20 @@ class ExamService
             throw new \App\Core\ApiException('نتیجه آزمون یافت نشد', 404, 'NOT_FOUND');
         }
 
+        $manualScoreFields = ['total_q', 'correct', 'wrong', 'skipped'];
+        $requestedScoreFields = array_intersect($manualScoreFields, array_keys($data));
+        $sessionId = (int) ($existing['exam_session_id'] ?? 0);
+        if ($sessionId > 0 && $requestedScoreFields !== []) {
+            $answerSheet = AnswerSheet::findBySessionId($sessionId);
+            if (($answerSheet['status'] ?? null) === 'applied') {
+                throw new \App\Core\ApiException(
+                    'تعدادهای این نتیجه از پاسخ‌برگ الکترونیک نهایی شده‌اند؛ اصلاح تعدادها فقط از همان پاسخ‌برگ انجام می‌شود.',
+                    409,
+                    'ELECTRONIC_ANSWER_SHEET_LOCKED'
+                );
+            }
+        }
+
         $beforeSnapshot = [
             'student_id' => (int) $existing['student_id'],
             'exam_date'  => (string) $existing['exam_date'],
@@ -403,6 +417,7 @@ class ExamService
             'correct'               => (int) $updated['correct'],
             'wrong'                 => (int) $updated['wrong'],
             'skipped'               => (int) $updated['skipped'],
+            'result_source'         => (string) ($updated['result_source'] ?? 'manual'),
             'percentage'            => isset($updated['percentage']) ? round((float) $updated['percentage'], 2) : $computedPercentage,
             'created_at'            => $updated['created_at'] ?? null,
         ];

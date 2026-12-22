@@ -114,7 +114,7 @@ class ExamResult
 
         $stmt = $db->prepare(
             "SELECT id, exam_session_id, exam_session_topic_id, subject_id, topic_ids_json,
-                    subject, chapter, total_q, correct, wrong, skipped, percentage
+                    subject, chapter, total_q, correct, wrong, skipped, percentage, result_source
              FROM exam_results WHERE {$where} ORDER BY id ASC"
         );
         $stmt->execute($params);
