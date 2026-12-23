@@ -32,15 +32,20 @@ final class LernitoShelfArtifactRepository
         string $artifactId,
         string $recordsHash,
         ?int $generatedByUserId,
-        ?string $generatedAt = null
+        ?string $generatedAt = null,
+        ?string $account = null
     ): array {
-        $shelfStmt = $this->db->prepare(
-            'SELECT id, lernito_id, records_hash, is_active
-             FROM lernito_shelves
-             WHERE lernito_id = :lernito_id
-             LIMIT 1'
-        );
-        $shelfStmt->execute([':lernito_id' => $lernitoShelfId]);
+        $account = $account !== null ? strtolower(trim($account)) : null;
+        $sql = 'SELECT id, lernito_id, account, records_hash, is_active
+                FROM lernito_shelves WHERE lernito_id = :lernito_id';
+        $params = [':lernito_id' => $lernitoShelfId];
+        if ($account !== null && $account !== '') {
+            $sql .= ' AND account = :account';
+            $params[':account'] = $account;
+        }
+        $sql .= ' LIMIT 1';
+        $shelfStmt = $this->db->prepare($sql);
+        $shelfStmt->execute($params);
         $shelf = $shelfStmt->fetch(PDO::FETCH_ASSOC);
         if (!is_array($shelf)) {
             throw new RuntimeException('شلف متناظر با شناسه Lernito پیدا نشد.');
@@ -123,6 +128,7 @@ final class LernitoShelfArtifactRepository
         return [
             'shelf_id' => (int) $shelf['id'],
             'lernito_id' => (string) $shelf['lernito_id'],
+            'account' => (string) $shelf['account'],
             'artifact_id' => $artifactId,
             'records_hash' => $recordsHash,
             'generated_at' => $generatedAt,

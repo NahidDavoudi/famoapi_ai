@@ -38,6 +38,7 @@ final class LernitoShelfArtifactController
                 properties: [
                     new OA\Property(property: 'artifact_id', type: 'string', format: 'uuid'),
                     new OA\Property(property: 'lernito_shelf_id', type: 'string'),
+                    new OA\Property(property: 'account', type: 'string', nullable: true),
                     new OA\Property(property: 'records_hash', type: 'string', minLength: 64, maxLength: 64),
                     new OA\Property(property: 'generated_at', type: 'string', format: 'date-time', nullable: true),
                     new OA\Property(property: 'type', type: 'string', enum: ['question']),
@@ -58,6 +59,7 @@ final class LernitoShelfArtifactController
         $artifactId = trim((string) ($body['artifact_id'] ?? ''));
         $lernitoShelfId = trim((string) ($body['lernito_shelf_id'] ?? ''));
         $recordsHash = strtolower(trim((string) ($body['records_hash'] ?? '')));
+        $account = isset($body['account']) && is_string($body['account']) ? strtolower(trim($body['account'])) : null;
 
         if (!preg_match('/^[a-f0-9-]{36}$/i', $artifactId)) {
             return ResponseHelper::error($response, 'VALIDATION_ERROR', 'شناسه artifact نامعتبر است.', 422);
@@ -67,6 +69,9 @@ final class LernitoShelfArtifactController
         }
         if (!preg_match('/^[a-f0-9]{64}$/', $recordsHash)) {
             return ResponseHelper::error($response, 'VALIDATION_ERROR', 'هش محتوای شلف نامعتبر است.', 422);
+        }
+        if ($account !== null && $account !== '' && !preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/', $account)) {
+            return ResponseHelper::error($response, 'VALIDATION_ERROR', 'اکانت Lernito نامعتبر است.', 422);
         }
         if (($body['type'] ?? 'question') !== 'question') {
             return ResponseHelper::error($response, 'VALIDATION_ERROR', 'فقط PDF صورت سؤال قابل انتشار برای شاگرد است.', 422);
@@ -81,7 +86,8 @@ final class LernitoShelfArtifactController
                 $artifactId,
                 $recordsHash,
                 $actorUserId,
-                isset($body['generated_at']) && is_string($body['generated_at']) ? $body['generated_at'] : null
+                isset($body['generated_at']) && is_string($body['generated_at']) ? $body['generated_at'] : null,
+                $account
             );
             return ResponseHelper::json($response, ['artifact' => $artifact], null, 201);
         } catch (\RuntimeException $e) {
