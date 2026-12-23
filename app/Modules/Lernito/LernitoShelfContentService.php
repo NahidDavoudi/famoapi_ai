@@ -293,6 +293,10 @@ final class LernitoShelfContentService
 
         $ensure = is_array($meta['ensure'] ?? null) ? $meta['ensure'] : null;
 
+        $contentHash = is_array($status) ? ($status['records_hash'] ?? null) : null;
+        $shelfHash   = $shelf['records_hash'] ?? null;
+        $hashMatches = $contentHash !== null && $shelfHash !== null && $contentHash === $shelfHash;
+
         return [
             'shelf' => [
                 'id'           => $shelfId,
@@ -302,20 +306,21 @@ final class LernitoShelfContentService
                 'record_count' => (int) ($shelf['record_count'] ?? 0),
                 'records_hash' => $shelf['records_hash'],
             ],
-            'records'          => $items,
-            'record_count'     => count($items),
-            'effective_units'  => $effectiveUnits,
-            'question_count'   => count($effectiveUnits),
-            'answer_key_count' => $gradeableUnitCount,
-            'missing_count'    => is_array($status) ? (int) ($status['missing_question_count'] ?? 0) : 0,
-            'questions_ready_at' => is_array($status) ? ($status['questions_ready_at'] ?? null) : null,
-            'answers_synced_at'  => is_array($status) ? ($status['answers_synced_at'] ?? null) : null,
-            'last_error'         => is_array($status) ? ($status['last_error'] ?? null) : null,
-            'fetched_this_call'  => [
+            'records'                   => $items,
+            'record_count'              => count($items),
+            'effective_units'           => $effectiveUnits,
+            'question_count'            => count($effectiveUnits),
+            'answer_key_count'          => $gradeableUnitCount,
+            'missing_count'             => is_array($status) ? (int) ($status['missing_question_count'] ?? 0) : 0,
+            'questions_ready_at'        => is_array($status) ? ($status['questions_ready_at'] ?? null) : null,
+            'answers_synced_at'         => is_array($status) ? ($status['answers_synced_at'] ?? null) : null,
+            'last_error'                => is_array($status) ? ($status['last_error'] ?? null) : null,
+            'fetched_this_call'         => [
                 'questions' => $ensure !== null ? (int) ($ensure['fetched'] ?? 0) : 0,
                 'answers'   => (bool) ($meta['answers_fetched'] ?? false),
             ],
-            'answers_error'      => $meta['answers_error'] ?? null,
+            'answers_error'             => $meta['answers_error'] ?? null,
+            'effective_question_count'  => $hashMatches ? count($effectiveUnits) : null,
         ];
     }
 

@@ -100,19 +100,20 @@ final class JwtRevocation
     /**
      * Determine whether decoded JWT claims have been revoked.
      */
-    public static function isRevoked(object $claims): bool
+    public static function isRevoked(object $claims, bool $forceFailClosed = false): bool
     {
         $role = strtolower((string) ($claims->role ?? ''));
+        $mustFailClosed = $forceFailClosed || Auth::isImpersonation($claims);
 
         if (!RedisClient::isAvailable()) {
-            return self::applyFailMode('isRevoked', $role);
+            return self::applyFailMode('isRevoked', $role, $mustFailClosed);
         }
 
         $jti = isset($claims->jti) && is_string($claims->jti) ? trim($claims->jti) : '';
         if ($jti !== '') {
             $blVal = RedisClient::get(self::blacklistKey($jti));
             if (!RedisClient::isAvailable()) {
-                return self::applyFailMode('isRevoked:blacklist', $role);
+                return self::applyFailMode('isRevoked:blacklist', $role, $mustFailClosed);
             }
             if ($blVal !== null) {
                 return true;
@@ -123,7 +124,7 @@ final class JwtRevocation
         if ($sub > 0) {
             $epochRaw = RedisClient::get(self::userEpochKey($sub));
             if (!RedisClient::isAvailable()) {
-                return self::applyFailMode('isRevoked:epoch', $role);
+                return self::applyFailMode('isRevoked:epoch', $role, $mustFailClosed);
             }
             if ($epochRaw !== null) {
                 $epoch = (int) $epochRaw;
@@ -153,9 +154,9 @@ final class JwtRevocation
         return $mode === 'closed' ? 'closed' : 'open';
     }
 
-    private static function applyFailMode(string $context, string $role): bool
+    private static function applyFailMode(string $context, string $role, bool $forceFailClosed = false): bool
     {
-        $mode = self::resolveFailMode($role);
+        $mode = $forceFailClosed ? 'closed' : self::resolveFailMode($role);
         self::logRedisUnavailable($context, $role !== '' ? $role : 'unknown', $mode);
         return $mode === 'closed';
     }

@@ -57,10 +57,13 @@ class Supporter
         self::ensureProfileColumns();
         $offset = ($page - 1) * $perPage;
         $stmt = Database::getConnection()->prepare(
-            'SELECT s.*,
+            "SELECT s.*,
+                    u.id AS user_id,
+                    u.username,
                     COALESCE(r.replied_count, 0) AS replied_count,
                     COALESCE(r.pending_count, 0) AS pending_count
              FROM supporters s
+             LEFT JOIN users u ON u.linked_id = s.id AND u.role = 'supporter'
              LEFT JOIN (
                  SELECT supporter_id,
                         SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END) AS replied_count,
@@ -69,7 +72,7 @@ class Supporter
                  GROUP BY supporter_id
              ) r ON r.supporter_id = s.id
              ORDER BY s.name ASC
-             LIMIT :limit OFFSET :offset'
+             LIMIT :limit OFFSET :offset"
         );
         $stmt->bindValue(':limit', $perPage, \PDO::PARAM_INT);
         $stmt->bindValue(':offset', $offset, \PDO::PARAM_INT);

@@ -47,7 +47,7 @@ class AuthMiddleware implements MiddlewareInterface
         }
 
         // Revocation check: fail-closed for impersonation
-        if (JwtRevocation::isRevoked($decoded)) {
+        if (JwtRevocation::isRevoked($decoded, $isImpersonation)) {
             return $this->unauthorized('نشست کاربری لغو شده یا منقضی شده است');
         }
 
@@ -82,10 +82,11 @@ class AuthMiddleware implements MiddlewareInterface
         // Read-only enforcement for impersonation
         if ($isImpersonation) {
             $method = $request->getMethod();
-            $path = $request->getUri()->getPath();
+            $path = rtrim($request->getUri()->getPath(), '/');
+            $isImpersonationExit = $method === 'POST' && $path === '/api/v1/auth/impersonation/exit';
 
-            // Block all mutating methods
-            if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            // Block all mutating methods except explicit impersonation exit
+            if (!$isImpersonationExit && in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
                 return $this->forbidden('ایمپرسونیشن فقط‌خواندنی است؛ متد ' . $method . ' مجاز نیست');
             }
 

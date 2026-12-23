@@ -758,7 +758,19 @@ final class RedisClient
             return [$next, max(0, $ttl)];
         }
 
-        // Pattern 2: Simple GET / SET / SETEX / DEL single-op Lua scripts
+        // Pattern 2: Simple GET+DEL (atomic consume), SETEX, GET, DEL Lua scripts
+        $hasGet = str_contains($script, "redis.call('GET'") || str_contains($script, 'redis.call("GET"');
+        $hasDel = str_contains($script, "redis.call('DEL'") || str_contains($script, 'redis.call("DEL"');
+        if ($hasGet && $hasDel) {
+            $prefixed = $prefixedKeys[0] ?? '';
+            self::evictExpiredMemoryKey($prefixed);
+            $val = self::$memoryStrings[$prefixed]['value'] ?? null;
+            if ($val !== null) {
+                unset(self::$memoryStrings[$prefixed]);
+            }
+            return $val;
+        }
+
         if (str_contains($script, "redis.call('SETEX'") || str_contains($script, 'redis.call("SETEX"')) {
             $prefixed = $prefixedKeys[0] ?? '';
             $ttl = max(1, (int) ($args[0] ?? 1));

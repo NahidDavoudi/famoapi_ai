@@ -41,14 +41,16 @@ final class ExamSessionRepository
     /**
      * Build and store the compact shelf catalog in a SINGLE Redis key as compressed JSON.
      * Stores minimal fields needed for search, filter, and sort:
-     *   id, name, normalized_name, is_active, lernito_created_at, question_count.
+     *   id, name, normalized_name, is_active, lernito_created_at, question_count, effective_question_count.
      *
-     * @return array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string, question_count: int}>
+     * @return array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string, question_count: int, effective_question_count: ?int}>
      */
     public function rebuildShelfCatalogCache(): array
     {
         $stmt = $this->db->query(
-            'SELECT s.id, s.name, s.is_active, s.lernito_created_at, COALESCE(c.question_count, 0) AS question_count
+            'SELECT s.id, s.name, s.is_active, s.lernito_created_at,
+                    COALESCE(c.question_count, 0) AS question_count,
+                    c.effective_question_count
              FROM lernito_shelves s
              LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
              ORDER BY s.is_active DESC, s.lernito_created_at DESC, s.id DESC'
@@ -58,13 +60,15 @@ final class ExamSessionRepository
         $catalog = [];
         foreach ($rows as $r) {
             $name = (string) ($r['name'] ?? '');
+            $effectiveCount = $r['effective_question_count'] !== null ? (int) $r['effective_question_count'] : null;
             $catalog[] = [
-                'id'                 => (int) $r['id'],
-                'name'               => $name,
-                'normalized_name'    => PersianTextNormalizer::normalizeForSearch($name),
-                'is_active'          => (int) ($r['is_active'] ?? 0) === 1,
-                'lernito_created_at' => $r['lernito_created_at'] !== null ? (string) $r['lernito_created_at'] : null,
-                'question_count'     => (int) ($r['question_count'] ?? 0),
+                'id'                      => (int) $r['id'],
+                'name'                    => $name,
+                'normalized_name'         => PersianTextNormalizer::normalizeForSearch($name),
+                'is_active'               => (int) ($r['is_active'] ?? 0) === 1,
+                'lernito_created_at'      => $r['lernito_created_at'] !== null ? (string) $r['lernito_created_at'] : null,
+                'question_count'          => (int) ($r['question_count'] ?? 0),
+                'effective_question_count' => $effectiveCount,
             ];
         }
 
@@ -316,7 +320,10 @@ final class ExamSessionRepository
 
         $sql = "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
                        s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
-                       s.last_synced_at, COALESCE(c.question_count, 0) AS question_count, {$assignedSelect}
+                       s.last_synced_at,
+                       COALESCE(c.question_count, 0) AS question_count,
+                       c.effective_question_count AS effective_question_count,
+                       {$assignedSelect}
                 FROM lernito_shelves s
                 LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
                 {$studentJoin}
@@ -381,7 +388,9 @@ final class ExamSessionRepository
         $stmt = $this->db->prepare(
             "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
                     s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
-                    s.last_synced_at, COALESCE(c.question_count, 0) AS question_count
+                    s.last_synced_at,
+                    COALESCE(c.question_count, 0) AS question_count,
+                    c.effective_question_count AS effective_question_count
              FROM lernito_shelves s
              LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
              WHERE s.id IN ({$placeholders})"
@@ -404,20 +413,22 @@ final class ExamSessionRepository
      */
     private static function formatShelfRow(array $r): array
     {
+        $effectiveCount = $r['effective_question_count'] !== null ? (int) $r['effective_question_count'] : null;
         return [
-            'id'                  => (int) $r['id'],
-            'lernito_id'          => (string) $r['lernito_id'],
-            'account'             => (string) $r['account'],
-            'name'                => (string) $r['name'],
-            'color'               => $r['color'],
-            'record_count'        => (int) $r['record_count'],
-            'question_count'      => (int) ($r['question_count'] ?? 0),
-            'is_active'           => (int) $r['is_active'] === 1,
-            'is_assigned'         => (int) ($r['is_assigned'] ?? 0) === 1,
-            'missing_since'       => $r['missing_since'],
-            'lernito_created_at'  => $r['lernito_created_at'],
-            'lernito_modified_at' => $r['lernito_modified_at'],
-            'last_synced_at'      => $r['last_synced_at'],
+            'id'                       => (int) $r['id'],
+            'lernito_id'               => (string) $r['lernito_id'],
+            'account'                  => (string) $r['account'],
+            'name'                     => (string) $r['name'],
+            'color'                    => $r['color'],
+            'record_count'             => (int) $r['record_count'],
+            'question_count'           => (int) ($r['question_count'] ?? 0),
+            'effective_question_count' => $effectiveCount,
+            'is_active'                => (int) $r['is_active'] === 1,
+            'is_assigned'              => (int) ($r['is_assigned'] ?? 0) === 1,
+            'missing_since'            => $r['missing_since'],
+            'lernito_created_at'       => $r['lernito_created_at'],
+            'lernito_modified_at'      => $r['lernito_modified_at'],
+            'last_synced_at'           => $r['last_synced_at'],
         ];
     }
 
@@ -522,7 +533,8 @@ final class ExamSessionRepository
             'SELECT ss.id AS assignment_id, ss.student_id, ss.shelf_id, ss.notes, ss.assigned_at,
                     s.lernito_id, s.account, s.name, s.color, s.record_count, s.is_active,
                     s.lernito_created_at, s.lernito_modified_at, s.last_synced_at,
-                    COALESCE(c.question_count, 0) AS question_count
+                    COALESCE(c.question_count, 0) AS question_count,
+                    c.effective_question_count AS effective_question_count
              FROM student_shelves ss
              INNER JOIN lernito_shelves s ON s.id = ss.shelf_id
              LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
@@ -532,22 +544,24 @@ final class ExamSessionRepository
         $stmt->execute([':student_id' => $studentId]);
 
         return array_map(static function (array $r): array {
+            $effectiveCount = $r['effective_question_count'] !== null ? (int) $r['effective_question_count'] : null;
             return [
-                'assignment_id'       => (int) $r['assignment_id'],
-                'student_id'          => (int) $r['student_id'],
-                'shelf_id'            => (int) $r['shelf_id'],
-                'lernito_id'          => (string) $r['lernito_id'],
-                'account'             => (string) $r['account'],
-                'name'                => (string) $r['name'],
-                'color'               => $r['color'],
-                'record_count'        => (int) $r['record_count'],
-                'question_count'      => (int) ($r['question_count'] ?? 0),
-                'is_active'           => (int) $r['is_active'] === 1,
-                'notes'               => $r['notes'],
-                'assigned_at'         => $r['assigned_at'],
-                'lernito_created_at'  => $r['lernito_created_at'],
-                'lernito_modified_at' => $r['lernito_modified_at'],
-                'last_synced_at'      => $r['last_synced_at'],
+                'assignment_id'            => (int) $r['assignment_id'],
+                'student_id'               => (int) $r['student_id'],
+                'shelf_id'                 => (int) $r['shelf_id'],
+                'lernito_id'               => (string) $r['lernito_id'],
+                'account'                  => (string) $r['account'],
+                'name'                     => (string) $r['name'],
+                'color'                    => $r['color'],
+                'record_count'             => (int) $r['record_count'],
+                'question_count'           => (int) ($r['question_count'] ?? 0),
+                'effective_question_count' => $effectiveCount,
+                'is_active'                => (int) $r['is_active'] === 1,
+                'notes'                    => $r['notes'],
+                'assigned_at'              => $r['assigned_at'],
+                'lernito_created_at'       => $r['lernito_created_at'],
+                'lernito_modified_at'      => $r['lernito_modified_at'],
+                'last_synced_at'           => $r['last_synced_at'],
             ];
         }, $stmt->fetchAll(PDO::FETCH_ASSOC));
     }

@@ -29,9 +29,12 @@ final class ImpersonationService
      */
     public static function isAdminAllowed(int $adminId): bool
     {
+        $rawAllowList = $_ENV['ADMIN_IMPERSONATION_USER_IDS']
+            ?? getenv('ADMIN_IMPERSONATION_USER_IDS')
+            ?: '';
         $allowList = array_values(array_filter(array_map(
             'intval',
-            explode(',', (string) ($_ENV['ADMIN_IMPERSONATION_USER_IDS'] ?? ''))
+            explode(',', (string) $rawAllowList)
         ), static fn ($id) => $id > 0));
 
         if ($allowList === []) {
@@ -112,6 +115,11 @@ final class ImpersonationService
      */
     public static function consumeCode(string $code): ?array
     {
+        $code = trim($code);
+        if ($code === '') {
+            return null;
+        }
+
         if (!RedisClient::isAvailable()) {
             self::logRedisUnavailable('consumeCode');
             // Fail-closed: treat as unavailable
@@ -127,7 +135,7 @@ final class ImpersonationService
             end
             return val
         ";
-        $result = RedisClient::eval($script, [$key], 1);
+        $result = RedisClient::eval($script, [$key]);
 
         if ($result === null || $result === false || $result === '') {
             return null;
@@ -199,10 +207,7 @@ final class ImpersonationService
             return false;
         }
 
-        $exp = $claims->exp ?? (time() + 900);
-        $ttl = max(1, $exp - time());
-
-        return RedisClient::setex('jwt:bl:' . $jti, $ttl, '1');
+        return JwtRevocation::blacklistClaims($claims);
     }
 
     /**
@@ -214,7 +219,7 @@ final class ImpersonationService
         return match (strtolower($role)) {
             'student'           => ['dash'],
             'teacher'           => ['teacher'],
-            'supporter'         => ['admin', 'plan'],
+            'supporter'         => ['admin', 'manager', 'plan'],
             'internal_manager'  => ['manager', 'shelf', 'teacher', 'plan'],
             default             => [],
         };

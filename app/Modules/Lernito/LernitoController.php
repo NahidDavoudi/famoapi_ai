@@ -318,6 +318,79 @@ final class LernitoController
         ], null, 200);
     }
 
+    /**
+     * POST /api/v1/admin/lernito/shelves/effective-count
+     * Internal endpoint for Node shelf service to report the effective question count.
+     * Validates that the provided records_hash matches the shelf's current records_hash.
+     * Only updates if hash matches; otherwise returns 409.
+     */
+    #[OA\Post(
+        path: '/api/v1/admin/lernito/shelves/effective-count',
+        tags: ['Lernito'],
+        summary: 'Store effective question count from Node shelf service',
+        operationId: 'lernitoStoreEffectiveCount',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['lernito_shelf_id', 'account', 'records_hash', 'effective_question_count'],
+                properties: [
+                    new OA\Property(property: 'lernito_shelf_id', type: 'string', description: 'Lernito shelf ID (24-hex)'),
+                    new OA\Property(property: 'account', type: 'string', description: 'Lernito account name'),
+                    new OA\Property(property: 'records_hash', type: 'string', minLength: 64, maxLength: 64, description: 'SHA-256 hash of shelf records'),
+                    new OA\Property(property: 'effective_question_count', type: 'integer', minimum: 0, description: 'Effective question count (sub-parts expanded, descriptive removed)'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Effective count stored', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Hash mismatch - shelf records have changed', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    public function storeEffectiveCount(Request $request, Response $response): Response
+    {
+        $body = (array) ($request->getParsedBody() ?? []);
+        $lernitoShelfId = trim((string) ($body['lernito_shelf_id'] ?? ''));
+        $account = isset($body['account']) && is_string($body['account']) ? strtolower(trim($body['account'])) : '';
+        $recordsHash = strtolower(trim((string) ($body['records_hash'] ?? '')));
+        $effectiveCount = isset($body['effective_question_count']) && is_numeric($body['effective_question_count']) ? (int) $body['effective_question_count'] : -1;
+
+        if (!preg_match('/^[a-f0-9]{24}$/i', $lernitoShelfId)) {
+            return ResponseHelper::error($response, 'VALIDATION_ERROR', 'شناسه شلف Lernito نامعتبر است.', 422);
+        }
+        if ($account === '' || !preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/', $account)) {
+            return ResponseHelper::error($response, 'VALIDATION_ERROR', 'اکانت Lernito نامعتبر است.', 422);
+        }
+        if (!preg_match('/^[a-f0-9]{64}$/', $recordsHash)) {
+            return ResponseHelper::error($response, 'VALIDATION_ERROR', 'هش محتوای شلف نامعتبر است.', 422);
+        }
+        if ($effectiveCount < 0) {
+            return ResponseHelper::error($response, 'VALIDATION_ERROR', 'شمارش مؤثر سؤال نامعتبر است.', 422);
+        }
+
+        $repo = new LernitoRepository();
+        $shelfStmt = $repo->getPdo()->prepare('SELECT id FROM lernito_shelves WHERE lernito_id = :lernito_id AND account = :account LIMIT 1');
+        $shelfStmt->execute([':lernito_id' => $lernitoShelfId, ':account' => $account]);
+        $shelf = $shelfStmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($shelf)) {
+            return ResponseHelper::error($response, 'NOT_FOUND', 'شلف لرنیتو یافت نشد.', 404);
+        }
+        $shelfId = (int) $shelf['id'];
+
+        $updated = $repo->updateEffectiveQuestionCount($shelfId, $recordsHash, $effectiveCount);
+        if (!$updated) {
+            return ResponseHelper::error($response, 'HASH_MISMATCH', 'هش محتوای شلف با نسخه فعلی هم‌خوانی ندارد.', 409);
+        }
+
+        ExamSessionRepository::invalidateShelfCatalogCache();
+
+        return ResponseHelper::json($response, ['ok' => true, 'shelf_id' => $shelfId, 'effective_question_count' => $effectiveCount], null, 200);
+    }
+
     private function syncService(): LernitoSyncService
     {
         if ($this->service !== null) {

@@ -835,6 +835,7 @@ final class LernitoRepository
      *   question_count?: int,
      *   answer_key_count?: int,
      *   missing_question_count?: int,
+     *   effective_question_count?: ?int,
      *   last_error?: ?string
      * } $fields
      */
@@ -843,10 +844,10 @@ final class LernitoRepository
         $stmt = $this->db->prepare(
             'INSERT INTO lernito_shelf_content
                 (shelf_id, records_hash, questions_ready_at, answers_synced_at,
-                 question_count, answer_key_count, missing_question_count, last_error)
+                 question_count, answer_key_count, missing_question_count, effective_question_count, last_error)
              VALUES
                 (:shelf_id, :records_hash, :questions_ready_at, :answers_synced_at,
-                 :question_count, :answer_key_count, :missing_question_count, :last_error)
+                 :question_count, :answer_key_count, :missing_question_count, :effective_question_count, :last_error)
              ON DUPLICATE KEY UPDATE
                 records_hash = VALUES(records_hash),
                 questions_ready_at = VALUES(questions_ready_at),
@@ -854,18 +855,42 @@ final class LernitoRepository
                 question_count = VALUES(question_count),
                 answer_key_count = VALUES(answer_key_count),
                 missing_question_count = VALUES(missing_question_count),
+                effective_question_count = VALUES(effective_question_count),
                 last_error = VALUES(last_error)'
         );
         $stmt->execute([
-            ':shelf_id'               => $shelfId,
-            ':records_hash'           => $fields['records_hash'] ?? null,
-            ':questions_ready_at'     => $fields['questions_ready_at'] ?? null,
-            ':answers_synced_at'      => $fields['answers_synced_at'] ?? null,
-            ':question_count'         => (int) ($fields['question_count'] ?? 0),
-            ':answer_key_count'       => (int) ($fields['answer_key_count'] ?? 0),
-            ':missing_question_count' => (int) ($fields['missing_question_count'] ?? 0),
-            ':last_error'             => $fields['last_error'] ?? null,
+            ':shelf_id'                 => $shelfId,
+            ':records_hash'             => $fields['records_hash'] ?? null,
+            ':questions_ready_at'       => $fields['questions_ready_at'] ?? null,
+            ':answers_synced_at'        => $fields['answers_synced_at'] ?? null,
+            ':question_count'           => (int) ($fields['question_count'] ?? 0),
+            ':answer_key_count'         => (int) ($fields['answer_key_count'] ?? 0),
+            ':missing_question_count'   => (int) ($fields['missing_question_count'] ?? 0),
+            ':effective_question_count' => $fields['effective_question_count'] !== null ? (int) $fields['effective_question_count'] : null,
+            ':last_error'               => $fields['last_error'] ?? null,
         ]);
+    }
+
+    /**
+     * Update only the effective_question_count for a shelf.
+     * Only updates if the provided records_hash matches the current shelf's records_hash.
+     * Returns true if updated, false if hash mismatch or shelf not found.
+     */
+    public function updateEffectiveQuestionCount(int $shelfId, string $recordsHash, int $effectiveCount): bool
+    {
+        $stmt = $this->db->prepare(
+            'UPDATE lernito_shelf_content c
+             INNER JOIN lernito_shelves s ON s.id = c.shelf_id
+             SET c.effective_question_count = :count
+             WHERE c.shelf_id = :shelf_id
+               AND s.records_hash = :records_hash'
+        );
+        $stmt->execute([
+            ':shelf_id'     => $shelfId,
+            ':records_hash' => $recordsHash,
+            ':count'        => $effectiveCount,
+        ]);
+        return $stmt->rowCount() > 0;
     }
 
     /**

@@ -325,18 +325,20 @@ final class StudentShelfController
         }
 
         $visible = $this->isShelfVisible($shelf);
+        $effectiveCount = $shelf['effective_question_count'] !== null ? (int) $shelf['effective_question_count'] : null;
         return [
-            'shelf_id'         => (int) $shelf['shelf_id'],
-            'lernito_id'       => (string) $shelf['lernito_id'],
-            'name'             => (string) $shelf['name'],
-            'color'            => $shelf['color'],
-            'record_count'     => (int) $shelf['record_count'],
-            'question_count'   => (int) ($shelf['question_count'] ?? 0),
-            'assigned_at'      => $assignedAt,
-            'visibility_at'    => $visibilityDate,
-            'is_visible'       => $visible,
-            'has_question_pdf' => $visible && $this->artifactRepo()->hasCurrentQuestionPdf((int) $shelf['shelf_id']),
-            'last_synced_at'   => $shelf['last_synced_at'],
+            'shelf_id'                  => (int) $shelf['shelf_id'],
+            'lernito_id'                => (string) $shelf['lernito_id'],
+            'name'                      => (string) $shelf['name'],
+            'color'                     => $shelf['color'],
+            'record_count'              => (int) $shelf['record_count'],
+            'question_count'            => (int) ($shelf['question_count'] ?? 0),
+            'effective_question_count'  => $effectiveCount,
+            'assigned_at'               => $assignedAt,
+            'visibility_at'             => $visibilityDate,
+            'is_visible'                => $visible,
+            'has_question_pdf'          => $visible && $this->artifactRepo()->hasCurrentQuestionPdf((int) $shelf['shelf_id']),
+            'last_synced_at'            => $shelf['last_synced_at'],
         ];
     }
 
