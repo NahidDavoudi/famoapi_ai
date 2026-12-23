@@ -321,6 +321,7 @@ final class LernitoController
     /**
      * POST /api/v1/admin/lernito/shelves/effective-count
      * Internal endpoint for Node shelf service to report the effective question count.
+     * Authenticated via X-Internal-Service-Key header (service-to-service).
      * Validates that the provided records_hash matches the shelf's current records_hash.
      * Only updates if hash matches; otherwise returns 409.
      */
@@ -329,7 +330,7 @@ final class LernitoController
         tags: ['Lernito'],
         summary: 'Store effective question count from Node shelf service',
         operationId: 'lernitoStoreEffectiveCount',
-        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        security: [['internalServiceKey' => []]],
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\JsonContent(
@@ -353,6 +354,17 @@ final class LernitoController
     )]
     public function storeEffectiveCount(Request $request, Response $response): Response
     {
+        // Verify service key
+        $configuredKey = (string) ($_ENV['LERNITO_INTERNAL_SERVICE_KEY'] ?? '');
+        if ($configuredKey === '') {
+            error_log('[storeEffectiveCount] LERNITO_INTERNAL_SERVICE_KEY not configured');
+            return ResponseHelper::error($response, 'SERVICE_NOT_CONFIGURED', 'Internal service not configured', 500);
+        }
+        $providedKey = $request->getHeaderLine('X-Internal-Service-Key');
+        if ($providedKey === '' || !hash_equals($configuredKey, $providedKey)) {
+            return ResponseHelper::error($response, 'UNAUTHORIZED', 'Invalid internal service key', 401);
+        }
+
         $body = (array) ($request->getParsedBody() ?? []);
         $lernitoShelfId = trim((string) ($body['lernito_shelf_id'] ?? ''));
         $account = isset($body['account']) && is_string($body['account']) ? strtolower(trim($body['account'])) : '';

@@ -3906,6 +3906,216 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  '/api/v1/daily-sessions/{id}/students/{student_id}/absent':
+    post:
+      tags:
+        - DailySessions
+      summary: 'Mark a student absent in a daily session without removing them'
+      operationId: dailySessionsMarkStudentAbsent
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Student marked absent'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Session closed or student currently in active class/exam'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/daily-sessions/{id}/students/{student_id}/present':
+    post:
+      tags:
+        - DailySessions
+      summary: 'Restore an absent student back to present in a daily session'
+      operationId: dailySessionsMarkStudentPresent
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Student marked present'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Session closed'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/daily-sessions/{id}/students/{student_id}/exam/start':
+    post:
+      tags:
+        - DailySessions
+      summary: 'Record exam entry for a student in a daily session'
+      operationId: dailySessionsStartStudentExam
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Exam start recorded'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Invalid student/session state'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/daily-sessions/{id}/students/{student_id}/exam/finish':
+    post:
+      tags:
+        - DailySessions
+      summary: 'Record exam exit/completion for a student in a daily session'
+      operationId: dailySessionsFinishStudentExam
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Exam finish recorded'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Invalid student/session state'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/daily-sessions/{id}/students/{student_id}/exam/reset':
+    post:
+      tags:
+        - DailySessions
+      summary: 'Reset a student exam state back to not_started or in_progress'
+      operationId: dailySessionsResetStudentExam
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              properties:
+                target:
+                  type: string
+                  enum:
+                    - not_started
+                    - in_progress
+                  nullable: true
+              type: object
+      responses:
+        '200':
+          description: 'Exam state updated'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Invalid student/session state'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   '/api/v1/daily-sessions/{id}/classrooms':
     post:
       tags:

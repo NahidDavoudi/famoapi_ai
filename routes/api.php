@@ -557,6 +557,11 @@ return function (App $app) {
     $app->get('/api/v1/daily-sessions/{id:[0-9]+}/board', [$dailySessionController, 'board'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/daily-sessions/{id:[0-9]+}/students', [$dailySessionController, 'addStudent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/daily-sessions/{id:[0-9]+}/students/{student_id:[0-9]+}', [$dailySessionController, 'removeStudent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/students/{student_id:[0-9]+}/absent', [$dailySessionController, 'markStudentAbsent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/students/{student_id:[0-9]+}/present', [$dailySessionController, 'markStudentPresent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/students/{student_id:[0-9]+}/exam/start', [$dailySessionController, 'startStudentExam'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/students/{student_id:[0-9]+}/exam/finish', [$dailySessionController, 'finishStudentExam'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/daily-sessions/{id:[0-9]+}/students/{student_id:[0-9]+}/exam/reset', [$dailySessionController, 'resetStudentExam'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/daily-sessions/{id:[0-9]+}/classrooms', [$dailySessionController, 'addClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/daily-sessions/{id:[0-9]+}/classrooms/{classroom_id:[0-9]+}', [$dailySessionController, 'removeClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/daily-sessions/{id:[0-9]+}/referrals', [$referralController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);

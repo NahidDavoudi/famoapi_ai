@@ -175,6 +175,69 @@ class ReferralController
         return $this->json($response, 200, true, $result);
     }
 
+    /**
+     * @OA\Patch(
+     *     path: '/api/v1/referrals/{id}/topics',
+     *     tags: ['Referrals'],
+     *     summary: 'Update referral topics (only while status is referred)',
+     *     operationId: 'referralsUpdateTopics',
+     *     security: [['bearerAuth' => []], ['cookieAuth' => []]],
+     *     parameters: [
+     *         new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+     *     ],
+     *     requestBody: new OA\RequestBody(
+     *         required: true,
+     *         content: new OA\JsonContent(
+     *             required: ['topics'],
+     *             properties: [
+     *                 new OA\Property(
+     *                     property: 'topics',
+     *                     type: 'array',
+     *                     items: new OA\Items(
+     *                         type: 'object',
+     *                         properties: [
+     *                             new OA\Property(property: 'curriculum_node_id', type: 'integer', nullable: true),
+     *                             new OA\Property(property: 'topic_label_snapshot', type: 'string'),
+     *                             new OA\Property(property: 'wrong_count_snapshot', type: 'integer'),
+     *                             new OA\Property(property: 'blank_count_snapshot', type: 'integer'),
+     *                             new OA\Property(property: 'is_unmapped', type: 'boolean'),
+     *                             new OA\Property(property: 'source_exam_session_id', type: 'integer', nullable: true),
+     *                         ]
+     *                     )
+     *                 ),
+     *             ]
+     *         )
+     *     ),
+     *     responses: [
+     *         new OA\Response(response: 200, description: 'Topics updated', content: new OA\JsonContent(ref: '#/components/schemas/Referral')),
+     *         new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+     *         new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+     *         new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+     *         new OA\Response(response: 409, ref: '#/components/responses/Conflict'),
+     *         new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+     *     ]
+     * )
+     */
+    public function updateTopics(Request $request, Response $response, array $args): Response
+    {
+        $user = $request->getAttribute('user');
+        $body = $request->getParsedBody();
+        if (!is_array($body)) {
+            $body = [];
+        }
+        $topics = $body['topics'] ?? [];
+
+        try {
+            $result = $this->service->updateReferralTopics((int) $args['id'], $topics, $user);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        // Return the full updated referral
+        $updated = $this->service->findDetailedById(Database::getConnection(), (int) $args['id']);
+        return $this->json($response, 200, true, $updated);
+    }
+
     private function json(Response $response, int $status, bool $success, mixed $data, ?array $error = null): Response
     {
         $response->getBody()->write(json_encode([

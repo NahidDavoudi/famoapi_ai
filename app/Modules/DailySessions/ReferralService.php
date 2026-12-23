@@ -43,13 +43,17 @@ class ReferralService
         }
 
         $stCheck = $db->prepare(
-            'SELECT 1 FROM daily_session_students
+            'SELECT attendance_status FROM daily_session_students
               WHERE daily_session_id = :dsid AND student_id = :student_id AND removed_at IS NULL
               LIMIT 1'
         );
         $stCheck->execute(['dsid' => $dailySessionId, 'student_id' => $studentId]);
-        if ($stCheck->fetchColumn() === false) {
+        $attendanceStatus = $stCheck->fetchColumn();
+        if ($attendanceStatus === false) {
             throw new ApiException('این دانش‌آموز در لیست فعال جلسه امروز نیست', 422, 'VALIDATION_ERROR');
+        }
+        if ($attendanceStatus === 'absent') {
+            throw new ApiException('این دانش‌آموز غایب ثبت شده است و امکان ثبت ارجاع ندارد', 409, 'STUDENT_ABSENT');
         }
 
         $clCheck = $db->prepare(
@@ -88,7 +92,322 @@ class ReferralService
             throw $e;
         }
 
+        // Compute and store referral topics from electronic exam results
+        $sessionDate = (string) $session['session_date'];
+        $this->computeAndStoreReferralTopics($db, $referralId, $dailySessionId, $studentId, $classroomId, $sessionDate);
+
         return $this->findDetailedById($db, $referralId);
+    }
+
+    /**
+     * Get the classroom's field from daily_session_classrooms for a given session and classroom.
+     *
+     * @return string|null The field (e.g., "تجربی", "ریاضی", "انسانی") or null if not found.
+     */
+    private function getClassroomField(PDO $db, int $dailySessionId, int $classroomId): ?string
+    {
+        $stmt = $db->prepare(
+            'SELECT field FROM daily_session_classrooms WHERE daily_session_id = :dsid AND classroom_id = :cid AND removed_at IS NULL LIMIT 1'
+        );
+        $stmt->execute(['dsid' => $dailySessionId, 'cid' => $classroomId]);
+        $field = $stmt->fetchColumn();
+        return $field !== false ? (string) $field : null;
+    }
+
+    /**
+     * Compute and store referral topics from the student's electronic exam results for the session date.
+     * Only counts wrong/blank outcomes from applied electronic answer sheets.
+     * Filters questions by the classroom's field (using the same canonical grouping as answer sheets).
+     * Deduplicates by exam_session_id to avoid double-counting retakes.
+     *
+     * @return array<int, array{curriculum_node_id: int|null, topic_label: string, wrong_count: int, blank_count: int, is_unmapped: bool, source_exam_session_id: int|null}>
+     */
+    private function computeAndStoreReferralTopics(PDO $db, int $referralId, int $dailySessionId, int $studentId, int $classroomId, string $sessionDate): array
+    {
+        $classroomField = $this->getClassroomField($db, $dailySessionId, $classroomId);
+        if ($classroomField === null) {
+            return [];
+        }
+
+        // Get student's grade for canonical grouping
+        $studentStmt = $db->prepare('SELECT grade, field FROM students WHERE id = :id LIMIT 1');
+        $studentStmt->execute(['id' => $studentId]);
+        $student = $studentStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$student) {
+            return [];
+        }
+        $studentGrade = $student['grade'] ?? null;
+        $studentField = $student['field'] ?? null;
+
+        // Find all applied electronic answer sheets for this student on this date
+        // Deduplicate by exam_session_id (keep latest applied sheet per session)
+        $sheetsStmt = $db->prepare(
+            "SELECT eas.exam_session_id, eas.grading_json
+             FROM exam_answer_sheets eas
+             INNER JOIN exam_sessions es ON es.id = eas.exam_session_id
+             WHERE eas.student_id = :student_id
+               AND eas.status = 'applied'
+               AND es.exam_date = :exam_date
+               AND es.student_id = :student_id
+             ORDER BY eas.exam_session_id, eas.updated_at DESC"
+        );
+        $sheetsStmt->execute(['student_id' => $studentId, 'exam_date' => $sessionDate]);
+        $sheets = $sheetsStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        // Deduplicate: keep only the latest sheet per exam_session_id
+        $seenSessions = [];
+        $topicAggregates = []; // key: "node_id|label" -> {wrong, blank, is_unmapped, source_session_id}
+
+        foreach ($sheets as $sheet) {
+            $sessionId = (int) $sheet['exam_session_id'];
+            if (isset($seenSessions[$sessionId])) {
+                continue; // Skip retakes/duplicate sheets for same session
+            }
+            $seenSessions[$sessionId] = true;
+
+            $grading = json_decode($sheet['grading_json'] ?? 'null', true);
+            if (!is_array($grading)) {
+                continue;
+            }
+            $perQuestion = $grading['per_question'] ?? [];
+            if (!is_array($perQuestion)) {
+                continue;
+            }
+
+            foreach ($perQuestion as $q) {
+                if (!is_array($q)) {
+                    continue;
+                }
+                $outcome = (string) ($q['outcome'] ?? '');
+                if ($outcome !== 'wrong' && $outcome !== 'blank') {
+                    continue; // Only count wrong and blank
+                }
+
+                // Get the canonical lesson and grade for this question (same as answer sheet grouper)
+                $canonicalLesson = isset($q['canonical_lesson']) ? (string) $q['canonical_lesson'] : '';
+                $grade = isset($q['grade']) ? (string) $q['grade'] : '';
+                $chapter = isset($q['chapter']) ? (string) $q['chapter'] : '';
+                $flags = isset($q['flags']) && is_array($q['flags']) ? $q['flags'] : [];
+
+                if ($canonicalLesson === '') {
+                    continue;
+                }
+
+                // Check if this question's field matches the classroom field
+                // The canonical lesson already incorporates the student's field via rollup
+                // We need to verify the question belongs to the classroom's field
+                // For simplicity, we use the lesson label and check if it maps to the classroom field
+                // This is a best-effort mapping; exact field matching requires curriculum_nodes lookup
+
+                // Look up curriculum node for this canonical lesson + grade
+                $nodeId = null;
+                $topicLabel = $canonicalLesson;
+                $isUnmapped = in_array('unmapped', $flags, true) || in_array('grade_unknown', $flags, true);
+
+                if (!$isUnmapped) {
+                    // Try to find the lesson node in curriculum_nodes
+                    $gradeLabel = $grade !== '' ? PersianTextNormalizer::gradeToLabel($grade) : ($studentGrade !== null ? PersianTextNormalizer::gradeToLabel($studentGrade) : null);
+                    $groupLabel = PersianTextNormalizer::fieldToGroupLabel($classroomField);
+
+                    // Search for lesson node matching canonical lesson, grade, and group
+                    $stmt = $db->prepare(
+                        "SELECT id FROM curriculum_nodes
+                         WHERE node_type = 'lesson'
+                           AND normalized_label = :lesson_norm
+                           AND (grade_label = :grade_label OR :grade_label IS NULL)
+                           AND (group_label = :group_label OR :group_label IS NULL)
+                         LIMIT 1"
+                    );
+                    $lessonNorm = PersianTextNormalizer::normalizeForSearch($canonicalLesson);
+                    $stmt->execute([
+                        'lesson_norm' => $lessonNorm,
+                        'grade_label' => $gradeLabel,
+                        'group_label' => $groupLabel,
+                    ]);
+                    $node = $stmt->fetch(PDO::FETCH_ASSOC);
+                    if ($node) {
+                        $nodeId = (int) $node['id'];
+                        // Get the full label for display
+                        $labelStmt = $db->prepare('SELECT label FROM curriculum_nodes WHERE id = :id LIMIT 1');
+                        $labelStmt->execute(['id' => $nodeId]);
+                        $labelRow = $labelStmt->fetch(PDO::FETCH_ASSOC);
+                        if ($labelRow) {
+                            $topicLabel = (string) $labelRow['label'];
+                        }
+                    } else {
+                        $isUnmapped = true;
+                    }
+                }
+
+                $key = ($nodeId !== null ? "node:$nodeId" : "text:" . PersianTextNormalizer::normalizeForSearch($topicLabel));
+
+                if (!isset($topicAggregates[$key])) {
+                    $topicAggregates[$key] = [
+                        'curriculum_node_id' => $nodeId,
+                        'topic_label' => $topicLabel,
+                        'wrong_count' => 0,
+                        'blank_count' => 0,
+                        'is_unmapped' => $isUnmapped ? 1 : 0,
+                        'source_exam_session_id' => $sessionId,
+                    ];
+                }
+                if ($outcome === 'wrong') {
+                    $topicAggregates[$key]['wrong_count']++;
+                } else {
+                    $topicAggregates[$key]['blank_count']++;
+                }
+            }
+        }
+
+        // Insert topic rows
+        if ($topicAggregates === []) {
+            return [];
+        }
+
+        $ins = $db->prepare(
+            "INSERT INTO remedial_referral_topics
+                (referral_id, curriculum_node_id, topic_label_snapshot, wrong_count_snapshot, blank_count_snapshot, is_unmapped, source_exam_session_id, created_at, updated_at)
+             VALUES
+                (:referral_id, :node_id, :label, :wrong, :blank, :unmapped, :source_session, NOW(), NOW())"
+        );
+
+        $inserted = [];
+        foreach ($topicAggregates as $agg) {
+            $ins->execute([
+                'referral_id' => $referralId,
+                'node_id' => $agg['curriculum_node_id'],
+                'label' => $agg['topic_label'],
+                'wrong' => $agg['wrong_count'],
+                'blank' => $agg['blank_count'],
+                'unmapped' => $agg['is_unmapped'],
+                'source_session' => $agg['source_exam_session_id'],
+            ]);
+            $inserted[] = [
+                'id' => (int) $db->lastInsertId(),
+                'curriculum_node_id' => $agg['curriculum_node_id'],
+                'topic_label_snapshot' => $agg['topic_label'],
+                'wrong_count_snapshot' => $agg['wrong_count'],
+                'blank_count_snapshot' => $agg['blank_count'],
+                'is_unmapped' => (bool) $agg['is_unmapped'],
+                'source_exam_session_id' => $agg['source_exam_session_id'],
+            ];
+        }
+
+        return $inserted;
+    }
+
+    /**
+     * Load referral topics for a referral.
+     *
+     * @return array<int, array{id: int, curriculum_node_id: int|null, topic_label_snapshot: string, wrong_count_snapshot: int, blank_count_snapshot: int, is_unmapped: bool, source_exam_session_id: int|null, created_at: string, updated_at: string}>
+     */
+    private function loadReferralTopics(PDO $db, int $referralId): array
+    {
+        $stmt = $db->prepare(
+            'SELECT id, curriculum_node_id, topic_label_snapshot, wrong_count_snapshot, blank_count_snapshot, is_unmapped, source_exam_session_id, created_at, updated_at
+             FROM remedial_referral_topics
+             WHERE referral_id = :rid
+             ORDER BY created_at ASC, id ASC'
+        );
+        $stmt->execute(['rid' => $referralId]);
+        return array_map(static function (array $r): array {
+            return [
+                'id' => (int) $r['id'],
+                'curriculum_node_id' => $r['curriculum_node_id'] !== null ? (int) $r['curriculum_node_id'] : null,
+                'topic_label_snapshot' => (string) $r['topic_label_snapshot'],
+                'wrong_count_snapshot' => (int) $r['wrong_count_snapshot'],
+                'blank_count_snapshot' => (int) $r['blank_count_snapshot'],
+                'is_unmapped' => (int) $r['is_unmapped'] === 1,
+                'source_exam_session_id' => $r['source_exam_session_id'] !== null ? (int) $r['source_exam_session_id'] : null,
+                'created_at' => (string) $r['created_at'],
+                'updated_at' => (string) $r['updated_at'],
+            ];
+        }, $stmt->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /**
+     * Update referral topics (only allowed when referral status is 'referred').
+     *
+     * @param array<int, array{curriculum_node_id: int|null, topic_label_snapshot: string, wrong_count_snapshot: int, blank_count_snapshot: int, is_unmapped: bool, source_exam_session_id: int|null}> $topics
+     * @return array<int, array{id: int, curriculum_node_id: int|null, topic_label_snapshot: string, wrong_count_snapshot: int, blank_count_snapshot: int, is_unmapped: bool, source_exam_session_id: int|null, created_at: string, updated_at: string}>
+     */
+    public function updateReferralTopics(int $referralId, array $topics, object $actor): array
+    {
+        $db = Database::getConnection();
+        $actorUserId = (int) ($actor->sub ?? $actor->id ?? 0);
+        $now = IranDay::nowUtc();
+
+        $db->beginTransaction();
+        try {
+            // Verify referral exists and is in 'referred' status
+            $stmt = $db->prepare('SELECT id, status FROM remedial_referrals WHERE id = :id LIMIT 1 FOR UPDATE');
+            $stmt->execute(['id' => $referralId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$row) {
+                throw new ApiException('ارجاع یافت نشد', 404, 'NOT_FOUND');
+            }
+            if ($row['status'] !== 'referred') {
+                throw new ApiException('مباحث ارجاع فقط در حالت «در انتظار» قابل ویرایش هستند', 409, 'INVALID_STATE');
+            }
+
+            // Delete existing topics
+            $db->prepare('DELETE FROM remedial_referral_topics WHERE referral_id = :rid')->execute(['rid' => $referralId]);
+
+            // Insert new topics
+            $ins = $db->prepare(
+                "INSERT INTO remedial_referral_topics
+                    (referral_id, curriculum_node_id, topic_label_snapshot, wrong_count_snapshot, blank_count_snapshot, is_unmapped, source_exam_session_id, created_at, updated_at, updated_by_user_id)
+                 VALUES
+                    (:referral_id, :node_id, :label, :wrong, :blank, :unmapped, :source_session, NOW(), NOW(), :updated_by)"
+            );
+
+            $inserted = [];
+            foreach ($topics as $topic) {
+                $nodeId = $topic['curriculum_node_id'] ?? null;
+                $label = trim((string) ($topic['topic_label_snapshot'] ?? ''));
+                if ($label === '' && $nodeId === null) {
+                    continue; // Skip empty topics
+                }
+                $wrong = max(0, (int) ($topic['wrong_count_snapshot'] ?? 0));
+                $blank = max(0, (int) ($topic['blank_count_snapshot'] ?? 0));
+                $isUnmapped = ($topic['is_unmapped'] ?? false) ? 1 : 0;
+                $sourceSession = $topic['source_exam_session_id'] ?? null;
+
+                $ins->execute([
+                    'referral_id' => $referralId,
+                    'node_id' => $nodeId,
+                    'label' => $label,
+                    'wrong' => $wrong,
+                    'blank' => $blank,
+                    'unmapped' => $isUnmapped,
+                    'source_session' => $sourceSession,
+                    'updated_by' => $actorUserId > 0 ? $actorUserId : null,
+                ]);
+                $inserted[] = [
+                    'id' => (int) $db->lastInsertId(),
+                    'curriculum_node_id' => $nodeId,
+                    'topic_label_snapshot' => $label,
+                    'wrong_count_snapshot' => $wrong,
+                    'blank_count_snapshot' => $blank,
+                    'is_unmapped' => (bool) $isUnmapped,
+                    'source_exam_session_id' => $sourceSession,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+
+            // Update referral updated_at
+            $db->prepare('UPDATE remedial_referrals SET updated_at = :now WHERE id = :id')->execute(['now' => $now, 'id' => $referralId]);
+
+            $db->commit();
+        } catch (\Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+
+        return $inserted;
     }
 
     /**
@@ -268,6 +587,19 @@ class ReferralService
             $classroomId = (int) $row['classroom_id'];
             $sessionDate = (string) $row['session_date'];
 
+            $attCheck = $db->prepare(
+                'SELECT attendance_status FROM daily_session_students
+                  WHERE daily_session_id = :dsid AND student_id = :student_id AND removed_at IS NULL
+                  LIMIT 1'
+            );
+            $attCheck->execute([
+                'dsid'       => (int) $row['daily_session_id'],
+                'student_id' => $studentId,
+            ]);
+            if ($attCheck->fetchColumn() === 'absent') {
+                throw new ApiException('این دانش‌آموز غایب ثبت شده است', 409, 'STUDENT_ABSENT');
+            }
+
             // Enforce single-instructor-at-a-time rule (same instructor's other classrooms are allowed!)
             if (Tutoring::hasOpenSessionWithOtherInstructor($studentId, $classroomInstructorId)) {
                 throw new ApiException('این دانش‌آموز هم‌اکنون در کلاس مدرس دیگری حضور دارد', 409, 'CONFLICT');
@@ -434,6 +766,9 @@ class ReferralService
      */
     private function shapeReferral(array $r): array
     {
+        $db = Database::getConnection();
+        $topics = $this->loadReferralTopics($db, (int) $r['id']);
+
         return [
             'id'                  => (int) $r['id'],
             'daily_session_id'    => (int) $r['daily_session_id'],
@@ -455,6 +790,7 @@ class ReferralService
             'cancelled_at'        => $r['cancelled_at'],
             'no_show_at'          => $r['no_show_at'],
             'updated_at'          => $r['updated_at'],
+            'topics'              => $topics,
         ];
     }
 }

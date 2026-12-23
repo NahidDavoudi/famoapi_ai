@@ -139,9 +139,11 @@ class DailySessionService
         $sinceUtc = $this->normalizeSince($since);
         $serverTime = IranDay::nowUtc();
 
-        // Active students in this daily session + computed report_card_ready
+        // Active students in this daily session + computed report_card_ready, attendance & exam timestamps
         $stStmt = $db->prepare(
-            'SELECT dss.id, dss.student_id, dss.source, dss.added_by,
+            "SELECT dss.id, dss.student_id, dss.source, dss.added_by,
+                    dss.attendance_status, dss.absent_at, dss.absent_by,
+                    dss.exam_started_at, dss.exam_started_by, dss.exam_ended_at, dss.exam_ended_by,
                     s.name, s.grade, s.field,
                     EXISTS (
                         SELECT 1 FROM exam_results er
@@ -158,7 +160,7 @@ class DailySessionService
                LEFT JOIN students s ON s.id = dss.student_id
               WHERE dss.daily_session_id = :dsid
                 AND dss.removed_at IS NULL
-              ORDER BY s.name ASC, dss.student_id ASC'
+              ORDER BY CASE WHEN dss.attendance_status = 'absent' THEN 1 ELSE 0 END ASC, s.name ASC, dss.student_id ASC"
         );
         $stStmt->execute([
             'exam_date_res' => $sessionDate,
@@ -168,18 +170,7 @@ class DailySessionService
 
         $students = [];
         foreach ($stStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $hasResults = (int) ($row['has_exam_results'] ?? 0) === 1;
-            $hasIncomplete = (int) ($row['has_incomplete_exam'] ?? 0) === 1;
-            $students[] = [
-                'id'                => (int) $row['id'],
-                'student_id'        => (int) $row['student_id'],
-                'name'              => $row['name'],
-                'grade'             => $row['grade'] !== null ? (int) $row['grade'] : null,
-                'field'             => $row['field'],
-                'source'            => (string) $row['source'],
-                'added_by'          => $row['added_by'] !== null ? (int) $row['added_by'] : null,
-                'report_card_ready' => $hasResults && !$hasIncomplete,
-            ];
+            $students[] = $this->shapeStudentEntry($row);
         }
 
         // Active classrooms in this daily session
@@ -344,7 +335,13 @@ class DailySessionService
             if ($existing['removed_at'] !== null) {
                 $upd = $db->prepare(
                     "UPDATE daily_session_students
-                        SET removed_at = NULL, removed_by = NULL, source = 'manual', added_by = :added_by
+                        SET removed_at = NULL,
+                            removed_by = NULL,
+                            attendance_status = 'present',
+                            absent_at = NULL,
+                            absent_by = NULL,
+                            source = 'manual',
+                            added_by = :added_by
                       WHERE id = :id"
                 );
                 $upd->bindValue(':added_by', $actorUserId > 0 ? $actorUserId : null, $actorUserId > 0 ? PDO::PARAM_INT : PDO::PARAM_NULL);
@@ -371,17 +368,244 @@ class DailySessionService
 
         return [
             'created' => $created,
-            'entry'   => [
-                'id'               => $entryId,
+            'entry'   => $this->findStudentEntryOrFail($db, $dailySessionId, $studentId, (string) $session['session_date']) + [
                 'daily_session_id' => $dailySessionId,
-                'student_id'       => $studentId,
-                'name'             => $student['name'],
-                'grade'            => $student['grade'] !== null ? (int) $student['grade'] : null,
-                'field'            => $student['field'],
-                'source'           => 'manual',
-                'added_by'         => $actorUserId > 0 ? $actorUserId : null,
             ],
         ];
+    }
+
+    /**
+     * Mark a student present or absent in an open daily session without removing them from the list.
+     *
+     * @return array<string, mixed>
+     */
+    public function setStudentAttendance(int $dailySessionId, int $studentId, string $status, object $actor): array
+    {
+        if (!in_array($status, ['present', 'absent'], true)) {
+            throw new ApiException('وضعیت حضور نامعتبر است', 422, 'VALIDATION_ERROR');
+        }
+        if ($studentId <= 0) {
+            throw new ApiException('شناسه دانش‌آموز معتبر نیست', 422, 'VALIDATION_ERROR');
+        }
+
+        $db = Database::getConnection();
+        $actorUserId = (int) ($actor->sub ?? $actor->id ?? 0);
+        $now = IranDay::nowUtc();
+        $driver = strtolower((string) $db->getAttribute(PDO::ATTR_DRIVER_NAME));
+
+        $db->beginTransaction();
+        try {
+            $session = $this->findByIdOrFail($db, $dailySessionId);
+            if ($session['status'] !== 'open') {
+                throw new ApiException('جلسه روزانه بسته شده است', 409, 'SESSION_CLOSED');
+            }
+
+            $sql = 'SELECT id, attendance_status, exam_started_at, exam_ended_at
+                      FROM daily_session_students
+                     WHERE daily_session_id = :dsid
+                       AND student_id = :student_id
+                       AND removed_at IS NULL
+                     LIMIT 1';
+            if ($driver === 'mysql') {
+                $sql .= ' FOR UPDATE';
+            }
+            $stmt = $db->prepare($sql);
+            $stmt->execute(['dsid' => $dailySessionId, 'student_id' => $studentId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!is_array($row)) {
+                throw new ApiException('دانش‌آموز در این جلسه یافت نشد', 404, 'NOT_FOUND');
+            }
+
+            if ($status === 'absent') {
+                $inProgStmt = $db->prepare(
+                    "SELECT 1 FROM remedial_referrals
+                      WHERE daily_session_id = :dsid
+                        AND student_id = :student_id
+                        AND status = 'in_progress'
+                      LIMIT 1"
+                );
+                $inProgStmt->execute(['dsid' => $dailySessionId, 'student_id' => $studentId]);
+                if ($inProgStmt->fetchColumn() !== false) {
+                    throw new ApiException('این دانش‌آموز هم‌اکنون در کلاس رفع اشکال حضور دارد؛ ابتدا کلاس را پایان دهید', 409, 'CONFLICT');
+                }
+
+                if ($row['exam_started_at'] !== null && $row['exam_ended_at'] === null) {
+                    throw new ApiException('این دانش‌آموز هم‌اکنون در حال آزمون است؛ ابتدا خروج یا لغو ورود آزمون را ثبت کنید', 409, 'CONFLICT');
+                }
+
+                if ($row['attendance_status'] !== 'absent') {
+                    $upd = $db->prepare(
+                        "UPDATE daily_session_students
+                            SET attendance_status = 'absent', absent_at = :absent_at, absent_by = :absent_by
+                          WHERE id = :id"
+                    );
+                    $upd->bindValue(':absent_at', $now);
+                    $upd->bindValue(':absent_by', $actorUserId > 0 ? $actorUserId : null, $actorUserId > 0 ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $upd->bindValue(':id', (int) $row['id'], PDO::PARAM_INT);
+                    $upd->execute();
+                }
+            } else {
+                $upd = $db->prepare(
+                    "UPDATE daily_session_students
+                        SET attendance_status = 'present', absent_at = NULL, absent_by = NULL
+                      WHERE id = :id"
+                );
+                $upd->execute(['id' => (int) $row['id']]);
+            }
+
+            $db->commit();
+        } catch (\Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+
+        return $this->findStudentEntryOrFail($db, $dailySessionId, $studentId, (string) $session['session_date']);
+    }
+
+    /**
+     * Record a student's exam entry inside an open daily session.
+     *
+     * @return array<string, mixed>
+     */
+    public function startStudentExam(int $dailySessionId, int $studentId, object $actor): array
+    {
+        return $this->mutateStudentExam($dailySessionId, $studentId, 'start', 'not_started', $actor);
+    }
+
+    /**
+     * Record a student's exam completion inside an open daily session.
+     *
+     * @return array<string, mixed>
+     */
+    public function finishStudentExam(int $dailySessionId, int $studentId, object $actor): array
+    {
+        return $this->mutateStudentExam($dailySessionId, $studentId, 'finish', 'not_started', $actor);
+    }
+
+    /**
+     * Reset a student's exam entry/completion state inside an open daily session.
+     *
+     * @return array<string, mixed>
+     */
+    public function resetStudentExam(int $dailySessionId, int $studentId, string $target, object $actor): array
+    {
+        if (!in_array($target, ['not_started', 'in_progress'], true)) {
+            throw new ApiException('وضعیت مقصد آزمون نامعتبر است', 422, 'VALIDATION_ERROR');
+        }
+
+        return $this->mutateStudentExam($dailySessionId, $studentId, 'reset', $target, $actor);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function mutateStudentExam(
+        int $dailySessionId,
+        int $studentId,
+        string $action,
+        string $resetTarget,
+        object $actor
+    ): array {
+        if ($studentId <= 0) {
+            throw new ApiException('شناسه دانش‌آموز معتبر نیست', 422, 'VALIDATION_ERROR');
+        }
+
+        $db = Database::getConnection();
+        $actorUserId = (int) ($actor->sub ?? $actor->id ?? 0);
+        $now = IranDay::nowUtc();
+        $driver = strtolower((string) $db->getAttribute(PDO::ATTR_DRIVER_NAME));
+
+        $db->beginTransaction();
+        try {
+            $session = $this->findByIdOrFail($db, $dailySessionId);
+            if ($session['status'] !== 'open') {
+                throw new ApiException('جلسه روزانه بسته شده است', 409, 'SESSION_CLOSED');
+            }
+
+            $sql = 'SELECT id, attendance_status, exam_started_at, exam_ended_at
+                      FROM daily_session_students
+                     WHERE daily_session_id = :dsid
+                       AND student_id = :student_id
+                       AND removed_at IS NULL
+                     LIMIT 1';
+            if ($driver === 'mysql') {
+                $sql .= ' FOR UPDATE';
+            }
+            $stmt = $db->prepare($sql);
+            $stmt->execute(['dsid' => $dailySessionId, 'student_id' => $studentId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!is_array($row)) {
+                throw new ApiException('دانش‌آموز در این جلسه یافت نشد', 404, 'NOT_FOUND');
+            }
+            if (($row['attendance_status'] ?? 'present') === 'absent') {
+                throw new ApiException('این دانش‌آموز غایب ثبت شده است؛ ابتدا وضعیت حضور را به حاضر تغییر دهید', 409, 'STUDENT_ABSENT');
+            }
+
+            if ($action === 'start') {
+                if ($row['exam_ended_at'] !== null) {
+                    throw new ApiException('آزمون این دانش‌آموز قبلاً به پایان رسیده است', 409, 'INVALID_STATE');
+                }
+                if ($row['exam_started_at'] === null) {
+                    $upd = $db->prepare(
+                        'UPDATE daily_session_students
+                            SET exam_started_at = :started_at, exam_started_by = :started_by
+                          WHERE id = :id'
+                    );
+                    $upd->bindValue(':started_at', $now);
+                    $upd->bindValue(':started_by', $actorUserId > 0 ? $actorUserId : null, $actorUserId > 0 ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $upd->bindValue(':id', (int) $row['id'], PDO::PARAM_INT);
+                    $upd->execute();
+                }
+            } elseif ($action === 'finish') {
+                if ($row['exam_started_at'] === null) {
+                    throw new ApiException('ابتدا باید ورود به آزمون ثبت شود', 409, 'INVALID_STATE');
+                }
+                if ($row['exam_ended_at'] === null) {
+                    $upd = $db->prepare(
+                        'UPDATE daily_session_students
+                            SET exam_ended_at = :ended_at, exam_ended_by = :ended_by
+                          WHERE id = :id'
+                    );
+                    $upd->bindValue(':ended_at', $now);
+                    $upd->bindValue(':ended_by', $actorUserId > 0 ? $actorUserId : null, $actorUserId > 0 ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $upd->bindValue(':id', (int) $row['id'], PDO::PARAM_INT);
+                    $upd->execute();
+                }
+            } else {
+                if ($resetTarget === 'in_progress') {
+                    if ($row['exam_started_at'] === null) {
+                        throw new ApiException('ابتدا باید ورود به آزمون ثبت شود', 409, 'INVALID_STATE');
+                    }
+                    $upd = $db->prepare(
+                        'UPDATE daily_session_students
+                            SET exam_ended_at = NULL, exam_ended_by = NULL
+                          WHERE id = :id'
+                    );
+                    $upd->execute(['id' => (int) $row['id']]);
+                } else {
+                    $upd = $db->prepare(
+                        'UPDATE daily_session_students
+                            SET exam_started_at = NULL, exam_started_by = NULL,
+                                exam_ended_at = NULL, exam_ended_by = NULL
+                          WHERE id = :id'
+                    );
+                    $upd->execute(['id' => (int) $row['id']]);
+                }
+            }
+
+            $db->commit();
+        } catch (\Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+
+        return $this->findStudentEntryOrFail($db, $dailySessionId, $studentId, (string) $session['session_date']);
     }
 
     /**
@@ -629,7 +853,21 @@ class DailySessionService
             ]);
             $autoCompletedReferralsCount = $completeInProgressStmt->rowCount();
 
-            // 4. Mark daily session closed with real actor user_id
+            // 4. Close any open student exam timers in this daily session
+            $closeExamStmt = $db->prepare(
+                'UPDATE daily_session_students
+                    SET exam_ended_at = :ended_at, exam_ended_by = :ended_by
+                  WHERE daily_session_id = :dsid
+                    AND removed_at IS NULL
+                    AND exam_started_at IS NOT NULL
+                    AND exam_ended_at IS NULL'
+            );
+            $closeExamStmt->bindValue(':ended_at', $now);
+            $closeExamStmt->bindValue(':ended_by', $actorUserId > 0 ? $actorUserId : null, $actorUserId > 0 ? PDO::PARAM_INT : PDO::PARAM_NULL);
+            $closeExamStmt->bindValue(':dsid', $dailySessionId, PDO::PARAM_INT);
+            $closeExamStmt->execute();
+
+            // 5. Mark daily session closed with real actor user_id
             $closeSessionStmt = $db->prepare(
                 "UPDATE daily_sessions
                     SET status = 'closed', closed_by = :closed_by, closed_at = :closed_at
@@ -693,6 +931,77 @@ class DailySessionService
         }
 
         return $row;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function findStudentEntryOrFail(PDO $db, int $dailySessionId, int $studentId, string $sessionDate): array
+    {
+        $stmt = $db->prepare(
+            'SELECT dss.id, dss.student_id, dss.source, dss.added_by,
+                    dss.attendance_status, dss.absent_at, dss.absent_by,
+                    dss.exam_started_at, dss.exam_started_by, dss.exam_ended_at, dss.exam_ended_by,
+                    s.name, s.grade, s.field,
+                    EXISTS (
+                        SELECT 1 FROM exam_results er
+                         WHERE er.student_id = dss.student_id
+                           AND er.exam_date = :exam_date_res
+                    ) AS has_exam_results,
+                    EXISTS (
+                        SELECT 1 FROM exam_sessions es
+                         WHERE es.student_id = dss.student_id
+                           AND es.exam_date = :exam_date_inc
+                           AND es.is_incomplete = 1
+                    ) AS has_incomplete_exam
+               FROM daily_session_students dss
+               LEFT JOIN students s ON s.id = dss.student_id
+              WHERE dss.daily_session_id = :dsid
+                AND dss.student_id = :student_id
+                AND dss.removed_at IS NULL
+              LIMIT 1'
+        );
+        $stmt->execute([
+            'exam_date_res' => $sessionDate,
+            'exam_date_inc' => $sessionDate,
+            'dsid'          => $dailySessionId,
+            'student_id'    => $studentId,
+        ]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!is_array($row)) {
+            throw new ApiException('دانش‌آموز در این جلسه یافت نشد', 404, 'NOT_FOUND');
+        }
+
+        return $this->shapeStudentEntry($row);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function shapeStudentEntry(array $row): array
+    {
+        $hasResults = (int) ($row['has_exam_results'] ?? 0) === 1;
+        $hasIncomplete = (int) ($row['has_incomplete_exam'] ?? 0) === 1;
+
+        return [
+            'id'                => (int) $row['id'],
+            'student_id'        => (int) $row['student_id'],
+            'name'              => $row['name'],
+            'grade'             => $row['grade'] !== null ? (int) $row['grade'] : null,
+            'field'             => $row['field'],
+            'source'            => (string) $row['source'],
+            'added_by'          => $row['added_by'] !== null ? (int) $row['added_by'] : null,
+            'attendance_status' => (string) ($row['attendance_status'] ?? 'present'),
+            'absent_at'         => $row['absent_at'] ?? null,
+            'absent_by'         => isset($row['absent_by']) && $row['absent_by'] !== null ? (int) $row['absent_by'] : null,
+            'exam_started_at'   => $row['exam_started_at'] ?? null,
+            'exam_started_by'   => isset($row['exam_started_by']) && $row['exam_started_by'] !== null ? (int) $row['exam_started_by'] : null,
+            'exam_ended_at'     => $row['exam_ended_at'] ?? null,
+            'exam_ended_by'     => isset($row['exam_ended_by']) && $row['exam_ended_by'] !== null ? (int) $row['exam_ended_by'] : null,
+            'report_card_ready' => $hasResults && !$hasIncomplete,
+        ];
     }
 
     /**

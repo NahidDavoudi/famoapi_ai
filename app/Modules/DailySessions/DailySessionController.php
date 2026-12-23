@@ -168,6 +168,175 @@ class DailySessionController
     }
 
     #[OA\Post(
+        path: '/api/v1/daily-sessions/{id}/students/{student_id}/absent',
+        tags: ['DailySessions'],
+        summary: 'Mark a student absent in a daily session without removing them',
+        operationId: 'dailySessionsMarkStudentAbsent',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'student_id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Student marked absent', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Session closed or student currently in active class/exam'),
+        ]
+    )]
+    public function markStudentAbsent(Request $request, Response $response, array $args): Response
+    {
+        $user = $request->getAttribute('user');
+
+        try {
+            $entry = $this->service->setStudentAttendance((int) $args['id'], (int) $args['student_id'], 'absent', $user);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $entry);
+    }
+
+    #[OA\Post(
+        path: '/api/v1/daily-sessions/{id}/students/{student_id}/present',
+        tags: ['DailySessions'],
+        summary: 'Restore an absent student back to present in a daily session',
+        operationId: 'dailySessionsMarkStudentPresent',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'student_id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Student marked present', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Session closed'),
+        ]
+    )]
+    public function markStudentPresent(Request $request, Response $response, array $args): Response
+    {
+        $user = $request->getAttribute('user');
+
+        try {
+            $entry = $this->service->setStudentAttendance((int) $args['id'], (int) $args['student_id'], 'present', $user);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $entry);
+    }
+
+    #[OA\Post(
+        path: '/api/v1/daily-sessions/{id}/students/{student_id}/exam/start',
+        tags: ['DailySessions'],
+        summary: 'Record exam entry for a student in a daily session',
+        operationId: 'dailySessionsStartStudentExam',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'student_id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Exam start recorded', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Invalid student/session state'),
+        ]
+    )]
+    public function startStudentExam(Request $request, Response $response, array $args): Response
+    {
+        $user = $request->getAttribute('user');
+
+        try {
+            $entry = $this->service->startStudentExam((int) $args['id'], (int) $args['student_id'], $user);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $entry);
+    }
+
+    #[OA\Post(
+        path: '/api/v1/daily-sessions/{id}/students/{student_id}/exam/finish',
+        tags: ['DailySessions'],
+        summary: 'Record exam exit/completion for a student in a daily session',
+        operationId: 'dailySessionsFinishStudentExam',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'student_id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Exam finish recorded', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Invalid student/session state'),
+        ]
+    )]
+    public function finishStudentExam(Request $request, Response $response, array $args): Response
+    {
+        $user = $request->getAttribute('user');
+
+        try {
+            $entry = $this->service->finishStudentExam((int) $args['id'], (int) $args['student_id'], $user);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $entry);
+    }
+
+    #[OA\Post(
+        path: '/api/v1/daily-sessions/{id}/students/{student_id}/exam/reset',
+        tags: ['DailySessions'],
+        summary: 'Reset a student exam state back to not_started or in_progress',
+        operationId: 'dailySessionsResetStudentExam',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'student_id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        requestBody: new OA\RequestBody(
+            required: false,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'target', type: 'string', enum: ['not_started', 'in_progress'], nullable: true),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Exam state updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Invalid student/session state'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    public function resetStudentExam(Request $request, Response $response, array $args): Response
+    {
+        $user = $request->getAttribute('user');
+        $body = $request->getParsedBody();
+        if (!is_array($body)) {
+            $body = [];
+        }
+        $target = isset($body['target']) && is_string($body['target']) ? trim($body['target']) : 'not_started';
+
+        try {
+            $entry = $this->service->resetStudentExam((int) $args['id'], (int) $args['student_id'], $target, $user);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $entry);
+    }
+
+    #[OA\Post(
         path: '/api/v1/daily-sessions/{id}/classrooms',
         tags: ['DailySessions'],
         summary: 'Add (or restore) a classroom in a daily session',

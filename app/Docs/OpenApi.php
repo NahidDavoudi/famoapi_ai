@@ -56,6 +56,13 @@ use OpenApi\Attributes as OA;
     name: 'X-Bot-Key',
     description: 'Shared service key for the Telegram bot gateway (`/api/v1/bot/*`).'
 )]
+#[OA\SecurityScheme(
+    securityScheme: 'internalServiceKey',
+    type: 'apiKey',
+    in: 'header',
+    name: 'X-Internal-Service-Key',
+    description: 'Shared service key for internal service-to-service calls (Node shelf service → PHP API).'
+)]
 final class OpenApi
 {
 }

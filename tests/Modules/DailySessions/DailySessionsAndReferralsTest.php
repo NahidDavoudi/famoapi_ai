@@ -526,4 +526,124 @@ class DailySessionsAndReferralsTest extends TestCase
         $this->assertTrue($service->verifyToken(42, $prevToken, $now));
         $this->assertFalse($service->verifyToken(42, $expiredToken, $now));
     }
+
+    public function testStudentAbsenceSortingAndExamLifecycleInsideDailySession(): void
+    {
+        $internalUserId = $this->seedInternalManager('09987766050');
+        $teacher = $this->seedTeacherUser('ExamTeacher', '09987766051');
+        $room = $this->seedClassroom($teacher['instructor_id'], 'ExamRoom');
+
+        $studentAlpha = $this->seedStudent(['field' => self::FIELD, 'name' => self::TAG . 'Alpha']);
+        $studentBeta = $this->seedStudent(['field' => self::FIELD, 'name' => self::TAG . 'Beta']);
+
+        $dsId = (int) $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', '/api/v1/daily-sessions', $internalUserId, 'internal_manager')),
+            201
+        )['data']['id'];
+
+        $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students", $internalUserId, 'internal_manager', ['student_id' => $studentAlpha]));
+        $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students", $internalUserId, 'internal_manager', ['student_id' => $studentBeta]));
+        $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/classrooms", $internalUserId, 'internal_manager', ['classroom_id' => $room]));
+
+        // Finish before start -> 409 INVALID_STATE
+        $finishEarly = $this->handleRequest(
+            $this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentBeta}/exam/finish", $internalUserId, 'internal_manager')
+        );
+        $this->assertJsonResponse($finishEarly, 409, null, 'INVALID_STATE');
+
+        // Start exam for Beta
+        $startRes = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentBeta}/exam/start", $internalUserId, 'internal_manager')),
+            200
+        )['data'];
+        $this->assertNotNull($startRes['exam_started_at']);
+        $this->assertNull($startRes['exam_ended_at']);
+
+        // Cannot mark Beta absent while exam is in progress -> 409 CONFLICT
+        $absentInExam = $this->handleRequest(
+            $this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentBeta}/absent", $internalUserId, 'internal_manager')
+        );
+        $this->assertJsonResponse($absentInExam, 409, null, 'CONFLICT');
+
+        // Finish exam for Beta
+        $finishRes = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentBeta}/exam/finish", $internalUserId, 'internal_manager')),
+            200
+        )['data'];
+        $this->assertNotNull($finishRes['exam_ended_at']);
+
+        // Reset Beta back to in_progress, then back to not_started
+        $reopenRes = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentBeta}/exam/reset", $internalUserId, 'internal_manager', ['target' => 'in_progress'])),
+            200
+        )['data'];
+        $this->assertNotNull($reopenRes['exam_started_at']);
+        $this->assertNull($reopenRes['exam_ended_at']);
+
+        $resetRes = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentBeta}/exam/reset", $internalUserId, 'internal_manager', ['target' => 'not_started'])),
+            200
+        )['data'];
+        $this->assertNull($resetRes['exam_started_at']);
+        $this->assertNull($resetRes['exam_ended_at']);
+
+        // Mark Alpha absent: stays in board, ordered AFTER Beta, blocks referrals & exam actions
+        $absentAlpha = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentAlpha}/absent", $internalUserId, 'internal_manager')),
+            200
+        )['data'];
+        $this->assertSame('absent', $absentAlpha['attendance_status']);
+        $this->assertNotNull($absentAlpha['absent_at']);
+
+        $boardAfterAbsent = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('GET', "/api/v1/daily-sessions/{$dsId}/board", $internalUserId, 'internal_manager')),
+            200
+        )['data'];
+        $this->assertCount(2, $boardAfterAbsent['students']);
+        $this->assertSame([$studentBeta, $studentAlpha], array_column($boardAfterAbsent['students'], 'student_id'));
+
+        $referAbsent = $this->handleRequest(
+            $this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/referrals", $internalUserId, 'internal_manager', [
+                'student_id'   => $studentAlpha,
+                'classroom_id' => $room,
+            ])
+        );
+        $this->assertJsonResponse($referAbsent, 409, null, 'STUDENT_ABSENT');
+
+        $examAbsent = $this->handleRequest(
+            $this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentAlpha}/exam/start", $internalUserId, 'internal_manager')
+        );
+        $this->assertJsonResponse($examAbsent, 409, null, 'STUDENT_ABSENT');
+
+        // Restore Alpha to present -> returns before Beta and allows referral
+        $presentAlpha = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentAlpha}/present", $internalUserId, 'internal_manager')),
+            200
+        )['data'];
+        $this->assertSame('present', $presentAlpha['attendance_status']);
+        $this->assertNull($presentAlpha['absent_at']);
+
+        $boardAfterPresent = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('GET', "/api/v1/daily-sessions/{$dsId}/board", $internalUserId, 'internal_manager')),
+            200
+        )['data'];
+        $this->assertSame([$studentAlpha, $studentBeta], array_column($boardAfterPresent['students'], 'student_id'));
+
+        // Cannot mark student absent while actively in an in_progress classroom referral
+        $refAlpha = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/referrals", $internalUserId, 'internal_manager', [
+                'student_id'   => $studentAlpha,
+                'classroom_id' => $room,
+            ])),
+            201
+        )['data'];
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/referrals/{$refAlpha['id']}/start", $teacher['user_id'], 'teacher', [], [], $teacher['instructor_id'])),
+            200
+        );
+        $absentInClass = $this->handleRequest(
+            $this->roleRequest('POST', "/api/v1/daily-sessions/{$dsId}/students/{$studentAlpha}/absent", $internalUserId, 'internal_manager')
+        );
+        $this->assertJsonResponse($absentInClass, 409, null, 'CONFLICT');
+    }
 }
