@@ -10,6 +10,7 @@ use App\Modules\Auth\User;
 use App\Modules\Bot\IranDay;
 use App\Modules\Tutoring\Tutoring;
 use PDO;
+use App\Modules\Curriculum\PersianTextNormalizer;
 
 class ReferralService
 {
