@@ -6,6 +6,7 @@ use App\Core\ApiException;
 use App\Core\Database;
 use App\Core\JwtRevocation;
 use App\Core\Pagination;
+use App\Core\PasswordGenerator;
 use App\Core\PhoneNumber;
 use App\Core\Sorting;
 use App\Modules\ActivityLogs\ActivityLog;
@@ -207,7 +208,7 @@ class StudentService
         return $this->get($studentId);
     }
 
-    public function resetPassword(int $studentId): array
+    public function resetPassword(int $studentId, ?string $customPassword = null): array
     {
         $student = Student::findById($studentId);
         if (!$student) {
@@ -218,21 +219,30 @@ class StudentService
             throw new ApiException('این دانش‌آموز حساب کاربری ندارد', 400, 'RESET_ERROR');
         }
 
-        $tempPassword = self::generateTemporaryPassword(10);
+        if ($customPassword !== null && $customPassword !== '') {
+            $trimmed = trim($customPassword);
+            if ($trimmed === '' || mb_strlen($trimmed) < 6 || mb_strlen($trimmed) > 100) {
+                throw new ApiException('رمز عبور باید بین ۶ تا ۱۰۰ کاراکتر باشد', 422, 'VALIDATION_ERROR');
+            }
+            $newPassword = $trimmed;
+        } else {
+            $newPassword = PasswordGenerator::generate(10);
+        }
+
         $userId = (int) $student['user_id'];
 
         $stmt = Database::getConnection()->prepare(
             'UPDATE users SET password_hash = :password WHERE id = :id'
         );
         $stmt->execute([
-            'password' => password_hash($tempPassword, PASSWORD_DEFAULT),
+            'password' => password_hash($newPassword, PASSWORD_DEFAULT),
             'id'       => $userId,
         ]);
 
         JwtRevocation::revokeAllForUser($userId);
 
         $updated = $this->get($studentId);
-        $updated['temporary_password'] = $tempPassword;
+        $updated['temporary_password'] = $newPassword;
 
         return $updated;
     }
@@ -293,17 +303,6 @@ class StudentService
         }
 
         return $this->get($id);
-    }
-
-    private static function generateTemporaryPassword(int $length = 10): string
-    {
-        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-        $maxIndex = strlen($alphabet) - 1;
-        $out = '';
-        for ($i = 0; $i < $length; $i++) {
-            $out .= $alphabet[random_int(0, $maxIndex)];
-        }
-        return $out;
     }
 
     public function getAnalyticsSummary(int $studentId): array

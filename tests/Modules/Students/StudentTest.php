@@ -357,6 +357,55 @@ protected function adminJsonRequest(string $method, string $uri, array $data = [
         
         $this->assertTrue($data['success']);
         $this->assertEquals($studentId, (int)$data['data']['id']);
+        $this->assertNotEmpty($data['data']['temporary_password']);
+        $this->assertGreaterThanOrEqual(10, strlen((string) $data['data']['temporary_password']));
+
+        $userRow = $this->fetchOne('users', ['linked_id' => $studentId, 'role' => 'student']);
+        $this->assertIsArray($userRow);
+        $this->assertTrue(password_verify((string) $data['data']['temporary_password'], (string) $userRow['password_hash']));
+    }
+
+    public function testResetPasswordWithCustomPassword(): void
+    {
+        $studentId = $this->seedStudent([
+            'phone' => '09999999989',
+            'name' => 'Custom Reset Password',
+        ]);
+
+        $request = $this->adminJsonRequest(
+            'POST',
+            "/api/v1/students/{$studentId}/reset-password",
+            ['password' => 'CustomPass#123'],
+            ['Origin' => 'http://localhost']
+        );
+
+        $response = $this->handleRequest($request);
+        $data = $this->assertJsonResponse($response, 200);
+
+        $this->assertTrue($data['success']);
+        $this->assertSame('CustomPass#123', $data['data']['temporary_password']);
+
+        $userRow = $this->fetchOne('users', ['linked_id' => $studentId, 'role' => 'student']);
+        $this->assertIsArray($userRow);
+        $this->assertTrue(password_verify('CustomPass#123', (string) $userRow['password_hash']));
+    }
+
+    public function testResetPasswordRejectsInvalidCustomPassword(): void
+    {
+        $studentId = $this->seedStudent([
+            'phone' => '09999999981',
+            'name' => 'Short Reset Password',
+        ]);
+
+        $request = $this->adminJsonRequest(
+            'POST',
+            "/api/v1/students/{$studentId}/reset-password",
+            ['password' => '12345'],
+            ['Origin' => 'http://localhost']
+        );
+
+        $response = $this->handleRequest($request);
+        $this->assertJsonResponse($response, 422, null, 'VALIDATION_ERROR');
     }
 
     public function testResetPasswordNoAccount(): void

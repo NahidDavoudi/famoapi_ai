@@ -415,23 +415,53 @@ class StudentController
         path: '/api/v1/students/{id}/reset-password',
         tags: ['Students'],
         summary: 'Reset a student account password',
+        description: 'Resets the student login password to a generated 10-character temporary password or an optional admin-supplied custom password (6-100 chars), revokes existing JWTs, and returns temporary_password once.',
         operationId: 'studentsResetPassword',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
         parameters: [
             new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
         ],
+        requestBody: new OA\RequestBody(
+            required: false,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'password', type: 'string', format: 'password', nullable: true, minLength: 6, maxLength: 100),
+                ]
+            )
+        ),
         responses: [
             new OA\Response(response: 200, description: 'Password reset', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
             new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
             new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
             new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
         ]
     )]
     public function resetPassword(Request $request, Response $response, array $args): Response
     {
+        $body = $request->getParsedBody();
+        if (!is_array($body)) {
+            $body = [];
+        }
+
+        if (array_key_exists('password', $body) && $body['password'] !== null && !is_string($body['password'])) {
+            $response->getBody()->write(json_encode([
+                'success'    => false,
+                'data'       => null,
+                'pagination' => null,
+                'error'      => [
+                    'code'    => 'VALIDATION_ERROR',
+                    'message' => 'رمز عبور باید یک رشته معتبر باشد',
+                ],
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withStatus(422)->withHeader('Content-Type', 'application/json; charset=utf-8');
+        }
+
+        $customPassword = isset($body['password']) && is_string($body['password']) ? $body['password'] : null;
+
         try {
-            $result = $this->service->resetPassword((int) $args['id']);
+            $result = $this->service->resetPassword((int) $args['id'], $customPassword);
         } catch (\App\Core\ApiException $e) {
             $response->getBody()->write(json_encode([
                 'success'    => false,

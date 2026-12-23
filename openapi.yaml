@@ -8306,6 +8306,7 @@ paths:
       tags:
         - Students
       summary: 'Reset a student account password'
+      description: 'Resets the student login password to a generated 10-character temporary password or an optional admin-supplied custom password (6-100 chars), revokes existing JWTs, and returns temporary_password once.'
       operationId: studentsResetPassword
       parameters:
         -
@@ -8314,6 +8315,19 @@ paths:
           required: true
           schema:
             type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              properties:
+                password:
+                  type: string
+                  format: password
+                  maxLength: 100
+                  minLength: 6
+                  nullable: true
+              type: object
       responses:
         '200':
           description: 'Password reset'
@@ -8327,6 +8341,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security:
