@@ -81,6 +81,39 @@ final class StudentAnswerSheetControllerTest extends TestCase
         self::assertSame('ANSWER_REPORT_NOT_VISIBLE_YET', $payload['error']['code']);
     }
 
+    public function testStudentAnswerSheetSanitizesMaliciousHtmlWhilePreservingTablesImagesAndFormulas(): void
+    {
+        $stmt = $this->db->prepare('UPDATE lernito_questions SET question_html = ?, choices_json = ? WHERE lernito_id = ?');
+        $stmt->execute([
+            '<p>فرمول $E = mc^2$</p><table><tr><th>ستون</th></tr><tr><td>مقدار</td></tr></table><img src="https://api.lernito.com/img.png" onerror="alert(1)" /><script>alert(2)</script>',
+            json_encode([
+                '<span onclick="alert(3)">گزینه الف</span>',
+                '<a href="javascript:alert(4)">گزینه ب $\\alpha$</a>',
+                'گزینه ج',
+                'گزینه د',
+            ], JSON_UNESCAPED_UNICODE),
+            'question_0001',
+        ]);
+
+        $response = $this->controller->get($this->studentRequest(10), new Response(), ['id' => '41']);
+        self::assertSame(200, $response->getStatusCode());
+        $payload = json_decode((string) $response->getBody(), true);
+        $q1 = $payload['data']['questions'][0];
+
+        self::assertStringContainsString('$E = mc^2$', $q1['question_html']);
+        self::assertStringContainsString('<table>', $q1['question_html']);
+        self::assertStringContainsString('https://api.lernito.com/img.png', $q1['question_html']);
+        self::assertStringNotContainsString('<script', $q1['question_html']);
+        self::assertStringNotContainsString('onerror', $q1['question_html']);
+
+        self::assertStringNotContainsString('onclick', $q1['choices'][0]);
+        self::assertStringContainsString('$\\alpha$', $q1['choices'][1]);
+        self::assertStringNotContainsString('javascript:', strtolower($q1['choices'][1]));
+        self::assertStringContainsString('$\\alpha$', $q1['student_answer']);
+        self::assertStringNotContainsString('javascript:', strtolower((string) $q1['student_answer']));
+        self::assertStringContainsString('$\\alpha$', $q1['correct_answer']);
+    }
+
     private function studentRequest(int $studentId): \Psr\Http\Message\ServerRequestInterface
     {
         $request = (new ServerRequestFactory())->createServerRequest('GET', '/api/v1/student/answer-sheets/41');

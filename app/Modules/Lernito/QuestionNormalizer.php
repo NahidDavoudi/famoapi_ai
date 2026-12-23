@@ -179,7 +179,9 @@ final class QuestionNormalizer
             $difficulty = max(0, min(255, (int) $rawSubQuestions[0]['difficulty']));
         }
 
-        $questionHtml = isset($doc['question']) && is_string($doc['question']) ? $doc['question'] : '';
+        $questionHtml = isset($doc['question']) && is_string($doc['question'])
+            ? QuestionHtmlSanitizer::sanitizeHtml($doc['question'])
+            : '';
 
         $rawTopics = isset($doc['topics']) && is_array($doc['topics']) ? array_values($doc['topics']) : null;
         $parts = [];
@@ -247,6 +249,13 @@ final class QuestionNormalizer
             ? max(0, (int) $doc['version'])
             : null;
 
+        $sanitizedChoices = isset($doc['choices']) && is_array($doc['choices'])
+            ? QuestionHtmlSanitizer::sanitizeChoices($doc['choices'])
+            : null;
+        $sanitizedSubQuestions = $isMultipart
+            ? QuestionHtmlSanitizer::sanitizeSubQuestions($rawSubQuestions)
+            : null;
+
         $questionRow = [
             'lernito_id'         => self::truncate($lernitoId, 64) ?? $lernitoId,
             'source_account'     => $sourceAccount !== null ? strtolower(trim($sourceAccount)) : null,
@@ -256,8 +265,8 @@ final class QuestionNormalizer
             'part_count'         => $partCount,
             'difficulty'         => $difficulty,
             'question_html'      => $questionHtml,
-            'choices_json'       => isset($doc['choices']) && is_array($doc['choices']) ? self::encodeJson($doc['choices']) : null,
-            'sub_questions_json' => $isMultipart ? self::encodeJson($rawSubQuestions) : null,
+            'choices_json'       => $sanitizedChoices !== null ? self::encodeJson($sanitizedChoices) : null,
+            'sub_questions_json' => $sanitizedSubQuestions !== null ? self::encodeJson($sanitizedSubQuestions) : null,
             'topics_json'        => $rawTopics !== null && $rawTopics !== [] ? self::encodeJson($rawTopics) : null,
             'references_json'    => isset($doc['references']) && is_array($doc['references']) ? self::encodeJson($doc['references']) : null,
             'flags_json'         => isset($doc['flags']) && is_array($doc['flags']) ? self::encodeJson($doc['flags']) : null,

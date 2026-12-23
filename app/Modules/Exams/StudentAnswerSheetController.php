@@ -8,6 +8,7 @@ use App\Core\ApiException;
 use App\Core\Database;
 use App\Core\ResponseHelper;
 use App\Core\StudentScope;
+use App\Modules\Lernito\QuestionHtmlSanitizer;
 use OpenApi\Attributes as OA;
 use PDO;
 use Psr\Http\Message\ResponseInterface as Response;
@@ -240,7 +241,7 @@ final class StudentAnswerSheetController
         if (!is_array($question)) {
             return null;
         }
-        $parentHtml = (string) ($question['question_html'] ?? '');
+        $parentHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($question['question_html'] ?? ''));
         $choices = $this->decodeJsonArray($question['choices_json'] ?? null) ?? [];
         $questionHtml = $parentHtml;
 
@@ -250,14 +251,14 @@ final class StudentAnswerSheetController
             if (!is_array($part)) {
                 return null;
             }
-            $questionHtml = (string) ($part['question'] ?? '');
+            $questionHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($part['question'] ?? ''));
             $choices = is_array($part['choices'] ?? null) ? $part['choices'] : [];
         }
 
         return [
             'parent_question_html' => $parentHtml,
             'question_html' => $questionHtml,
-            'choices' => array_values($choices),
+            'choices' => array_values(QuestionHtmlSanitizer::sanitizeChoices($choices) ?? []),
         ];
     }
 

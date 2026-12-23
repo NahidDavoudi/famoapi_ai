@@ -162,6 +162,61 @@ class StudentShelfControllerTest extends TestCase
         self::assertSame("%PDF-1.4\n%%EOF\n", (string) $pdfRes->getBody());
     }
 
+    public function testGetShelfContentSanitizesExistingMaliciousHtmlWhilePreservingTablesImagesAndFormulas(): void
+    {
+        $tehranNow = new \DateTime('now', new \DateTimeZone('Asia/Tehran'));
+        $_ENV['STUDENT_SHELF_VISIBILITY_HOUR'] = ((int) $tehranNow->format('H') === 23 && (int) $tehranNow->format('i') >= 58)
+            ? '22'
+            : '23';
+
+        $maliciousQuestion = '<p>عبارت $\\frac{x}{2}$ را حساب کنید</p>'
+            . '<table><tr><td>سلول</td></tr></table>'
+            . '<img src="https://api.lernito.com/q.png" onerror="alert(1)" />'
+            . '<script>alert("xss")</script>'
+            . '<a href="javascript:alert(2)">لینک</a>';
+        $maliciousChoices = json_encode([
+            '$x + 1$<img src=x onerror=alert(3)>',
+            '<span onclick="alert(4)">گزینه ۲</span>',
+        ], JSON_UNESCAPED_UNICODE);
+        $maliciousSubs = json_encode([
+            [
+                'type' => 'test',
+                'question' => '<p onmouseover="alert(5)">زیرسوال $$a^2 + b^2 = c^2$$</p><svg onload="alert(6)"></svg>',
+                'choices' => ['<a href="javascript:alert(7)">ب</a>'],
+            ],
+        ], JSON_UNESCAPED_UNICODE);
+
+        $stmt = $this->db->prepare(
+            "INSERT INTO lernito_questions (lernito_id, question_type, is_multipart, is_descriptive, question_html, choices_json, sub_questions_json)
+             VALUES ('q_xss', 'multipart', 1, 0, ?, ?, ?)"
+        );
+        $stmt->execute([$maliciousQuestion, $maliciousChoices, $maliciousSubs]);
+        $this->db->exec("INSERT INTO lernito_shelf_questions (shelf_id, position, question_lernito_id, doc_type) VALUES (1, 2, 'q_xss', 'Question')");
+
+        $controller = $this->makeController($requestedUrls);
+        $res = $controller->getShelfContent($this->studentRequest(10, '/api/v1/student/shelves/1/content'), new Response(), ['id' => '1']);
+        self::assertSame(200, $res->getStatusCode());
+
+        $data = json_decode((string) $res->getBody(), true)['data'];
+        $q = $data['records'][1]['question'];
+
+        self::assertStringContainsString('$\\frac{x}{2}$', $q['question_html']);
+        self::assertStringContainsString('<table><tr><td>سلول</td></tr></table>', $q['question_html']);
+        self::assertStringContainsString('https://api.lernito.com/q.png', $q['question_html']);
+        self::assertStringNotContainsString('<script', $q['question_html']);
+        self::assertStringNotContainsString('onerror', $q['question_html']);
+        self::assertStringNotContainsString('javascript:', strtolower($q['question_html']));
+
+        self::assertStringContainsString('$x + 1$', $q['choices'][0]);
+        self::assertStringNotContainsString('onerror', $q['choices'][0]);
+        self::assertStringNotContainsString('onclick', $q['choices'][1]);
+
+        self::assertStringContainsString('$$a^2 + b^2 = c^2$$', $q['sub_questions'][0]['question']);
+        self::assertStringNotContainsString('onmouseover', $q['sub_questions'][0]['question']);
+        self::assertStringNotContainsString('<svg', $q['sub_questions'][0]['question']);
+        self::assertStringNotContainsString('javascript:', strtolower($q['sub_questions'][0]['choices'][0]));
+    }
+
     private function makeController(?array &$requestedUrls): StudentShelfController
     {
         $requestedUrls = [];

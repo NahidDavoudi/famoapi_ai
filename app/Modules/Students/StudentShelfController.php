@@ -10,6 +10,7 @@ use App\Core\StudentScope;
 use App\Modules\Exams\ExamSessionRepository;
 use App\Modules\Lernito\LernitoPdfArtifactClient;
 use App\Modules\Lernito\LernitoShelfArtifactRepository;
+use App\Modules\Lernito\QuestionHtmlSanitizer;
 use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
@@ -382,9 +383,9 @@ final class StudentShelfController
             'question_type'    => (string) ($question['question_type'] ?? 'unknown'),
             'is_multipart'     => (int) ($question['is_multipart'] ?? 0) === 1,
             'is_descriptive'   => (int) ($question['is_descriptive'] ?? 0) === 1,
-            'question_html'    => (string) ($question['question_html'] ?? ''),
-            'choices'          => $choices,
-            'sub_questions'    => $subQuestions,
+            'question_html'    => QuestionHtmlSanitizer::sanitizeHtml(isset($question['question_html']) ? (string) $question['question_html'] : ''),
+            'choices'          => QuestionHtmlSanitizer::sanitizeChoices(is_array($choices) ? $choices : null),
+            'sub_questions'    => QuestionHtmlSanitizer::sanitizeSubQuestions(is_array($subQuestions) ? $subQuestions : null),
             'topics'           => $topics,
             'primary_lesson'   => $question['primary_lesson'],
             'primary_chapter'  => $question['primary_chapter'],
