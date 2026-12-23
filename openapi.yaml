@@ -5934,6 +5934,65 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  /api/v1/student/answer-sheets:
+    get:
+      tags:
+        - StudentAnswerSheets
+      summary: 'List the current student’s finalized electronic answer sheets'
+      description: "List finalized electronic answer sheets belonging to the current student.\nBefore the shelf visibility time, only date/name/availability are exposed."
+      operationId: studentAnswerSheetsList
+      responses:
+        '200':
+          description: 'Finalized answer sheets'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/student/answer-sheets/{id}':
+    get:
+      tags:
+        - StudentAnswerSheets
+      summary: 'Get a finalized per-question answer report for the current student'
+      description: "Get one finalized report. The SQL query binds the session to the student\nclaim before reading grading_json or any answer keys."
+      operationId: studentAnswerSheetsGet
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Per-question answer report'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   /api/v1/files:
     get:
       tags:
@@ -6865,6 +6924,66 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/admin/lernito/shelf-artifacts:
+    post:
+      tags:
+        - Lernito
+      summary: 'Register a generated generic question PDF for a Lernito shelf'
+      description: "POST /api/v1/admin/lernito/shelf-artifacts\n\nThe Node panel calls this with the authenticated administrator's JWT\nafter a generic question PDF has been generated and indexed locally."
+      operationId: lernitoShelfArtifactRegister
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                artifact_id:
+                  type: string
+                  format: uuid
+                lernito_shelf_id:
+                  type: string
+                account:
+                  type: [string, 'null']
+                records_hash:
+                  type: string
+                  minLength: 64
+                  maxLength: 64
+                generated_at:
+                  type: [string, 'null']
+                  format: date-time
+                type:
+                  type: string
+                  enum: [question]
+              required:
+                - artifact_id
+                - lernito_shelf_id
+                - records_hash
+                - type
+        required: true
+      responses:
+        '201':
+          description: 'PDF artifact registered'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Shelf version mismatch'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           $ref: '#/components/responses/ValidationError'
       security:
@@ -8433,7 +8552,7 @@ paths:
       tags:
         - StudentShelves
       summary: 'List Lernito shelves assigned to the current student'
-      description: "Get shelves assigned to the authenticated student.\n\nOnly shelves where content is visible (past the configured visibility hour)\nare returned. The visibility hour is checked in Asia/Tehran timezone."
+      description: "Get shelves assigned to the authenticated student.\r\n\r\nAll assigned shelves are returned. Content/download remain gated until\r\nthe configured visibility time, so students can see pending assignments."
       operationId: studentShelvesList
       responses:
         '200':
@@ -8458,7 +8577,7 @@ paths:
       tags:
         - StudentShelves
       summary: 'Get shelf content (questions) for the current student'
-      description: "Get shelf content (questions) for the authenticated student.\n\nContent is only visible if past the configured visibility hour.\nAnswer keys are NOT included in the response."
+      description: "Get shelf content (questions) for the authenticated student.\r\n\r\nContent is only visible if past the configured visibility hour.\r\nAnswer keys are NOT included in the response."
       operationId: studentShelvesGetContent
       parameters:
         -
@@ -8483,6 +8602,43 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/student/shelves/{id}/download':
+    get:
+      tags:
+        - StudentShelves
+      summary: 'Download the published question PDF for an assigned shelf'
+      description: "GET /api/v1/student/shelves/{id}/download\nStream the already-generated question PDF through the authenticated API."
+      operationId: studentShelvesDownloadPdf
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'PDF file'
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '502':
+          $ref: '#/components/responses/ServerError'
       security:
         -
           bearerAuth: []
@@ -12845,6 +13001,9 @@ tags:
   -
     name: ExamSessions
     description: ExamSessions
+  -
+    name: StudentAnswerSheets
+    description: StudentAnswerSheets
   -
     name: Files
     description: Files

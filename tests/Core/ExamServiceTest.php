@@ -58,13 +58,18 @@ class ExamServiceTest extends TestCase
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             student_id INTEGER NOT NULL,
             exam_date TEXT NOT NULL,
+            exam_session_id INTEGER NULL,
+            exam_session_topic_id INTEGER NULL,
+            subject_id INTEGER NULL,
+            topic_ids_json TEXT NULL,
             subject TEXT NOT NULL,
             chapter TEXT,
             total_q INTEGER NOT NULL,
             correct INTEGER NOT NULL,
             wrong INTEGER NOT NULL,
             skipped INTEGER NOT NULL,
-            percentage REAL NOT NULL DEFAULT 60.0
+            percentage REAL NOT NULL DEFAULT 60.0,
+            result_source TEXT NOT NULL DEFAULT \'manual\'
         )');
 
         $this->db->exec('CREATE TRIGGER trg_exam_results_pct_update AFTER UPDATE OF total_q, correct, wrong ON exam_results
@@ -125,8 +130,8 @@ class ExamServiceTest extends TestCase
         $subjects = [[
             'subject' => 'Math', 'total_q' => 10, 'correct' => 5, 'wrong' => 2, 'skipped' => 3,
         ]];
-        self::assertSame(['inserted' => 1], $this->service->save(17, '2026-09-01', $subjects));
-        self::assertSame(['inserted' => 1], $this->service->save(17, '2026-09-01', $subjects));
+        self::assertSame(['inserted' => 1, 'exam_session_id' => null], $this->service->save(17, '2026-09-01', $subjects));
+        self::assertSame(['inserted' => 1, 'exam_session_id' => null], $this->service->save(17, '2026-09-01', $subjects));
         self::assertSame(1, (int) $this->db->query('SELECT COUNT(*) FROM exam_results')->fetchColumn());
     }
 

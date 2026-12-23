@@ -21,9 +21,11 @@ final class LernitoShelfArtifactRepositoryTest extends TestCase
         $this->db->exec(
             'CREATE TABLE lernito_shelves (
                 id INTEGER PRIMARY KEY,
-                lernito_id TEXT NOT NULL UNIQUE,
+                account TEXT NOT NULL DEFAULT \'motevasete1\',
+                lernito_id TEXT NOT NULL,
                 records_hash TEXT,
-                is_active INTEGER NOT NULL DEFAULT 1
+                is_active INTEGER NOT NULL DEFAULT 1,
+                UNIQUE(account, lernito_id)
             )'
         );
         $this->db->exec(
@@ -38,7 +40,7 @@ final class LernitoShelfArtifactRepositoryTest extends TestCase
                 is_active INTEGER NOT NULL DEFAULT 1
             )'
         );
-        $this->db->exec("INSERT INTO lernito_shelves (id, lernito_id, records_hash, is_active) VALUES (7, 'shelf_00000001', '" . str_repeat('a', 64) . "', 1)");
+        $this->db->exec("INSERT INTO lernito_shelves (id, account, lernito_id, records_hash, is_active) VALUES (7, 'motevasete1', 'shelf_00000001', '" . str_repeat('a', 64) . "', 1)");
         $this->repository = new LernitoShelfArtifactRepository($this->db);
     }
 
@@ -67,5 +69,36 @@ final class LernitoShelfArtifactRepositoryTest extends TestCase
         $this->db->exec('UPDATE lernito_shelves SET is_active = 0 WHERE id = 7');
         $this->expectException(\RuntimeException::class);
         $this->repository->registerQuestionPdf('shelf_00000001', '123e4567-e89b-12d3-a456-426614174004', str_repeat('a', 64), 1);
+    }
+
+    public function testRejectsMismatchedAccountAndIsolatesSameLernitoIdAcrossAccounts(): void
+    {
+        $hash1 = str_repeat('a', 64);
+        $hash2 = str_repeat('c', 64);
+        $this->db->exec("INSERT INTO lernito_shelves (id, account, lernito_id, records_hash, is_active) VALUES (8, 'motevasete2', 'shelf_00000001', '{$hash2}', 1)");
+
+        $artifact = $this->repository->registerQuestionPdf(
+            'shelf_00000001',
+            '123e4567-e89b-12d3-a456-426614174010',
+            $hash2,
+            1,
+            '2026-12-23T09:00:00Z',
+            'motevasete2'
+        );
+
+        $this->assertSame(8, $artifact['shelf_id']);
+        $this->assertSame('motevasete2', $artifact['account']);
+        $this->assertSame('123e4567-e89b-12d3-a456-426614174010', $this->repository->findCurrentQuestionPdf(8)['artifact_id']);
+        $this->assertNull($this->repository->findCurrentQuestionPdf(7));
+
+        $this->expectException(\RuntimeException::class);
+        $this->repository->registerQuestionPdf(
+            'shelf_00000001',
+            '123e4567-e89b-12d3-a456-426614174011',
+            $hash1,
+            1,
+            null,
+            'motevasete2' // wrong hash for motevasete2 / wrong account for hash1
+        );
     }
 }

@@ -924,7 +924,8 @@ final class ExamSessionRepository
     {
         $stmt = $this->db->prepare(
             'SELECT id, exam_session_id, exam_session_topic_id, subject_id, topic_ids_json,
-                    subject, chapter, total_q, correct, wrong, skipped, percentage
+                    subject, chapter, total_q, correct, wrong, skipped, percentage,
+                    COALESCE(result_source, \'manual\') AS result_source
              FROM exam_results
              WHERE exam_session_id = :session_id
              ORDER BY id ASC'
@@ -952,6 +953,7 @@ final class ExamSessionRepository
                 'wrong'                 => (int) $r['wrong'],
                 'skipped'               => (int) $r['skipped'],
                 'percentage'            => (float) $r['percentage'],
+                'result_source'         => (string) ($r['result_source'] ?? 'manual'),
             ];
         }, $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
