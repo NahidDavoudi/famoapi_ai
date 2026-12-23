@@ -330,6 +330,7 @@ final class StudentShelfController
             'name'             => (string) $shelf['name'],
             'color'            => $shelf['color'],
             'record_count'     => (int) $shelf['record_count'],
+            'question_count'   => (int) ($shelf['question_count'] ?? 0),
             'assigned_at'      => $assignedAt,
             'visibility_at'    => $visibilityDate,
             'is_visible'       => $visible,

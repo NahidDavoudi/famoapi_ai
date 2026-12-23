@@ -40,17 +40,18 @@ final class ExamSessionRepository
 
     /**
      * Build and store the compact shelf catalog in a SINGLE Redis key as compressed JSON.
-     * Intentionally stores ONLY the 5 minimal fields needed for search, filter, and sort:
-     *   id, name, normalized_name, is_active, lernito_created_at.
+     * Stores minimal fields needed for search, filter, and sort:
+     *   id, name, normalized_name, is_active, lernito_created_at, question_count.
      *
-     * @return array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string}>
+     * @return array<int, array{id: int, name: string, normalized_name: string, is_active: bool, lernito_created_at: ?string, question_count: int}>
      */
     public function rebuildShelfCatalogCache(): array
     {
         $stmt = $this->db->query(
-            'SELECT id, name, is_active, lernito_created_at
-             FROM lernito_shelves
-             ORDER BY is_active DESC, lernito_created_at DESC, id DESC'
+            'SELECT s.id, s.name, s.is_active, s.lernito_created_at, COALESCE(c.question_count, 0) AS question_count
+             FROM lernito_shelves s
+             LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
+             ORDER BY s.is_active DESC, s.lernito_created_at DESC, s.id DESC'
         );
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -63,6 +64,7 @@ final class ExamSessionRepository
                 'normalized_name'    => PersianTextNormalizer::normalizeForSearch($name),
                 'is_active'          => (int) ($r['is_active'] ?? 0) === 1,
                 'lernito_created_at' => $r['lernito_created_at'] !== null ? (string) $r['lernito_created_at'] : null,
+                'question_count'     => (int) ($r['question_count'] ?? 0),
             ];
         }
 
@@ -314,8 +316,9 @@ final class ExamSessionRepository
 
         $sql = "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
                        s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
-                       s.last_synced_at, {$assignedSelect}
+                       s.last_synced_at, COALESCE(c.question_count, 0) AS question_count, {$assignedSelect}
                 FROM lernito_shelves s
+                LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
                 {$studentJoin}
                 {$whereSql}
                 ORDER BY {$orderSql}
@@ -378,8 +381,9 @@ final class ExamSessionRepository
         $stmt = $this->db->prepare(
             "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
                     s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
-                    s.last_synced_at
+                    s.last_synced_at, COALESCE(c.question_count, 0) AS question_count
              FROM lernito_shelves s
+             LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
              WHERE s.id IN ({$placeholders})"
         );
         $stmt->execute($clean);
@@ -407,6 +411,7 @@ final class ExamSessionRepository
             'name'                => (string) $r['name'],
             'color'               => $r['color'],
             'record_count'        => (int) $r['record_count'],
+            'question_count'      => (int) ($r['question_count'] ?? 0),
             'is_active'           => (int) $r['is_active'] === 1,
             'is_assigned'         => (int) ($r['is_assigned'] ?? 0) === 1,
             'missing_since'       => $r['missing_since'],
@@ -516,9 +521,11 @@ final class ExamSessionRepository
         $stmt = $this->db->prepare(
             'SELECT ss.id AS assignment_id, ss.student_id, ss.shelf_id, ss.notes, ss.assigned_at,
                     s.lernito_id, s.account, s.name, s.color, s.record_count, s.is_active,
-                    s.lernito_created_at, s.lernito_modified_at, s.last_synced_at
+                    s.lernito_created_at, s.lernito_modified_at, s.last_synced_at,
+                    COALESCE(c.question_count, 0) AS question_count
              FROM student_shelves ss
              INNER JOIN lernito_shelves s ON s.id = ss.shelf_id
+             LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
              WHERE ss.student_id = :student_id
              ORDER BY s.lernito_created_at IS NULL ASC, s.lernito_created_at DESC, ss.assigned_at DESC, ss.id DESC'
         );
@@ -534,6 +541,7 @@ final class ExamSessionRepository
                 'name'                => (string) $r['name'],
                 'color'               => $r['color'],
                 'record_count'        => (int) $r['record_count'],
+                'question_count'      => (int) ($r['question_count'] ?? 0),
                 'is_active'           => (int) $r['is_active'] === 1,
                 'notes'               => $r['notes'],
                 'assigned_at'         => $r['assigned_at'],

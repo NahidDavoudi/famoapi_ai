@@ -32,6 +32,7 @@ class StudentShelfControllerTest extends TestCase
 
         $this->db->exec('CREATE TABLE student_shelves (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL, shelf_id INTEGER NOT NULL, notes TEXT NULL, assigned_at TEXT NOT NULL)');
         $this->db->exec('CREATE TABLE lernito_shelves (id INTEGER PRIMARY KEY, lernito_id TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL, color TEXT NULL, record_count INTEGER NOT NULL DEFAULT 0, records_hash TEXT NULL, is_active INTEGER NOT NULL DEFAULT 1, lernito_created_at TEXT NULL, lernito_modified_at TEXT NULL, last_synced_at TEXT NULL)');
+        $this->db->exec('CREATE TABLE lernito_shelf_content (shelf_id INTEGER PRIMARY KEY, records_hash TEXT NULL, questions_ready_at TEXT NULL, answers_synced_at TEXT NULL, question_count INTEGER NOT NULL DEFAULT 0, answer_key_count INTEGER NOT NULL DEFAULT 0, missing_question_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NULL)');
         $this->db->exec('CREATE TABLE lernito_shelf_artifacts (id INTEGER PRIMARY KEY AUTOINCREMENT, shelf_id INTEGER NOT NULL, artifact_id TEXT NOT NULL UNIQUE, artifact_type TEXT NOT NULL, records_hash TEXT NOT NULL, generated_by_user_id INTEGER NULL, generated_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1)');
         $this->db->exec('CREATE TABLE lernito_shelf_questions (shelf_id INTEGER NOT NULL, position INTEGER NOT NULL, question_lernito_id TEXT NOT NULL, doc_type TEXT NOT NULL, sub_parts_json TEXT NULL)');
         $this->db->exec('CREATE TABLE lernito_questions (lernito_id TEXT PRIMARY KEY, question_type TEXT, is_multipart INTEGER, is_descriptive INTEGER, question_html TEXT, choices_json TEXT, sub_questions_json TEXT, topics_json TEXT, primary_lesson TEXT, primary_chapter TEXT, primary_subject TEXT, primary_grade TEXT, primary_group TEXT, primary_segment TEXT)');
@@ -43,6 +44,7 @@ class StudentShelfControllerTest extends TestCase
 
         // Shelf 1: visible & active current PDF (with one deactivated older artifact)
         $this->db->exec("INSERT INTO lernito_shelves (id, lernito_id, account, name, record_count, records_hash, is_active) VALUES (1, 'shelf_visible', 'motevasete1', 'شلف قابل مشاهده', 1, '{$hashValid}', 1)");
+        $this->db->exec("INSERT INTO lernito_shelf_content (shelf_id, records_hash, question_count, answer_key_count) VALUES (1, '{$hashValid}', 1, 1)");
         $this->db->exec("INSERT INTO student_shelves (student_id, shelf_id, assigned_at) VALUES (10, 1, '{$twoDaysAgoUtc}')");
         $this->db->exec("INSERT INTO lernito_shelf_artifacts (shelf_id, artifact_id, artifact_type, records_hash, generated_at, is_active) VALUES (1, '11111111-1111-4111-8111-111111111111', 'question_pdf', '{$hashValid}', '2026-12-21T10:00:00Z', 0)");
         $this->db->exec("INSERT INTO lernito_shelf_artifacts (shelf_id, artifact_id, artifact_type, records_hash, generated_at, is_active) VALUES (1, '22222222-2222-4222-8222-222222222222', 'question_pdf', '{$hashValid}', '2026-12-21T12:00:00Z', 1)");
@@ -51,16 +53,19 @@ class StudentShelfControllerTest extends TestCase
 
         // Shelf 2: pending visibility (assigned just now) -> should appear in list with is_visible=false, block content/download with 403
         $this->db->exec("INSERT INTO lernito_shelves (id, lernito_id, account, name, record_count, records_hash, is_active) VALUES (2, 'shelf_pending', 'motevasete1', 'شلف در انتظار زمان', 1, '{$hashValid}', 1)");
+        $this->db->exec("INSERT INTO lernito_shelf_content (shelf_id, records_hash, question_count, answer_key_count) VALUES (2, '{$hashValid}', 1, 1)");
         $this->db->exec("INSERT INTO student_shelves (student_id, shelf_id, assigned_at) VALUES (10, 2, '{$justNowUtc}')");
         $this->db->exec("INSERT INTO lernito_shelf_artifacts (shelf_id, artifact_id, artifact_type, records_hash, generated_at, is_active) VALUES (2, '33333333-3333-4333-8333-333333333333', 'question_pdf', '{$hashValid}', '2026-12-22T10:00:00Z', 1)");
 
         // Shelf 3: visible, but artifact has stale records_hash
         $this->db->exec("INSERT INTO lernito_shelves (id, lernito_id, account, name, record_count, records_hash, is_active) VALUES (3, 'shelf_stale', 'motevasete1', 'شلف قدیمی', 1, '{$hashValid}', 1)");
+        $this->db->exec("INSERT INTO lernito_shelf_content (shelf_id, records_hash, question_count, answer_key_count) VALUES (3, '{$hashValid}', 1, 1)");
         $this->db->exec("INSERT INTO student_shelves (student_id, shelf_id, assigned_at) VALUES (10, 3, '{$twoDaysAgoUtc}')");
         $this->db->exec("INSERT INTO lernito_shelf_artifacts (shelf_id, artifact_id, artifact_type, records_hash, generated_at, is_active) VALUES (3, '44444444-4444-4444-8444-444444444444', 'question_pdf', '{$hashStale}', '2026-12-22T10:00:00Z', 1)");
 
         // Shelf 4: owned by another student (99)
         $this->db->exec("INSERT INTO lernito_shelves (id, lernito_id, account, name, record_count, records_hash, is_active) VALUES (4, 'shelf_other', 'motevasete1', 'شلف شاگرد دیگر', 1, '{$hashValid}', 1)");
+        $this->db->exec("INSERT INTO lernito_shelf_content (shelf_id, records_hash, question_count, answer_key_count) VALUES (4, '{$hashValid}', 1, 1)");
         $this->db->exec("INSERT INTO student_shelves (student_id, shelf_id, assigned_at) VALUES (99, 4, '{$twoDaysAgoUtc}')");
         $this->db->exec("INSERT INTO lernito_shelf_artifacts (shelf_id, artifact_id, artifact_type, records_hash, generated_at, is_active) VALUES (4, '55555555-5555-4555-8555-555555555555', 'question_pdf', '{$hashValid}', '2026-12-22T10:00:00Z', 1)");
     }
