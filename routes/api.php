@@ -538,7 +538,7 @@ return function (App $app) {
     $app->post('/api/v1/tutoring/sessions', [$tutoringController, 'startSession'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tutoring/sessions/{id:[0-9]+}/end', [$tutoringController, 'endSession'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/board', [$tutoringController, 'board'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tutoring/classrooms', [$tutoringController, 'listClassrooms'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tutoring/classrooms', [$tutoringController, 'listClassrooms'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tutoring/classrooms', [$tutoringController, 'createClassroom'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms/{id:[0-9]+}/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
