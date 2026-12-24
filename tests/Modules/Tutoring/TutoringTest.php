@@ -3,6 +3,7 @@
 namespace Tests\Modules\Tutoring;
 
 use App\Core\Auth;
+use App\Core\Authorization;
 use App\Modules\Bot\IranDay;
 use Psr\Http\Message\ServerRequestInterface;
 use Tests\TestCase;
@@ -704,7 +705,9 @@ class TutoringTest extends TestCase
         );
         $this->assertContains($classroomId, $classroomIds);
 
-        // Only GET /classrooms changed: the staff-only board stays forbidden.
+        // Only GET /classrooms changed: the staff-only board & audit-logs stay forbidden.
+        $this->assertSame(['admin', 'supporter', 'teacher'], Authorization::getRule('staff')['roles'] ?? null);
+
         $board = $this->handleRequest(
             $this->internalManagerRequest(
                 'GET',
@@ -713,6 +716,45 @@ class TutoringTest extends TestCase
             )
         );
         $this->assertJsonResponse($board, 403, null, 'FORBIDDEN');
+
+        $auditAll = $this->handleRequest(
+            $this->internalManagerRequest(
+                'GET',
+                '/api/v1/tutoring/classrooms/audit-logs',
+                $internalManagerId
+            )
+        );
+        $this->assertJsonResponse($auditAll, 403, null, 'FORBIDDEN');
+
+        $auditSingle = $this->handleRequest(
+            $this->internalManagerRequest(
+                'GET',
+                "/api/v1/tutoring/classrooms/{$classroomId}/audit-logs",
+                $internalManagerId
+            )
+        );
+        $this->assertJsonResponse($auditSingle, 403, null, 'FORBIDDEN');
+
+        $teacherMe = $this->handleRequest(
+            $this->internalManagerRequest(
+                'GET',
+                '/api/v1/tutoring/me',
+                $internalManagerId
+            )
+        );
+        $this->assertJsonResponse($teacherMe, 403, null, 'FORBIDDEN');
+
+        // Existing staff readers remain allowed; students remain forbidden.
+        $listAsSupporter = $this->handleRequest(
+            $this->supporterRequest('GET', '/api/v1/tutoring/classrooms')
+        );
+        $this->assertJsonResponse($listAsSupporter, 200);
+
+        $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_StudentClassrooms']);
+        $listAsStudent = $this->handleRequest(
+            $this->studentRequest('GET', '/api/v1/tutoring/classrooms', $studentId)
+        );
+        $this->assertJsonResponse($listAsStudent, 403, null, 'FORBIDDEN');
 
         // Classroom writes remain admin-only.
         $create = $this->handleRequest(
