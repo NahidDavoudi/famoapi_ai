@@ -247,12 +247,12 @@ return function (App $app) {
         ->add($publicExamLimit);
 
     // Dashboard (protected)
-    $app->get('/api/v1/dashboard/stats', [$dashboardController, 'stats'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/dashboard/stats', [$dashboardController, 'stats'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Blog (protected)
-    $app->get('/api/v1/blog/categories', [$blogController, 'getCategories'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/blog/posts', [$blogController, 'getAllPosts'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/blog/posts/{id:[0-9]+}', [$blogController, 'getPostById'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/blog/categories', [$blogController, 'getCategories'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/blog/posts', [$blogController, 'getAllPosts'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/blog/posts/{id:[0-9]+}', [$blogController, 'getPostById'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/blog/posts', [$blogController, 'createPost'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/blog/posts/{id:[0-9]+}', [$blogController, 'updatePost'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/blog/posts/{id:[0-9]+}', [$blogController, 'deletePost'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
@@ -304,15 +304,15 @@ return function (App $app) {
     $app->post('/api/v1/subscriptions', [$subscriptionController, 'create'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/courses/{id:[0-9]+}/enroll', [$subscriptionController, 'enrollCourse'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'get'])->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'update'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->patch('/api/v1/subscriptions/{id:[0-9]+}/status', [$subscriptionController, 'updateStatus'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/subscriptions/{id:[0-9]+}/status', [$subscriptionController, 'updateStatus'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->map(['PUT', 'PATCH'], '/api/v1/subscriptions/{id:[0-9]+}/tuition', [$subscriptionController, 'updateTuition'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'update'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->patch('/api/v1/subscriptions/{id:[0-9]+}/status', [$subscriptionController, 'updateStatus'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/subscriptions/{id:[0-9]+}/status', [$subscriptionController, 'updateStatus'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/subscriptions/{id:[0-9]+}/tuition', [$subscriptionController, 'updateTuition'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/subscriptions/{id:[0-9]+}', [$subscriptionController, 'delete'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/subscriptions', [$subscriptionController, 'studentSubscriptions'])->add($authRateLimit)->add($authMiddleware);
 
     // Tuition Management v1 (ops read/payments/export/receipt; supporter+ suggestions; admin-only term creation/edit/reverse/audit)
-    $app->get('/api/v1/tuition/term-suggestions', [$tuitionController, 'termSuggestions'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/term-suggestions', [$tuitionController, 'termSuggestions'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tuition/terms/bulk', [$tuitionController, 'createTermsBulk'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tuition/terms', [$tuitionController, 'listTerms'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tuition/summary', [$tuitionController, 'summary'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
@@ -326,7 +326,7 @@ return function (App $app) {
     $app->get('/api/v1/tuition/payments/{id:[0-9]+}/receipt', [$tuitionController, 'paymentReceipt'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
 
     // Instructors (protected)
-    $app->get('/api/v1/instructors', [$instructorController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/instructors', [$instructorController, 'list'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/instructors', [$instructorController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/instructors/{id:[0-9]+}', [$instructorController, 'get'])->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/instructors/{id:[0-9]+}', [$instructorController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
@@ -337,10 +337,10 @@ return function (App $app) {
     $app->post('/api/v1/instructors/{id:[0-9]+}/account/reset-password', [$instructorController, 'resetAccountPassword'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Supporters (protected)
-    $app->get('/api/v1/supporters', [$supporterController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/supporters', [$supporterController, 'list'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/supporters/missing-phone', [$supporterController, 'missingPhone'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/supporters', [$supporterController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/supporters/{id:[0-9]+}', [$supporterController, 'get'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/supporters/{id:[0-9]+}', [$supporterController, 'get'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/supporters/{id:[0-9]+}', [$supporterController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->patch('/api/v1/supporters/{id:[0-9]+}', [$supporterController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/supporters/{id:[0-9]+}', [$supporterController, 'update'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
@@ -496,8 +496,8 @@ return function (App $app) {
     $app->post('/api/v1/plans/templates/{id:[0-9]+}/apply', [$planController, 'applyTemplate'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Reports (protected)
-    $app->get('/api/v1/reports', [$reportController, 'list'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/reports/stats', [$reportController, 'stats'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/reports', [$reportController, 'list'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/reports/stats', [$reportController, 'stats'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Files (protected)
     $app->get('/api/v1/files', [$fileController, 'list'])->add($authRateLimit)->add($authMiddleware);
@@ -506,11 +506,11 @@ return function (App $app) {
     $app->delete('/api/v1/files/{id:[0-9]+}', [$fileController, 'delete'])->add($requireFileDelete)->add($authRateLimit)->add($authMiddleware);
 
     // Topics (protected)
-    $app->get('/api/v1/topics', [$topicController, 'getChildren'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/topics/{parent_id:[0-9]+}', [$topicController, 'getChildren'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/topics/search', [$topicController, 'search'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/topics/{id:[0-9]+}/path', [$topicController, 'getPath'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/subjects/{grade:[0-9]+}', [$topicController, 'getSubjectsForGrade'])->add($requireSupporter)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/topics', [$topicController, 'getChildren'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/topics/{parent_id:[0-9]+}', [$topicController, 'getChildren'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/topics/search', [$topicController, 'search'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/topics/{id:[0-9]+}/path', [$topicController, 'getPath'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/subjects/{grade:[0-9]+}', [$topicController, 'getSubjectsForGrade'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Appointments (protected)
     $app->get('/api/v1/appointments', [$appointmentController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
@@ -600,6 +600,9 @@ return function (App $app) {
     $app->post('/api/v1/admin/lernito/sync', [$lernitoController, 'triggerSync'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/sync/status', [$lernitoController, 'syncStatus'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/missing/retry', [$lernitoController, 'retryMissing'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+
+    // Node shelf service → PHP: effective question count (service-key auth, no JWT)
+    $app->post('/api/v1/admin/lernito/shelves/effective-count', [$lernitoController, 'storeEffectiveCount'])->add($authRateLimit);
 
     // Admin statistics (admin JWT). Content reading has a separate permission.
     $app->group('/api/v1/admin/stats', function ($group) use ($statsController, $activityLogController, $requireContentAccess) {
