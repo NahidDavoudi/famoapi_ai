@@ -89,7 +89,7 @@ final class LernitoSyncServiceTest extends TestCase
         $this->assertSame(['motevasete1', 'motevasete2'], $cfgMulti->resolveTargetAccounts(null));
     }
 
-    public function testSyncRecordsHashDeactivationGuardAndMissingCooldown(): void
+    public function testSyncRecordsHashDeactivationGuardAndShelfListOnly(): void
     {
         $fakeClient = new FakeLernitoClient();
         $fakeClient->shelvesByAccount['motevasete1'] = [
@@ -130,15 +130,15 @@ final class LernitoSyncServiceTest extends TestCase
 
         $service = $this->makeService($fakeClient, sendAccountParam: false);
 
-        // Run 1: inserts 2 shelves, 1 question, records 1 missing question
+        // Run 1: inserts 2 shelves; ZERO questions fetched in bulk sync
         $res1 = $service->runSync('motevasete1');
         $this->assertSame('succeeded', $res1['status']);
         $this->assertSame(2, $res1['accounts']['motevasete1']['shelves_new']);
-        $this->assertSame(1, $res1['accounts']['motevasete1']['questions_fetched']);
-        $this->assertSame(1, $res1['accounts']['motevasete1']['questions_missing_failed']);
+        $this->assertSame(0, $res1['accounts']['motevasete1']['questions_fetched']);
+        $this->assertSame(0, $fakeClient->fetchQuestionsCalls, 'bulk sync must not fetch questions');
+        $this->assertSame(0, $fakeClient->fetchAnswersCalls, 'bulk sync must not fetch answers');
 
-        // Run 2 immediately: missing question MUST be skipped by 24h cooldown (0 queued!)
-        // Even with identical dateModified, changing records MUST trigger records_changed via records_hash
+        // Run 2: changing records on unfetched shelf triggers records_changed via records_hash; removed shelf deactivated
         $fakeClient->shelvesByAccount['motevasete1'] = [
             [
                 '_id'          => 'ltest_shelf_0001',
@@ -153,22 +153,12 @@ final class LernitoSyncServiceTest extends TestCase
             ],
             // ltest_shelf_0002 removed -> should be deactivated (NOT deleted)
         ];
-        $fakeClient->questionsById['ltest_q_00000002'] = [
-            '_id'      => 'ltest_q_00000002',
-            'type'     => 'multipleChoice',
-            'count'    => 1,
-            'version'  => 1,
-            'question' => '<p>Test Q2</p>',
-            'choices'  => ['A', 'B'],
-            'topics'   => [],
-        ];
 
         $res2 = $service->runSync('motevasete1');
         $this->assertSame(1, $res2['accounts']['motevasete1']['shelves_changed']);
         $this->assertSame(1, $res2['accounts']['motevasete1']['shelves_deactivated']);
-        // Only ltest_q_00000002 queued; ltest_q_missing1 is in 24h cooldown
-        $this->assertSame(1, $res2['accounts']['motevasete1']['questions_missing_queued']);
-        $this->assertSame(1, $res2['accounts']['motevasete1']['questions_fetched']);
+        $this->assertSame(0, $res2['accounts']['motevasete1']['questions_fetched']);
+        $this->assertSame(0, $fakeClient->fetchQuestionsCalls);
 
         $shelf2 = $this->fetchOne('lernito_shelves', ['lernito_id' => 'ltest_shelf_0002']);
         $this->assertNotNull($shelf2, 'Removed shelf must NOT be physically deleted');
@@ -190,22 +180,7 @@ final class LernitoSyncServiceTest extends TestCase
         $this->assertSame(1, (int) $shelf1AfterErr['is_active']);
     }
 
-    public function testEnsureQuestionsNeverThrowsOnUpstreamFailure(): void
-    {
-        $fakeClient = new FakeLernitoClient();
-        $fakeClient->failQuestions = 'Connection timed out after 15000ms';
-
-        $service = $this->makeService($fakeClient, sendAccountParam: false);
-        $result = $service->ensureQuestions(['ltest_q_uncached1', 'ltest_q_uncached2'], 'motevasete1');
-
-        $this->assertTrue($result['incomplete']);
-        $this->assertSame(2, $result['requested_uncached']);
-        $this->assertSame(0, $result['fetched']);
-        $this->assertSame(['ltest_q_uncached1', 'ltest_q_uncached2'], $result['missing_ids']);
-        $this->assertStringContainsString('timed out', (string) $result['error']);
-    }
-
-    public function testMonthlyVersionRefreshRebuildsPartsWhenVersionChanges(): void
+    public function testMonthlyVersionRefreshIsRestrictedToShelfListOnly(): void
     {
         $fakeClient = new FakeLernitoClient();
         $fakeClient->shelvesByAccount['motevasete1'] = [
@@ -217,35 +192,17 @@ final class LernitoSyncServiceTest extends TestCase
                 ],
             ],
         ];
-        $fakeClient->questionsById['ltest_q_ver_0001'] = [
-            '_id'      => 'ltest_q_ver_0001',
-            'type'     => 'multipleChoice',
-            'count'    => 1,
-            'version'  => 2,
-            'question' => '<p>Old text</p>',
-            'choices'  => ['A', 'B'],
-            'topics'   => [['lesson' => 'شیمی', 'chapter' => 'فصل قدیم', 'isMainTopic' => true]],
-        ];
 
         $service = $this->makeService($fakeClient, sendAccountParam: false);
-        $service->runSync('motevasete1');
-
-        // Upstream increments version 2 -> 3 and changes chapter
-        $fakeClient->questionsById['ltest_q_ver_0001']['version'] = 3;
-        $fakeClient->questionsById['ltest_q_ver_0001']['topics'] = [
-            ['lesson' => 'شیمی', 'chapter' => 'فصل جدید', 'isMainTopic' => true],
-        ];
-
         $refresh = $service->runMonthlyVersionRefresh('motevasete1', ['days' => 60]);
+
         $this->assertSame('succeeded', $refresh['status']);
-        $this->assertSame(1, $refresh['accounts']['motevasete1']['updated']);
-
-        $qRow = $this->fetchOne('lernito_questions', ['lernito_id' => 'ltest_q_ver_0001']);
-        $this->assertSame(3, (int) $qRow['lernito_version']);
-        $this->assertSame('فصل جدید', $qRow['primary_chapter']);
-
-        $partRow = $this->fetchOne('lernito_question_parts', ['question_id' => (int) $qRow['id'], 'part_index' => 0]);
-        $this->assertSame('فصل جدید', $partRow['chapter']);
+        $this->assertSame(1, $fakeClient->fetchShelvesCalls);
+        $this->assertSame(0, $fakeClient->fetchQuestionsCalls, 'monthly job must NOT fetch questions');
+        $this->assertSame(0, $fakeClient->fetchAnswersCalls, 'monthly job must NOT fetch answers');
+        $this->assertSame(0, $refresh['accounts']['motevasete1']['checked']);
+        $this->assertSame(0, $refresh['accounts']['motevasete1']['updated']);
+        $this->assertSame(1, $refresh['accounts']['motevasete1']['shelves_fetched']);
     }
 
     public function testAsyncAdminTriggerReturns202AndConflict409WhenLocked(): void
@@ -348,6 +305,10 @@ final class LernitoSyncServiceTest extends TestCase
 
 final class FakeLernitoClient implements LernitoClientInterface
 {
+    public int $fetchShelvesCalls = 0;
+    public int $fetchQuestionsCalls = 0;
+    public int $fetchAnswersCalls = 0;
+
     /** @var array<string, array<int, array<string, mixed>>> */
     public array $shelvesByAccount = [];
 
@@ -364,6 +325,7 @@ final class FakeLernitoClient implements LernitoClientInterface
 
     public function fetchShelves(string $account, bool $force = true, ?int $timeoutSeconds = null): array
     {
+        $this->fetchShelvesCalls++;
         if (isset($this->failShelvesFor[$account])) {
             throw new RuntimeException($this->failShelvesFor[$account]);
         }
@@ -378,6 +340,7 @@ final class FakeLernitoClient implements LernitoClientInterface
 
     public function fetchQuestions(array $ids, string $account, ?int $timeoutSeconds = null): array
     {
+        $this->fetchQuestionsCalls++;
         if ($this->failQuestions !== null) {
             throw new RuntimeException($this->failQuestions);
         }
@@ -400,6 +363,7 @@ final class FakeLernitoClient implements LernitoClientInterface
 
     public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array
     {
+        $this->fetchAnswersCalls++;
         return $this->answersByShelf[$shelfId] ?? [];
     }
 }

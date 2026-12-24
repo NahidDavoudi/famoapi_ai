@@ -12,8 +12,11 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Orchestrates Lernito sync (daily cron + async admin manual trigger),
- * on-demand `ensureQuestions()` with short timeout, and monthly 60-day version refresh.
+ * Orchestrates Lernito shelf-list sync (daily cron, monthly job, and async admin trigger).
+ *
+ * By design, bulk jobs sync the shelf LIST only (never fetching questions or answers).
+ * Question + answer content is fetched on demand, one shelf at a time, through the
+ * DB-locked atomic `LernitoShelfContentService` path.
  */
 final class LernitoSyncService
 {
@@ -52,6 +55,11 @@ final class LernitoSyncService
     public function getConfig(): LernitoConfig
     {
         return $this->config;
+    }
+
+    public function getClient(): LernitoClientInterface
+    {
+        return $this->client;
     }
 
     public function getRepository(): LernitoRepository
@@ -201,7 +209,8 @@ final class LernitoSyncService
     }
 
     /**
-     * Execute full incremental sync for one or more accounts (CLI / background worker).
+     * Execute shelf-list-only sync for one or more accounts (CLI / background worker).
+     * Never fetches questions or answers in bulk.
      *
      * @param string|array<int, string>|null $requestedAccount
      * @param array{
@@ -216,10 +225,36 @@ final class LernitoSyncService
      */
     public function runSync(string|array|null $requestedAccount, array $options = []): array
     {
+        return $this->runShelfListSync($requestedAccount, $options, 'sync');
+    }
+
+    /**
+     * Monthly job (restricted to shelf-list-only sync; never fetches questions or answers in bulk).
+     *
+     * @param string|array<int, string>|null $requestedAccount
+     * @param array{
+     *   days?: int,
+     *   max_questions?: int,
+     *   job_id?: ?string,
+     *   lock_token?: ?string,
+     *   triggered_by?: string
+     * } $options
+     * @return array<string, mixed>
+     */
+    public function runMonthlyVersionRefresh(string|array|null $requestedAccount, array $options = []): array
+    {
+        return $this->runShelfListSync($requestedAccount, $options, 'refresh_versions');
+    }
+
+    /**
+     * @param string|array<int, string>|null $requestedAccount
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    private function runShelfListSync(string|array|null $requestedAccount, array $options, string $mode): array
+    {
         $accounts = $this->config->resolveTargetAccounts($requestedAccount);
         $forceLinks = !empty($options['force_links']);
-        $retryMissing = !empty($options['retry_missing']);
-        $maxQuestions = isset($options['max_questions']) ? max(1, (int) $options['max_questions']) : 500;
         $triggeredBy = trim((string) ($options['triggered_by'] ?? 'cli'));
 
         [$jobId, $lockToken, $ownsLock] = $this->acquireOrAdoptLock(
@@ -229,7 +264,7 @@ final class LernitoSyncService
 
         $status = $this->buildInitialStatus(
             jobId: $jobId,
-            mode: 'sync',
+            mode: $mode,
             accounts: $accounts,
             triggeredBy: $triggeredBy,
             status: 'running',
@@ -253,15 +288,21 @@ final class LernitoSyncService
                     'shelves_fetched'          => 0,
                     'shelves_new'              => 0,
                     'shelves_changed'          => 0,
+                    'shelves_remote_changed'   => 0,
                     'shelves_deactivated'      => 0,
                     'questions_missing_queued' => 0,
                     'questions_fetched'        => 0,
                     'questions_missing_failed' => 0,
+                    'checked'                  => 0,
+                    'updated'                  => 0,
+                    'unchanged'                => 0,
+                    'missing'                  => 0,
                     'error'                    => null,
                 ];
 
-                // Step 1: Fetch shelves for this account
+                // Sync shelf LIST only (never fetch questions or answers in bulk jobs)
                 try {
+                    $this->refreshLockIfOwned($lockToken, $ownsLock);
                     $shelfRes = $this->client->fetchShelves($account, true, $this->config->syncTimeoutSeconds);
                     $shelves = $shelfRes['shelves'];
                     $accReport['shelves_fetched'] = count($shelves);
@@ -286,6 +327,9 @@ final class LernitoSyncService
                             $accReport['shelves_changed']++;
                             $status['progress']['shelves_changed']++;
                         }
+                        if (!empty($res['remote_records_changed'])) {
+                            $accReport['shelves_remote_changed']++;
+                        }
                     }
 
                     // Safety guard: ONLY deactivate missing shelves on a successful, non-empty response
@@ -304,69 +348,6 @@ final class LernitoSyncService
                     $status['progress']['accounts_done']++;
                     $this->saveJobStatus($status);
                     continue;
-                }
-
-                // Step 2: Fetch missing questions for this account in batches of <= 100
-                $status['progress']['phase'] = 'fetching_questions';
-                $missingIds = $this->repository->findMissingQuestionIdsForAccount(
-                    account: $account,
-                    limit: $maxQuestions,
-                    cooldownHours: $this->config->missingCooldownHours,
-                    maxAttempts: $this->config->missingMaxAttempts,
-                    includeExhausted: $retryMissing
-                );
-                $accReport['questions_missing_queued'] = count($missingIds);
-                $status['progress']['questions_total_missing'] += count($missingIds);
-                $this->saveJobStatus($status);
-
-                $chunks = array_chunk($missingIds, $this->config->batchSize);
-                foreach ($chunks as $chunkIdx => $chunk) {
-                    $this->refreshLockIfOwned($lockToken, $ownsLock);
-
-                    try {
-                        $qRes = $this->client->fetchQuestions($chunk, $account, $this->config->syncTimeoutSeconds);
-
-                        $returnedIds = [];
-                        foreach ($qRes['questions'] as $rawDoc) {
-                            if (!is_array($rawDoc) || empty($rawDoc['_id'])) {
-                                continue;
-                            }
-                            $normQ = QuestionNormalizer::normalizeQuestion($rawDoc, $account);
-                            $this->repository->upsertQuestionWithParts($normQ['question'], $normQ['parts']);
-                            $returnedIds[$normQ['question']['lernito_id']] = true;
-                            $accReport['questions_fetched']++;
-                            $status['progress']['questions_fetched']++;
-                        }
-
-                        // Combine explicit missingIds + any requested ID silently omitted by upstream
-                        $notReturned = $qRes['missingIds'];
-                        foreach ($chunk as $reqId) {
-                            if (!isset($returnedIds[$reqId]) && !in_array($reqId, $notReturned, true)) {
-                                $notReturned[] = $reqId;
-                            }
-                        }
-
-                        if ($notReturned !== []) {
-                            $this->repository->recordMissingQuestions($notReturned, $account, 'MISSING_IN_LERNITO');
-                            $accReport['questions_missing_failed'] += count($notReturned);
-                            $status['progress']['questions_missing_failed'] += count($notReturned);
-                        }
-                    } catch (Throwable $e) {
-                        $msg = $this->redactMessage($e->getMessage());
-                        $this->repository->recordMissingQuestions($chunk, $account, $msg);
-                        $accReport['questions_missing_failed'] += count($chunk);
-                        $status['progress']['questions_missing_failed'] += count($chunk);
-                        $accReport['error'] = $msg;
-                        $errors[] = "[{$account} batch {$chunkIdx}] {$msg}";
-                        $status['last_error'] = "[{$account}] {$msg}";
-                    }
-
-                    $status['updated_at'] = gmdate('c');
-                    $this->saveJobStatus($status);
-
-                    if ($chunkIdx < count($chunks) - 1 && $this->config->batchSleepMs > 0) {
-                        ($this->sleeper)($this->config->batchSleepMs);
-                    }
                 }
 
                 $accountReports[$account] = $accReport;
@@ -394,6 +375,7 @@ final class LernitoSyncService
             return [
                 'job_id'   => $jobId,
                 'status'   => $status['status'],
+                'mode'     => $mode,
                 'accounts' => $accountReports,
                 'progress' => $status['progress'],
                 'errors'   => $errors,
@@ -412,236 +394,6 @@ final class LernitoSyncService
                 RedisClient::releaseLock(self::LOCK_KEY, $lockToken);
             }
         }
-    }
-
-    /**
-     * Monthly version refresh job:
-     * Re-fetches questions referenced by active shelves from the last 60 days (Phase 1;
-     * will switch to exam_session_questions after Migration 018). Whenever `version` changed,
-     * updates `lernito_questions` and transactionally rebuilds `lernito_question_parts`.
-     *
-     * @param string|array<int, string>|null $requestedAccount
-     * @param array{
-     *   days?: int,
-     *   max_questions?: int,
-     *   job_id?: ?string,
-     *   lock_token?: ?string,
-     *   triggered_by?: string
-     * } $options
-     * @return array<string, mixed>
-     */
-    public function runMonthlyVersionRefresh(string|array|null $requestedAccount, array $options = []): array
-    {
-        $accounts = $this->config->resolveTargetAccounts($requestedAccount);
-        $days = isset($options['days']) ? max(1, (int) $options['days']) : $this->config->refreshDays;
-        $maxQuestions = isset($options['max_questions']) ? max(1, (int) $options['max_questions']) : 2000;
-        $triggeredBy = trim((string) ($options['triggered_by'] ?? 'cli'));
-
-        [$jobId, $lockToken, $ownsLock] = $this->acquireOrAdoptLock(
-            $options['job_id'] ?? null,
-            $options['lock_token'] ?? null
-        );
-
-        $status = $this->buildInitialStatus(
-            jobId: $jobId,
-            mode: 'refresh_versions',
-            accounts: $accounts,
-            triggeredBy: $triggeredBy,
-            status: 'running',
-            startedAt: gmdate('c')
-        );
-        $status['progress']['phase'] = 'refreshing_versions';
-        $this->saveJobStatus($status);
-
-        $accountReports = [];
-        $errors = [];
-
-        try {
-            foreach ($accounts as $account) {
-                $status['progress']['current_account'] = $account;
-                $this->saveJobStatus($status);
-
-                $candidates = $this->repository->findQuestionsForVersionRefresh($account, $days, $maxQuestions);
-                $ids = array_keys($candidates);
-
-                $accReport = [
-                    'account'     => $account,
-                    'checked'     => count($ids),
-                    'updated'     => 0,
-                    'unchanged'   => 0,
-                    'missing'     => 0,
-                    'error'       => null,
-                ];
-
-                $chunks = array_chunk($ids, $this->config->batchSize);
-                foreach ($chunks as $chunkIdx => $chunk) {
-                    $this->refreshLockIfOwned($lockToken, $ownsLock);
-
-                    try {
-                        $qRes = $this->client->fetchQuestions($chunk, $account, $this->config->syncTimeoutSeconds);
-                        $unchangedIds = [];
-
-                        foreach ($qRes['questions'] as $rawDoc) {
-                            if (!is_array($rawDoc) || empty($rawDoc['_id'])) {
-                                continue;
-                            }
-                            $lid = (string) $rawDoc['_id'];
-                            $remoteVersion = isset($rawDoc['version']) && is_numeric($rawDoc['version'])
-                                ? (int) $rawDoc['version']
-                                : null;
-                            $cachedVersion = $candidates[$lid] ?? null;
-
-                            if ($remoteVersion !== $cachedVersion) {
-                                $normQ = QuestionNormalizer::normalizeQuestion($rawDoc, $account);
-                                $this->repository->upsertQuestionWithParts($normQ['question'], $normQ['parts']);
-                                $accReport['updated']++;
-                                $status['progress']['questions_version_updated']++;
-                            } else {
-                                $unchangedIds[] = $lid;
-                                $accReport['unchanged']++;
-                            }
-                        }
-
-                        if ($unchangedIds !== []) {
-                            $this->repository->touchQuestionSyncTimestamps($unchangedIds);
-                        }
-
-                        if ($qRes['missingIds'] !== []) {
-                            $accReport['missing'] += count($qRes['missingIds']);
-                        }
-                    } catch (Throwable $e) {
-                        $msg = $this->redactMessage($e->getMessage());
-                        $accReport['error'] = $msg;
-                        $errors[] = "[{$account} refresh batch {$chunkIdx}] {$msg}";
-                        $status['last_error'] = "[{$account}] {$msg}";
-                    }
-
-                    $status['updated_at'] = gmdate('c');
-                    $this->saveJobStatus($status);
-
-                    if ($chunkIdx < count($chunks) - 1 && $this->config->batchSleepMs > 0) {
-                        ($this->sleeper)($this->config->batchSleepMs);
-                    }
-                }
-
-                $accountReports[$account] = $accReport;
-                $status['progress']['accounts_done']++;
-                $this->saveJobStatus($status);
-            }
-
-            $status['status'] = $errors === [] ? 'succeeded' : 'completed_with_errors';
-            $status['progress']['phase'] = 'done';
-            $status['progress']['current_account'] = null;
-            $status['finished_at'] = gmdate('c');
-            $status['updated_at'] = gmdate('c');
-            $this->saveJobStatus($status);
-
-            return [
-                'job_id'   => $jobId,
-                'status'   => $status['status'],
-                'accounts' => $accountReports,
-                'progress' => $status['progress'],
-                'errors'   => $errors,
-            ];
-        } catch (Throwable $e) {
-            $msg = $this->redactMessage($e->getMessage());
-            $status['status'] = 'failed';
-            $status['progress']['phase'] = 'failed';
-            $status['last_error'] = $msg;
-            $status['finished_at'] = gmdate('c');
-            $status['updated_at'] = gmdate('c');
-            $this->saveJobStatus($status);
-            throw $e;
-        } finally {
-            if ($ownsLock) {
-                RedisClient::releaseLock(self::LOCK_KEY, $lockToken);
-            }
-        }
-    }
-
-    /**
-     * On-demand helper (for exam session creation):
-     * Fetches any uncached shelf question IDs from Node with a short timeout (~15s).
-     * Never throws on upstream failure — returns `incomplete = true` so the exam form is NEVER blocked.
-     *
-     * @param array<int, string> $lernitoIds
-     * @return array{
-     *   incomplete: bool,
-     *   requested_uncached: int,
-     *   fetched: int,
-     *   missing_ids: array<int, string>,
-     *   error: ?string
-     * }
-     */
-    public function ensureQuestions(array $lernitoIds, string $account): array
-    {
-        $validatedAccount = $this->config->assertValidAccount($account);
-        $uncached = $this->repository->findUncachedQuestionIds($lernitoIds);
-
-        if ($uncached === []) {
-            return [
-                'incomplete'         => false,
-                'requested_uncached' => 0,
-                'fetched'            => 0,
-                'missing_ids'        => [],
-                'error'              => null,
-            ];
-        }
-
-        $fetched = 0;
-        $stillMissing = [];
-        $error = null;
-
-        $chunks = array_chunk($uncached, $this->config->batchSize);
-        foreach ($chunks as $chunkIndex => $chunk) {
-            try {
-                $res = $this->client->fetchQuestions($chunk, $validatedAccount, $this->config->ensureTimeoutSeconds);
-                $returned = [];
-                foreach ($res['questions'] as $rawDoc) {
-                    if (!is_array($rawDoc) || empty($rawDoc['_id'])) {
-                        continue;
-                    }
-                    $norm = QuestionNormalizer::normalizeQuestion($rawDoc, $validatedAccount);
-                    $this->repository->upsertQuestionWithParts($norm['question'], $norm['parts']);
-                    $returned[$norm['question']['lernito_id']] = true;
-                    $fetched++;
-                }
-
-                $chunkMissing = $res['missingIds'];
-                foreach ($chunk as $reqId) {
-                    if (!isset($returned[$reqId]) && !in_array($reqId, $chunkMissing, true)) {
-                        $chunkMissing[] = $reqId;
-                    }
-                }
-                if ($chunkMissing !== []) {
-                    $this->repository->recordMissingQuestions($chunkMissing, $validatedAccount, 'MISSING_ON_ENSURE');
-                    foreach ($chunkMissing as $m) {
-                        if (!in_array($m, $stillMissing, true)) {
-                            $stillMissing[] = $m;
-                        }
-                    }
-                }
-            } catch (Throwable $e) {
-                $error = $this->redactMessage($e->getMessage());
-                // Mark remaining chunks as missing in this result without locking the form
-                for ($i = $chunkIndex; $i < count($chunks); $i++) {
-                    foreach ($chunks[$i] as $m) {
-                        if (!in_array($m, $stillMissing, true)) {
-                            $stillMissing[] = $m;
-                        }
-                    }
-                }
-                break;
-            }
-        }
-
-        return [
-            'incomplete'         => ($stillMissing !== [] || $error !== null),
-            'requested_uncached' => count($uncached),
-            'fetched'            => $fetched,
-            'missing_ids'        => $stillMissing,
-            'error'              => $error,
-        ];
     }
 
     /**

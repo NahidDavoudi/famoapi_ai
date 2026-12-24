@@ -588,7 +588,19 @@ final class RollupFakeLernitoClient implements LernitoClientInterface
 
     public function fetchShelfAnswers(string $shelfId, string $account, ?int $timeoutSeconds = null): array
     {
-        return [];
+        $answers = [];
+        foreach ($this->shelvesByAccount[$account] ?? [] as $shelf) {
+            if ((string) ($shelf['_id'] ?? '') !== $shelfId) {
+                continue;
+            }
+            foreach ($shelf['records'] ?? [] as $rec) {
+                $qid = (string) ($rec['_id'] ?? '');
+                if ($qid !== '') {
+                    $answers[] = ['_id' => $qid, 'answerKey' => 1, 'choices' => ['A', 'B', 'C', 'D']];
+                }
+            }
+        }
+        return $answers;
     }
 }
 

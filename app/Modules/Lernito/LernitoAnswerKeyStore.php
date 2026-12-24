@@ -31,12 +31,12 @@ final class LernitoAnswerKeyStore
     }
 
     /**
-     * Persist raw answer docs into `lernito_questions.answer_key_json`.
+     * Persist raw answer docs into `lernito_questions.answer_key_json` and `answer_html`.
      *
-     * @param array<int, array<string, mixed>> $answerDocs Raw docs shaped like {_id, answerKey, subQuestions?, choices?}.
-     * @return array<string, string> map of lernito_id => stored key JSON for rows actually written
+     * @param array<int, array<string, mixed>> $answerDocs Raw docs shaped like {_id, answer, answerKey, subQuestions?, choices?}.
+     * @return array<string, string> map of lernito_id => stored key JSON for rows written
      */
-    public function persist(array $answerDocs): array
+    public function persist(array $answerDocs, bool $overwrite = false, bool $throwOnError = false): array
     {
         $ids = [];
         foreach ($answerDocs as $doc) {
@@ -50,13 +50,32 @@ final class LernitoAnswerKeyStore
         }
         $ids = array_keys($ids);
 
-        $choicesCountById = $this->loadChoicesCounts($ids);
+        $choicesCountById = $this->loadChoicesCounts($ids, $throwOnError);
+        $now = gmdate('Y-m-d H:i:s');
 
         $stmt = $this->db->prepare(
-            'UPDATE lernito_questions
-             SET answer_key_json = :key_json, answer_synced_at = NOW()
-             WHERE lernito_id = :lernito_id AND answer_synced_at IS NULL'
+            $overwrite
+                ? 'UPDATE lernito_questions
+                   SET answer_key_json = :key_json,
+                       answer_html = :answer_html,
+                       answer_synced_at = :now
+                   WHERE lernito_id = :lernito_id'
+                : 'UPDATE lernito_questions
+                   SET answer_key_json = :key_json,
+                       answer_html = :answer_html,
+                       answer_synced_at = :now
+                   WHERE lernito_id = :lernito_id AND answer_synced_at IS NULL'
         );
+
+        $backfillHtmlStmt = $overwrite
+            ? null
+            : $this->db->prepare(
+                'UPDATE lernito_questions
+                 SET answer_html = :answer_html
+                 WHERE lernito_id = :lernito_id
+                   AND answer_synced_at IS NOT NULL
+                   AND answer_html IS NULL'
+            );
 
         $written = [];
         foreach ($answerDocs as $doc) {
@@ -70,6 +89,7 @@ final class LernitoAnswerKeyStore
 
             $topChoices = $choicesCountById[$lernitoId];
             $topAnswer = self::normalizeLernitoAnswer($doc['answerKey'] ?? null, $topChoices);
+            $topAnswerHtml = self::sanitizeOptionalHtml($doc['answer'] ?? null);
 
             $subKeys = [];
             $subQuestions = is_array($doc['subQuestions'] ?? null) ? $doc['subQuestions'] : [];
@@ -81,6 +101,7 @@ final class LernitoAnswerKeyStore
                         $sqChoices
                     ),
                     'choice_count' => $sqChoices,
+                    'answer_html'  => is_array($sq) ? self::sanitizeOptionalHtml($sq['answer'] ?? null) : null,
                 ];
             }
 
@@ -93,16 +114,38 @@ final class LernitoAnswerKeyStore
             }
 
             try {
-                $stmt->execute([':key_json' => $keyJson, ':lernito_id' => $lernitoId]);
+                $stmt->execute([
+                    ':key_json'    => $keyJson,
+                    ':answer_html' => $topAnswerHtml,
+                    ':now'         => $now,
+                    ':lernito_id'  => $lernitoId,
+                ]);
+                if ($overwrite || $stmt->rowCount() > 0) {
+                    $written[$lernitoId] = $keyJson;
+                } elseif ($backfillHtmlStmt !== null && $topAnswerHtml !== null) {
+                    $backfillHtmlStmt->execute([
+                        ':answer_html' => $topAnswerHtml,
+                        ':lernito_id'  => $lernitoId,
+                    ]);
+                }
             } catch (Throwable $e) {
+                if ($throwOnError) {
+                    throw $e;
+                }
                 error_log('[LernitoAnswerKeyStore] persist failed for ' . $lernitoId . ': ' . $e->getMessage());
                 continue;
             }
-            if ($stmt->rowCount() > 0) {
-                $written[$lernitoId] = $keyJson;
-            }
         }
         return $written;
+    }
+
+    private static function sanitizeOptionalHtml(mixed $raw): ?string
+    {
+        if (!is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        $clean = trim(QuestionHtmlSanitizer::sanitizeHtml($raw));
+        return $clean !== '' ? $clean : null;
     }
 
     /**
@@ -153,7 +196,7 @@ final class LernitoAnswerKeyStore
      * @param array<int, string> $ids
      * @return array<string, int> lernito_id => top-level choices count
      */
-    private function loadChoicesCounts(array $ids): array
+    private function loadChoicesCounts(array $ids, bool $throwOnError = false): array
     {
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $stmt = $this->db->prepare(
@@ -162,6 +205,9 @@ final class LernitoAnswerKeyStore
         try {
             $stmt->execute($ids);
         } catch (Throwable $e) {
+            if ($throwOnError) {
+                throw $e;
+            }
             error_log('[LernitoAnswerKeyStore] choices lookup failed: ' . $e->getMessage());
             return [];
         }

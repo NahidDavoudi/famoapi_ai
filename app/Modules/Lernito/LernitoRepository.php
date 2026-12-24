@@ -32,11 +32,17 @@ final class LernitoRepository
 
     /**
      * Upsert a shelf and transactionally replace its lernito_shelf_questions links ONLY
-     * when the shelf is new, its `records_hash` changed, or `$forceLinks` is true.
+     * when the shelf is new or unfetched (`fetched_at IS NULL`) and its `records_hash`
+     * changed (or `$forceLinks` is true).
+     *
+     * Already-fetched shelves (`fetched_at IS NOT NULL`) NEVER have their local
+     * `records_hash` or `lernito_shelf_questions` altered by bulk shelf-list sync;
+     * remote hash changes are only noted in `remote_records_hash` until an explicit
+     * admin refresh runs.
      *
      * @param array<string, mixed> $shelfRow
      * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}> $records
-     * @return array{shelf_id: int, is_new: bool, records_changed: bool}
+     * @return array{shelf_id: int, is_new: bool, records_changed: bool, remote_records_changed?: bool}
      */
     public function upsertShelfWithRecords(array $shelfRow, array $records, bool $forceLinks = false): array
     {
@@ -51,7 +57,15 @@ final class LernitoRepository
         $isNew = ($existing === false);
         $oldHash = is_array($existing) ? ($existing['records_hash'] ?? null) : null;
         $newHash = $shelfRow['records_hash'] ?? null;
-        $recordsChanged = $isNew || $forceLinks || ($oldHash !== $newHash);
+
+        $isFetched = false;
+        if (!$isNew) {
+            $isFetched = $this->isShelfFetched((int) $existing['id']);
+        }
+
+        $hasRemoteHashCol = $this->hasColumn('lernito_shelves', 'remote_records_hash');
+        $recordsChanged = !$isFetched && ($isNew || $forceLinks || ($oldHash !== $newHash));
+        $remoteChanged = $isFetched && ($oldHash !== $newHash);
 
         $startedTx = !$this->db->inTransaction();
         if ($startedTx) {
@@ -60,15 +74,11 @@ final class LernitoRepository
 
         try {
             if ($isNew) {
-                $insertStmt = $this->db->prepare(
-                    'INSERT INTO lernito_shelves
-                        (lernito_id, account, name, color, creator_id, record_count, records_hash,
-                         is_active, missing_since, lernito_created_at, lernito_modified_at, last_synced_at)
-                     VALUES
-                        (:lernito_id, :account, :name, :color, :creator_id, :record_count, :records_hash,
-                         1, NULL, :lernito_created_at, :lernito_modified_at, :last_synced_at)'
-                );
-                $insertStmt->execute([
+                $cols = 'lernito_id, account, name, color, creator_id, record_count, records_hash,
+                         is_active, missing_since, lernito_created_at, lernito_modified_at, last_synced_at';
+                $vals = ':lernito_id, :account, :name, :color, :creator_id, :record_count, :records_hash,
+                         1, NULL, :lernito_created_at, :lernito_modified_at, :last_synced_at';
+                $params = [
                     ':lernito_id'          => $shelfRow['lernito_id'],
                     ':account'             => $shelfRow['account'],
                     ':name'                => $shelfRow['name'],
@@ -79,63 +89,81 @@ final class LernitoRepository
                     ':lernito_created_at'  => $shelfRow['lernito_created_at'],
                     ':lernito_modified_at' => $shelfRow['lernito_modified_at'],
                     ':last_synced_at'      => $now,
-                ]);
+                ];
+                if ($hasRemoteHashCol) {
+                    $cols .= ', remote_records_hash';
+                    $vals .= ', NULL';
+                }
+                $insertStmt = $this->db->prepare("INSERT INTO lernito_shelves ({$cols}) VALUES ({$vals})");
+                $insertStmt->execute($params);
                 $shelfId = (int) $this->db->lastInsertId();
             } else {
                 $shelfId = (int) $existing['id'];
-                $updateStmt = $this->db->prepare(
-                    'UPDATE lernito_shelves
-                     SET account = :account,
-                         name = :name,
-                         color = :color,
-                         creator_id = :creator_id,
-                         record_count = :record_count,
-                         records_hash = :records_hash,
-                         is_active = 1,
-                         missing_since = NULL,
-                         lernito_created_at = :lernito_created_at,
-                         lernito_modified_at = :lernito_modified_at,
-                         last_synced_at = :last_synced_at
-                     WHERE id = :id'
-                );
-                $updateStmt->execute([
-                    ':account'             => $shelfRow['account'],
-                    ':name'                => $shelfRow['name'],
-                    ':color'               => $shelfRow['color'],
-                    ':creator_id'          => $shelfRow['creator_id'],
-                    ':record_count'        => (int) $shelfRow['record_count'],
-                    ':records_hash'        => $newHash,
-                    ':lernito_created_at'  => $shelfRow['lernito_created_at'],
-                    ':lernito_modified_at' => $shelfRow['lernito_modified_at'],
-                    ':last_synced_at'      => $now,
-                    ':id'                  => $shelfId,
-                ]);
+                if ($isFetched) {
+                    $remoteSet = $hasRemoteHashCol ? ', remote_records_hash = :remote_records_hash' : '';
+                    $updateStmt = $this->db->prepare(
+                        "UPDATE lernito_shelves
+                         SET account = :account,
+                             name = :name,
+                             color = :color,
+                             creator_id = :creator_id,
+                             is_active = 1,
+                             missing_since = NULL,
+                             lernito_created_at = :lernito_created_at,
+                             lernito_modified_at = :lernito_modified_at,
+                             last_synced_at = :last_synced_at
+                             {$remoteSet}
+                         WHERE id = :id"
+                    );
+                    $params = [
+                        ':account'             => $shelfRow['account'],
+                        ':name'                => $shelfRow['name'],
+                        ':color'               => $shelfRow['color'],
+                        ':creator_id'          => $shelfRow['creator_id'],
+                        ':lernito_created_at'  => $shelfRow['lernito_created_at'],
+                        ':lernito_modified_at' => $shelfRow['lernito_modified_at'],
+                        ':last_synced_at'      => $now,
+                        ':id'                  => $shelfId,
+                    ];
+                    if ($hasRemoteHashCol) {
+                        $params[':remote_records_hash'] = $remoteChanged ? $newHash : null;
+                    }
+                    $updateStmt->execute($params);
+                } else {
+                    $remoteSet = $hasRemoteHashCol ? ', remote_records_hash = NULL' : '';
+                    $updateStmt = $this->db->prepare(
+                        "UPDATE lernito_shelves
+                         SET account = :account,
+                             name = :name,
+                             color = :color,
+                             creator_id = :creator_id,
+                             record_count = :record_count,
+                             records_hash = :records_hash,
+                             is_active = 1,
+                             missing_since = NULL,
+                             lernito_created_at = :lernito_created_at,
+                             lernito_modified_at = :lernito_modified_at,
+                             last_synced_at = :last_synced_at
+                             {$remoteSet}
+                         WHERE id = :id"
+                    );
+                    $updateStmt->execute([
+                        ':account'             => $shelfRow['account'],
+                        ':name'                => $shelfRow['name'],
+                        ':color'               => $shelfRow['color'],
+                        ':creator_id'          => $shelfRow['creator_id'],
+                        ':record_count'        => (int) $shelfRow['record_count'],
+                        ':records_hash'        => $newHash,
+                        ':lernito_created_at'  => $shelfRow['lernito_created_at'],
+                        ':lernito_modified_at' => $shelfRow['lernito_modified_at'],
+                        ':last_synced_at'      => $now,
+                        ':id'                  => $shelfId,
+                    ]);
+                }
             }
 
             if ($recordsChanged) {
-                $delStmt = $this->db->prepare('DELETE FROM lernito_shelf_questions WHERE shelf_id = :shelf_id');
-                $delStmt->execute([':shelf_id' => $shelfId]);
-
-                if ($records !== []) {
-                    $linkStmt = $this->db->prepare(
-                        'INSERT INTO lernito_shelf_questions
-                            (shelf_id, question_lernito_id, position, doc_type, sub_parts_json)
-                         VALUES
-                            (:shelf_id, :question_lernito_id, :position, :doc_type, :sub_parts_json)'
-                    );
-                    foreach ($records as $rec) {
-                        $subPartsJson = $rec['sub_parts'] !== null
-                            ? json_encode($rec['sub_parts'], JSON_UNESCAPED_UNICODE)
-                            : null;
-                        $linkStmt->execute([
-                            ':shelf_id'            => $shelfId,
-                            ':question_lernito_id' => $rec['question_lernito_id'],
-                            ':position'            => (int) $rec['position'],
-                            ':doc_type'            => $rec['doc_type'],
-                            ':sub_parts_json'      => $subPartsJson,
-                        ]);
-                    }
-                }
+                $this->replaceShelfQuestionLinks($shelfId, $records);
             }
 
             if ($startedTx) {
@@ -145,15 +173,98 @@ final class LernitoRepository
             ExamSessionRepository::invalidateShelfCatalogCache();
 
             return [
-                'shelf_id'        => $shelfId,
-                'is_new'          => $isNew,
-                'records_changed' => $recordsChanged,
+                'shelf_id'               => $shelfId,
+                'is_new'                 => $isNew,
+                'records_changed'        => $recordsChanged,
+                'remote_records_changed' => $remoteChanged,
             ];
         } catch (Throwable $e) {
             if ($startedTx && $this->db->inTransaction()) {
                 $this->db->rollBack();
             }
             throw $e;
+        }
+    }
+
+    private function isShelfFetched(int $shelfId): bool
+    {
+        try {
+            if (!$this->hasColumn('lernito_shelf_content', 'fetched_at')) {
+                return false;
+            }
+            $stmt = $this->db->prepare(
+                'SELECT fetched_at FROM lernito_shelf_content WHERE shelf_id = :shelf_id LIMIT 1'
+            );
+            $stmt->execute([':shelf_id' => $shelfId]);
+            $val = $stmt->fetchColumn();
+            return $val !== false && $val !== null && $val !== '';
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}> $records
+     */
+    private function replaceShelfQuestionLinks(int $shelfId, array $records): void
+    {
+        $delStmt = $this->db->prepare('DELETE FROM lernito_shelf_questions WHERE shelf_id = :shelf_id');
+        $delStmt->execute([':shelf_id' => $shelfId]);
+
+        if ($records === []) {
+            return;
+        }
+
+        $linkStmt = $this->db->prepare(
+            'INSERT INTO lernito_shelf_questions
+                (shelf_id, question_lernito_id, position, doc_type, sub_parts_json)
+             VALUES
+                (:shelf_id, :question_lernito_id, :position, :doc_type, :sub_parts_json)'
+        );
+        foreach ($records as $rec) {
+            $subPartsJson = $rec['sub_parts'] !== null
+                ? json_encode($rec['sub_parts'], JSON_UNESCAPED_UNICODE)
+                : null;
+            $linkStmt->execute([
+                ':shelf_id'            => $shelfId,
+                ':question_lernito_id' => $rec['question_lernito_id'],
+                ':position'            => (int) $rec['position'],
+                ':doc_type'            => $rec['doc_type'],
+                ':sub_parts_json'      => $subPartsJson,
+            ]);
+        }
+    }
+
+    /** @var array<string, bool> */
+    private array $columnCache = [];
+
+    private function hasColumn(string $table, string $column): bool
+    {
+        $key = $table . '.' . $column;
+        if (array_key_exists($key, $this->columnCache)) {
+            return $this->columnCache[$key];
+        }
+        try {
+            $driver = strtolower((string) $this->db->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $stmt = $this->db->query("PRAGMA table_info({$table})");
+                $cols = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                foreach ($cols as $col) {
+                    if (($col['name'] ?? '') === $column) {
+                        return $this->columnCache[$key] = true;
+                    }
+                }
+                return $this->columnCache[$key] = false;
+            }
+            $stmt = $this->db->prepare(
+                'SELECT 1 FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :tbl AND COLUMN_NAME = :col
+                 LIMIT 1'
+            );
+            $stmt->execute([':tbl' => $table, ':col' => $column]);
+            return $this->columnCache[$key] = (bool) $stmt->fetchColumn();
+        } catch (Throwable) {
+            return $this->columnCache[$key] = false;
         }
     }
 
@@ -310,7 +421,7 @@ final class LernitoRepository
      * @param array<int, array<string, mixed>> $parts
      * @return int question_id
      */
-    public function upsertQuestionWithParts(array $questionRow, array $parts): int
+    public function upsertQuestionWithParts(array $questionRow, array $parts, bool $warmRedis = true): int
     {
         $now = gmdate('Y-m-d H:i:s');
 
@@ -474,11 +585,13 @@ final class LernitoRepository
                 $this->db->commit();
             }
 
-            // Mark this question as present-and-committed in the Redis ready set
-            // (fast pre-filter for lazy shelf preparation). MySQL stays the
-            // source of truth; if Redis is down this call is a no-op and the
-            // caller falls back to a batched MySQL existence check.
-            RedisClient::sAdd(self::QUESTIONS_READY_SET, (string) $questionRow['lernito_id']);
+            if ($warmRedis) {
+                // Mark this question as present-and-committed in the Redis ready set
+                // (fast pre-filter for lazy shelf preparation). MySQL stays the
+                // source of truth; if Redis is down this call is a no-op and the
+                // caller falls back to a batched MySQL existence check.
+                RedisClient::sAdd(self::QUESTIONS_READY_SET, (string) $questionRow['lernito_id']);
+            }
 
             return $questionId;
         } catch (Throwable $e) {
@@ -826,10 +939,240 @@ final class LernitoRepository
     }
 
     /**
+     * Acquire an atomic DB lock on `lernito_shelf_content` for one shelf fetch.
+     * Returns the unique lock token on success, or null if another worker holds
+     * an unexpired lock (fail-closed).
+     */
+    public function acquireShelfFetchLock(int $shelfId, int $ttlSeconds = 300): ?string
+    {
+        $driver = strtolower((string) $this->db->getAttribute(PDO::ATTR_DRIVER_NAME));
+        $insertSql = $driver === 'sqlite'
+            ? 'INSERT OR IGNORE INTO lernito_shelf_content (shelf_id) VALUES (:shelf_id)'
+            : 'INSERT IGNORE INTO lernito_shelf_content (shelf_id) VALUES (:shelf_id)';
+        $this->db->prepare($insertSql)->execute([':shelf_id' => $shelfId]);
+
+        $token = 'shelf_' . bin2hex(random_bytes(16));
+        $now = gmdate('Y-m-d H:i:s');
+        $staleBefore = gmdate('Y-m-d H:i:s', time() - max(30, $ttlSeconds));
+
+        $stmt = $this->db->prepare(
+            'UPDATE lernito_shelf_content
+             SET fetch_locked_at = :now,
+                 fetch_lock_token = :token
+             WHERE shelf_id = :shelf_id
+               AND (fetch_locked_at IS NULL OR fetch_locked_at < :stale_before)'
+        );
+        $stmt->execute([
+            ':now'          => $now,
+            ':token'        => $token,
+            ':shelf_id'     => $shelfId,
+            ':stale_before' => $staleBefore,
+        ]);
+
+        return $stmt->rowCount() === 1 ? $token : null;
+    }
+
+    /**
+     * Release the DB shelf fetch lock only if still owned by `$lockToken`.
+     */
+    public function releaseShelfFetchLock(int $shelfId, string $lockToken): void
+    {
+        $stmt = $this->db->prepare(
+            'UPDATE lernito_shelf_content
+             SET fetch_locked_at = NULL,
+                 fetch_lock_token = NULL
+             WHERE shelf_id = :shelf_id
+               AND fetch_lock_token = :lock_token'
+        );
+        $stmt->execute([
+            ':shelf_id'   => $shelfId,
+            ':lock_token' => $lockToken,
+        ]);
+    }
+
+    /**
+     * Record a shelf fetch failure without altering cached shelf content, and release the lock.
+     */
+    public function recordShelfFetchFailure(int $shelfId, string $lockToken, string $errorMessage): void
+    {
+        $stmt = $this->db->prepare(
+            'UPDATE lernito_shelf_content
+             SET last_error = :last_error,
+                 fetch_locked_at = NULL,
+                 fetch_lock_token = NULL
+             WHERE shelf_id = :shelf_id
+               AND fetch_lock_token = :lock_token'
+        );
+        $stmt->execute([
+            ':last_error' => mb_substr(trim($errorMessage), 0, 2000, 'UTF-8'),
+            ':shelf_id'   => $shelfId,
+            ':lock_token' => $lockToken,
+        ]);
+    }
+
+    /**
+     * Persist a completely staged & validated shelf fetch (optional shelf/link update on
+     * explicit refresh, all newly fetched questions + parts, answer keys + explanations,
+     * and the `lernito_shelf_content` completion status) in a SINGLE DB transaction,
+     * clearing the lock on commit.
+     *
+     * @param array<string, mixed>|null $updatedShelfRow
+     * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}>|null $updatedShelfRecords
+     * @param array<int, array{question: array<string, mixed>, parts: array<int, array<string, mixed>>}> $normalizedQuestions
+     * @param array<int, array<string, mixed>> $answerDocs
+     * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}> $effectiveRecords
+     * @param array<int, string> $shelfQuestionIds
+     */
+    public function commitPreparedShelfFetch(
+        int $shelfId,
+        string $lockToken,
+        ?array $updatedShelfRow,
+        ?array $updatedShelfRecords,
+        array $normalizedQuestions,
+        array $answerDocs,
+        bool $overwriteAnswers,
+        array $effectiveRecords,
+        array $shelfQuestionIds,
+        ?string $recordsHash
+    ): void {
+        $now = gmdate('Y-m-d H:i:s');
+        $driver = strtolower((string) $this->db->getAttribute(PDO::ATTR_DRIVER_NAME));
+
+        $startedTx = !$this->db->inTransaction();
+        if ($startedTx) {
+            $this->db->beginTransaction();
+        }
+
+        try {
+            $lockQuery = $driver === 'mysql'
+                ? 'SELECT fetch_lock_token FROM lernito_shelf_content WHERE shelf_id = :shelf_id FOR UPDATE'
+                : 'SELECT fetch_lock_token FROM lernito_shelf_content WHERE shelf_id = :shelf_id';
+            $lockStmt = $this->db->prepare($lockQuery);
+            $lockStmt->execute([':shelf_id' => $shelfId]);
+            $currentToken = $lockStmt->fetchColumn();
+            if ($currentToken !== $lockToken) {
+                throw new \RuntimeException('قفل آماده‌سازی شلف پیش از ثبت تراکنش منقضی یا آزاد شده است.');
+            }
+
+            if ($updatedShelfRow !== null && $updatedShelfRecords !== null) {
+                $hasRemoteHashCol = $this->hasColumn('lernito_shelves', 'remote_records_hash');
+                $remoteSet = $hasRemoteHashCol ? ', remote_records_hash = NULL' : '';
+                $updShelf = $this->db->prepare(
+                    "UPDATE lernito_shelves
+                     SET account = :account,
+                         name = :name,
+                         color = :color,
+                         creator_id = :creator_id,
+                         record_count = :record_count,
+                         records_hash = :records_hash,
+                         is_active = 1,
+                         missing_since = NULL,
+                         lernito_created_at = :lernito_created_at,
+                         lernito_modified_at = :lernito_modified_at,
+                         last_synced_at = :last_synced_at
+                         {$remoteSet}
+                     WHERE id = :id"
+                );
+                $updShelf->execute([
+                    ':account'             => $updatedShelfRow['account'],
+                    ':name'                => $updatedShelfRow['name'],
+                    ':color'               => $updatedShelfRow['color'],
+                    ':creator_id'          => $updatedShelfRow['creator_id'],
+                    ':record_count'        => (int) $updatedShelfRow['record_count'],
+                    ':records_hash'        => $recordsHash,
+                    ':lernito_created_at'  => $updatedShelfRow['lernito_created_at'],
+                    ':lernito_modified_at' => $updatedShelfRow['lernito_modified_at'],
+                    ':last_synced_at'      => $now,
+                    ':id'                  => $shelfId,
+                ]);
+                $this->replaceShelfQuestionLinks($shelfId, $updatedShelfRecords);
+            }
+
+            foreach ($normalizedQuestions as $normQ) {
+                $this->upsertQuestionWithParts($normQ['question'], $normQ['parts'], false);
+            }
+
+            if ($answerDocs !== []) {
+                (new LernitoAnswerKeyStore($this->db))->persist($answerDocs, $overwriteAnswers, true);
+            }
+
+            $keyCount = $this->countSyncedAnswerKeys($shelfQuestionIds);
+            $effectiveCount = $this->computeEffectiveQuestionCount($effectiveRecords, $shelfQuestionIds);
+
+            $updStatus = $this->db->prepare(
+                'UPDATE lernito_shelf_content
+                 SET records_hash = :records_hash,
+                     fetched_at = :fetched_at,
+                     questions_ready_at = :questions_ready_at,
+                     answers_synced_at = :answers_synced_at,
+                     question_count = :question_count,
+                     effective_question_count = :effective_question_count,
+                     answer_key_count = :answer_key_count,
+                     missing_question_count = 0,
+                     last_error = NULL,
+                     fetch_locked_at = NULL,
+                     fetch_lock_token = NULL
+                 WHERE shelf_id = :shelf_id
+                   AND fetch_lock_token = :lock_token'
+            );
+            $updStatus->execute([
+                ':records_hash'             => $recordsHash,
+                ':fetched_at'               => $now,
+                ':questions_ready_at'       => $now,
+                ':answers_synced_at'        => $now,
+                ':question_count'           => count($shelfQuestionIds),
+                ':effective_question_count' => $effectiveCount,
+                ':answer_key_count'         => $keyCount,
+                ':shelf_id'                 => $shelfId,
+                ':lock_token'               => $lockToken,
+            ]);
+            if ($updStatus->rowCount() !== 1) {
+                throw new \RuntimeException('به‌روزرسانی وضعیت شلف تحت قفل ناموفق بود.');
+            }
+
+            if ($startedTx) {
+                $this->db->commit();
+            }
+        } catch (Throwable $e) {
+            if ($startedTx && $this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+
+        ExamSessionRepository::invalidateShelfCatalogCache();
+        if ($shelfQuestionIds !== []) {
+            $this->warmQuestionsReadySet($shelfQuestionIds);
+        }
+    }
+
+    /**
+     * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}> $records
+     * @param array<int, string> $ids
+     */
+    private function computeEffectiveQuestionCount(array $records, array $ids): int
+    {
+        if ($records === [] || $ids === []) {
+            return 0;
+        }
+        $questionRows = $this->findQuestionsByLernitoIds($ids);
+        $partsMap = $this->loadQuestionPartsMap($ids);
+        $questionMap = [];
+        foreach ($questionRows as $qid => $row) {
+            $questionMap[$qid] = $row;
+            $questionMap[$qid]['is_multipart'] = $partsMap[$qid]['is_multipart'] ?? ((int) $row['is_multipart'] === 1);
+            $questionMap[$qid]['parts'] = $partsMap[$qid]['parts'] ?? [];
+        }
+        $effective = EffectiveQuestionUnits::effectiveUnits($records, $questionMap);
+        return count($effective['units']);
+    }
+
+    /**
      * Insert-or-update the per-shelf content cache status row.
      *
      * @param array{
      *   records_hash?: ?string,
+     *   fetched_at?: ?string,
      *   questions_ready_at?: ?string,
      *   answers_synced_at?: ?string,
      *   question_count?: int,
@@ -841,6 +1184,45 @@ final class LernitoRepository
      */
     public function upsertShelfContent(int $shelfId, array $fields): void
     {
+        $hasFetchedAt = $this->hasColumn('lernito_shelf_content', 'fetched_at');
+        $effectiveCount = ($fields['effective_question_count'] ?? null) !== null
+            ? (int) $fields['effective_question_count']
+            : null;
+
+        if ($hasFetchedAt) {
+            $stmt = $this->db->prepare(
+                'INSERT INTO lernito_shelf_content
+                    (shelf_id, records_hash, fetched_at, questions_ready_at, answers_synced_at,
+                     question_count, answer_key_count, missing_question_count, effective_question_count, last_error)
+                 VALUES
+                    (:shelf_id, :records_hash, :fetched_at, :questions_ready_at, :answers_synced_at,
+                     :question_count, :answer_key_count, :missing_question_count, :effective_question_count, :last_error)
+                 ON DUPLICATE KEY UPDATE
+                    records_hash = VALUES(records_hash),
+                    fetched_at = VALUES(fetched_at),
+                    questions_ready_at = VALUES(questions_ready_at),
+                    answers_synced_at = VALUES(answers_synced_at),
+                    question_count = VALUES(question_count),
+                    answer_key_count = VALUES(answer_key_count),
+                    missing_question_count = VALUES(missing_question_count),
+                    effective_question_count = VALUES(effective_question_count),
+                    last_error = VALUES(last_error)'
+            );
+            $stmt->execute([
+                ':shelf_id'                 => $shelfId,
+                ':records_hash'             => $fields['records_hash'] ?? null,
+                ':fetched_at'               => $fields['fetched_at'] ?? null,
+                ':questions_ready_at'       => $fields['questions_ready_at'] ?? null,
+                ':answers_synced_at'        => $fields['answers_synced_at'] ?? null,
+                ':question_count'           => (int) ($fields['question_count'] ?? 0),
+                ':answer_key_count'         => (int) ($fields['answer_key_count'] ?? 0),
+                ':missing_question_count'   => (int) ($fields['missing_question_count'] ?? 0),
+                ':effective_question_count' => $effectiveCount,
+                ':last_error'               => $fields['last_error'] ?? null,
+            ]);
+            return;
+        }
+
         $stmt = $this->db->prepare(
             'INSERT INTO lernito_shelf_content
                 (shelf_id, records_hash, questions_ready_at, answers_synced_at,
@@ -866,7 +1248,7 @@ final class LernitoRepository
             ':question_count'           => (int) ($fields['question_count'] ?? 0),
             ':answer_key_count'         => (int) ($fields['answer_key_count'] ?? 0),
             ':missing_question_count'   => (int) ($fields['missing_question_count'] ?? 0),
-            ':effective_question_count' => $fields['effective_question_count'] !== null ? (int) $fields['effective_question_count'] : null,
+            ':effective_question_count' => $effectiveCount,
             ':last_error'               => $fields['last_error'] ?? null,
         ]);
     }

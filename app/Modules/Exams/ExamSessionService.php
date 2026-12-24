@@ -9,13 +9,15 @@ use App\Core\Pagination;
 use App\Modules\Curriculum\CurriculumRepository;
 use App\Modules\Lernito\EffectiveQuestionUnits;
 use App\Modules\Lernito\ExamTopicCounter;
+use App\Modules\Lernito\LernitoAnswerKeyStore;
 use App\Modules\Lernito\LernitoRepository;
+use App\Modules\Lernito\LernitoShelfContentService;
 use App\Modules\Lernito\LernitoSyncService;
 
 /**
  * Orchestrates Exam Sessions (Phase 2):
  *   - Assigning Lernito shelves to students
- *   - Creating an exam session with on-demand `ensureQuestions()` (short timeout, never blocks form)
+ *   - Creating an exam session using the DB-locked atomic `LernitoShelfContentService` path
  *   - Computing Mode 1 defaults: 1 row per lesson (`subject_id`) + array of `curriculum_nodes` topic IDs
  *     up to `subtopic` (`subject0`) depth (never descending to `detail`/`subject1`)
  *   - Allowing unrestricted manual admin overrides (`is_manual = 1`) and safe recalculation (`is_manual = 0`)
@@ -27,19 +29,29 @@ final class ExamSessionService
     private CurriculumRepository $curriculumRepo;
     private LernitoSyncService $syncService;
     private SubjectRollupResolver $rollupResolver;
+    private LernitoShelfContentService $shelfContentService;
 
     public function __construct(
         ?ExamSessionRepository $sessionRepo = null,
         ?LernitoRepository $lernitoRepo = null,
         ?CurriculumRepository $curriculumRepo = null,
         ?LernitoSyncService $syncService = null,
-        ?SubjectRollupResolver $rollupResolver = null
+        ?SubjectRollupResolver $rollupResolver = null,
+        ?LernitoShelfContentService $shelfContentService = null
     ) {
         $this->sessionRepo = $sessionRepo ?? new ExamSessionRepository();
         $this->lernitoRepo = $lernitoRepo ?? new LernitoRepository();
         $this->curriculumRepo = $curriculumRepo ?? new CurriculumRepository();
         $this->syncService = $syncService ?? new LernitoSyncService(repository: $this->lernitoRepo);
         $this->rollupResolver = $rollupResolver ?? new SubjectRollupResolver($this->curriculumRepo);
+        $this->shelfContentService = $shelfContentService ?? new LernitoShelfContentService(
+            repository: $this->lernitoRepo,
+            syncService: $this->syncService,
+            keyStore: new LernitoAnswerKeyStore($this->lernitoRepo->getPdo()),
+            answersClient: $this->syncService->getClient(),
+            client: $this->syncService->getClient(),
+            config: $this->syncService->getConfig()
+        );
     }
 
     /**
@@ -132,13 +144,18 @@ final class ExamSessionService
             throw new ApiException('شلف لرنیتو یافت نشد', 404, 'NOT_FOUND');
         }
 
-        // Keep panel-owned assignment in sync automatically when selecting a shelf for a student
-        $this->sessionRepo->assignStudentShelf($studentId, $shelfId, $actorUserId);
-
         $existing = $this->sessionRepo->findSessionByUniqueKey($studentId, $shelfId, $examDate);
         if ($existing !== null) {
+            $this->sessionRepo->assignStudentShelf($studentId, $shelfId, $actorUserId);
             return $this->buildSessionResponse($existing, false);
         }
+
+        // Prepare shelf content atomically (questions + answers) under DB lock, failing closed on error.
+        $prepared = $this->shelfContentService->prepare($shelfId);
+
+        // Keep panel-owned assignment in sync automatically when selecting a shelf for a student
+        // (never resets release times on re-assign).
+        $this->sessionRepo->assignStudentShelf($studentId, $shelfId, $actorUserId);
 
         $loaded = $this->lernitoRepo->loadShelfForCounting($shelfId);
         $records = $loaded['records'];
@@ -147,16 +164,20 @@ final class ExamSessionService
             $records
         )));
 
-        // Non-blocking on-demand fetch (~15s timeout): NEVER throws to lock the form!
-        $ensureRes = $this->syncService->ensureQuestions($questionIds, (string) $shelf['account']);
+        $ensureRes = [
+            'incomplete'         => false,
+            'requested_uncached' => (int) ($prepared['fetched_this_call']['questions'] ?? 0),
+            'fetched'            => (int) ($prepared['fetched_this_call']['questions'] ?? 0),
+            'missing_ids'        => [],
+            'error'              => null,
+        ];
 
-        // Reload parts map after ensureQuestions populated any newly fetched questions
         $partsMap = $this->lernitoRepo->loadQuestionPartsMap($questionIds);
         $studentMeta = $this->sessionRepo->findStudentFieldAndGrade($studentId);
         $computed = $this->computeMode1Suggestions(
             $records,
             $partsMap,
-            $ensureRes['error'],
+            null,
             $studentMeta['field'] ?? null,
             $studentMeta['grade'] ?? null
         );
@@ -338,13 +359,26 @@ final class ExamSessionService
             $snapshotRecords
         )));
 
-        $ensureRes = $this->syncService->ensureQuestions($questionIds, (string) $session['shelf_account_snapshot']);
+        $uncached = $this->lernitoRepo->findUncachedQuestionIds($questionIds);
+        $fetchedCount = 0;
+        if ($uncached !== []) {
+            $prepared = $this->shelfContentService->prepare((int) $session['shelf_id']);
+            $fetchedCount = (int) ($prepared['fetched_this_call']['questions'] ?? 0);
+        }
+        $ensureRes = [
+            'incomplete'         => false,
+            'requested_uncached' => count($uncached),
+            'fetched'            => $fetchedCount,
+            'missing_ids'        => [],
+            'error'              => null,
+        ];
+
         $partsMap = $this->lernitoRepo->loadQuestionPartsMap($questionIds);
         $studentMeta = $this->sessionRepo->findStudentFieldAndGrade((int) $session['student_id']);
         $computed = $this->computeMode1Suggestions(
             $snapshotRecords,
             $partsMap,
-            $ensureRes['error'],
+            null,
             $studentMeta['field'] ?? null,
             $studentMeta['grade'] ?? null
         );

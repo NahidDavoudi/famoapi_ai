@@ -62,21 +62,22 @@ function parseLernitoSyncArgs(array $argv): array
 function printLernitoSyncUsage(): void
 {
     $usage = <<<'TEXT'
-FAMO Lernito Question Bank Sync Runner (scripts/lernito_sync.php)
+FAMO Lernito Shelf-List Sync Runner (scripts/lernito_sync.php)
+
+Note: Daily, monthly, and admin bulk jobs sync the shelf LIST only (never fetching
+questions or answers in bulk). Question and answer content is fetched atomically
+per shelf via the DB-locked shelf content service.
 
 Usage:
   php scripts/lernito_sync.php --account=motevasete1 [options]
-  php scripts/lernito_sync.php --account=motevasete1 --refresh-versions [--days=60]
+  php scripts/lernito_sync.php --account=motevasete1 --refresh-versions
 
 Options:
   --account=NAME         Account identifier (e.g. motevasete1 or motevasete2).
                          REQUIRED and MUST be a single account when LERNITO_SEND_ACCOUNT_PARAM=false.
                          When LERNITO_SEND_ACCOUNT_PARAM=true, omit or pass --account=all for all accounts.
-  --max-questions=N      Max missing/refresh questions to fetch per account (default: 500 sync / 2000 refresh).
-  --force-links          Rebuild lernito_shelf_questions even if records_hash has not changed.
-  --retry-missing        Include missing questions past cooldown / max attempts (manual override).
-  --refresh-versions     Run monthly 60-day version refresh job instead of shelf sync.
-  --days=N               Lookback window in days for --refresh-versions (default: 60).
+  --force-links          Rebuild lernito_shelf_questions for unfetched shelves even if records_hash is unchanged.
+  --refresh-versions     Monthly job mode (restricted to shelf-list-only sync).
   --job-id=ID            Internal: job ID passed by async API trigger.
   --lock-token=TOKEN     Internal: pre-acquired Redis lock token passed by async API trigger.
   --triggered-by=ACTOR   Audit label (default: cli).
@@ -86,7 +87,7 @@ Options:
 Recommended Crontab:
   Daily sync (03:30 UTC):
     30 3 * * * php /path/to/famoapi_ai/scripts/lernito_sync.php --account=motevasete1 >> /path/to/storage/logs/lernito_sync.log 2>&1
-  Monthly version refresh (1st of month, 04:30 UTC):
+  Monthly sync (1st of month, 04:30 UTC):
     30 4 1 * * php /path/to/famoapi_ai/scripts/lernito_sync.php --account=motevasete1 --refresh-versions >> /path/to/storage/logs/lernito_sync.log 2>&1
 
 TEXT;

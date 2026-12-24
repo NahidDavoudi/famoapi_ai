@@ -153,26 +153,37 @@ final class LernitoShelfContentServiceTest extends TestCase
         $service->prepare(999999);
     }
 
-    public function testEmptyAnswerPayloadIsRecordedAsError(): void
+    public function testEmptyAnswerPayloadFailsClosedAndCommitsNothing(): void
     {
         $shelfId = $this->insertShelf('ltest_empty_shelf', 'hash_e');
         $this->insertShelfRecord($shelfId, 0, 'ltest_eq_00000001', null);
 
         $fake = new CountingFakeLernitoClient();
         $fake->questionsById['ltest_eq_00000001'] = $this->fakeQuestion('ltest_eq_00000001', 4);
-        // No answers for this shelf -> empty payload
+        // No answers for this shelf -> empty payload must fail closed & roll back staged questions
 
         $service = $this->makeService($fake);
-        $payload = $service->prepare($shelfId);
+        try {
+            $service->prepare($shelfId);
+            $this->fail('Expected ApiException on empty answer payload');
+        } catch (\App\Core\ApiException $e) {
+            $this->assertSame(502, $e->getHttpStatus());
+            $this->assertSame('SHELF_ANSWERS_EMPTY', $e->getErrorCode());
+        }
 
-        $this->assertSame(1, $fake->fetchAnswersCalls);
-        $this->assertNotNull($payload['answers_error'], 'empty answers must surface as an error');
-        $this->assertNull($payload['answers_synced_at'], 'answers_synced_at must stay NULL on empty payload');
-        $this->assertNotNull($payload['last_error']);
-        // But questions are ready — opening again must not re-fetch questions
-        $service->prepare($shelfId);
         $this->assertSame(1, $fake->fetchQuestionsCalls);
-        $this->assertSame(1, $fake->fetchAnswersCalls, 'failed answer sync is retried only via explicit refresh... or next prepare while unsynced');
+        $this->assertSame(1, $fake->fetchAnswersCalls);
+
+        // Staged question must NOT be committed; fetched_at & lock stay NULL; last_error recorded
+        $qCount = (int) $this->db->query("SELECT COUNT(*) FROM lernito_questions WHERE lernito_id = 'ltest_eq_00000001'")->fetchColumn();
+        $this->assertSame(0, $qCount);
+
+        $status = $this->repo->findShelfContent($shelfId);
+        $this->assertNotNull($status);
+        $this->assertNull($status['fetched_at']);
+        $this->assertNull($status['answers_synced_at']);
+        $this->assertNull($status['fetch_locked_at']);
+        $this->assertNotNull($status['last_error']);
     }
 
     public function testShelfPreviewCountsEffectiveSubQuestionUnitsInsteadOfParentRows(): void
@@ -313,7 +324,7 @@ final class LernitoShelfContentServiceTest extends TestCase
 
     private function applyMigrations(): void
     {
-        foreach (['017_question_bank.sql', '026_lernito_shelf_content.sql'] as $file) {
+        foreach (['017_question_bank.sql', '026_lernito_shelf_content.sql', '031_lernito_shelf_effective_count.sql', '034_lernito_shelf_content_atomic_fetch.sql'] as $file) {
             $sql = file_get_contents(dirname(__DIR__, 3) . '/database/migrations/' . $file);
             if (!is_string($sql) || trim($sql) === '') {
                 continue;
@@ -324,7 +335,14 @@ final class LernitoShelfContentServiceTest extends TestCase
                 if ($trimmed === '') {
                     continue;
                 }
-                $this->db->exec($trimmed);
+                try {
+                    $this->db->exec($trimmed);
+                } catch (\PDOException $e) {
+                    $code = (int) ($e->errorInfo[1] ?? 0);
+                    if (!in_array($code, [1060, 1061, 1022, 1826], true)) {
+                        throw $e;
+                    }
+                }
             }
         }
     }

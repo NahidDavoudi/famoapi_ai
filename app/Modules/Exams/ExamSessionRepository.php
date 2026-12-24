@@ -529,8 +529,12 @@ final class ExamSessionRepository
      */
     public function listStudentShelves(int $studentId): array
     {
+        $hasReleaseCols = $this->hasReleaseColumns();
+        $releaseSelect = $hasReleaseCols
+            ? ', ss.question_release_at, ss.answer_release_at'
+            : '';
         $stmt = $this->db->prepare(
-            'SELECT ss.id AS assignment_id, ss.student_id, ss.shelf_id, ss.notes, ss.assigned_at,
+            "SELECT ss.id AS assignment_id, ss.student_id, ss.shelf_id, ss.notes, ss.assigned_at{$releaseSelect},
                     s.lernito_id, s.account, s.name, s.color, s.record_count, s.is_active,
                     s.lernito_created_at, s.lernito_modified_at, s.last_synced_at,
                     COALESCE(c.question_count, 0) AS question_count,
@@ -539,12 +543,14 @@ final class ExamSessionRepository
              INNER JOIN lernito_shelves s ON s.id = ss.shelf_id
              LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
              WHERE ss.student_id = :student_id
-             ORDER BY s.lernito_created_at IS NULL ASC, s.lernito_created_at DESC, ss.assigned_at DESC, ss.id DESC'
+             ORDER BY s.lernito_created_at IS NULL ASC, s.lernito_created_at DESC, ss.assigned_at DESC, ss.id DESC"
         );
         $stmt->execute([':student_id' => $studentId]);
 
         return array_map(static function (array $r): array {
             $effectiveCount = $r['effective_question_count'] !== null ? (int) $r['effective_question_count'] : null;
+            $assignedAt = (string) $r['assigned_at'];
+            $defaultRelease = self::computeDefaultReleaseUtc($assignedAt);
             return [
                 'assignment_id'            => (int) $r['assignment_id'],
                 'student_id'               => (int) $r['student_id'],
@@ -558,7 +564,9 @@ final class ExamSessionRepository
                 'effective_question_count' => $effectiveCount,
                 'is_active'                => (int) $r['is_active'] === 1,
                 'notes'                    => $r['notes'],
-                'assigned_at'              => $r['assigned_at'],
+                'assigned_at'              => $assignedAt,
+                'question_release_at'      => $r['question_release_at'] ?? $defaultRelease,
+                'answer_release_at'        => $r['answer_release_at'] ?? $defaultRelease,
                 'lernito_created_at'       => $r['lernito_created_at'],
                 'lernito_modified_at'      => $r['lernito_modified_at'],
                 'last_synced_at'           => $r['last_synced_at'],
@@ -568,18 +576,101 @@ final class ExamSessionRepository
 
     public function assignStudentShelf(int $studentId, int $shelfId, ?int $assignedByUserId, ?string $notes = null): void
     {
+        $cleanNotes = $notes !== null && trim($notes) !== '' ? mb_substr(trim($notes), 0, 255, 'UTF-8') : null;
+        if (!$this->hasReleaseColumns()) {
+            $stmt = $this->db->prepare(
+                'INSERT INTO student_shelves (student_id, shelf_id, assigned_by_user_id, notes)
+                 VALUES (:student_id, :shelf_id, :assigned_by, :notes)
+                 ON DUPLICATE KEY UPDATE
+                    notes = COALESCE(VALUES(notes), notes)'
+            );
+            $stmt->execute([
+                ':student_id'  => $studentId,
+                ':shelf_id'    => $shelfId,
+                ':assigned_by' => $assignedByUserId,
+                ':notes'       => $cleanNotes,
+            ]);
+            return;
+        }
+
+        $assignedAt = gmdate('Y-m-d H:i:s');
+        $defaultRelease = self::computeDefaultReleaseUtc($assignedAt);
+
         $stmt = $this->db->prepare(
-            'INSERT INTO student_shelves (student_id, shelf_id, assigned_by_user_id, notes)
-             VALUES (:student_id, :shelf_id, :assigned_by, :notes)
+            'INSERT INTO student_shelves
+                (student_id, shelf_id, assigned_by_user_id, notes, assigned_at, question_release_at, answer_release_at)
+             VALUES
+                (:student_id, :shelf_id, :assigned_by, :notes, :assigned_at, :question_release_at, :answer_release_at)
              ON DUPLICATE KEY UPDATE
                 notes = COALESCE(VALUES(notes), notes)'
         );
         $stmt->execute([
-            ':student_id'  => $studentId,
-            ':shelf_id'    => $shelfId,
-            ':assigned_by' => $assignedByUserId,
-            ':notes'       => $notes !== null && trim($notes) !== '' ? mb_substr(trim($notes), 0, 255, 'UTF-8') : null,
+            ':student_id'          => $studentId,
+            ':shelf_id'            => $shelfId,
+            ':assigned_by'         => $assignedByUserId,
+            ':notes'               => $cleanNotes,
+            ':assigned_at'         => $assignedAt,
+            ':question_release_at' => $defaultRelease,
+            ':answer_release_at'   => $defaultRelease,
         ]);
+    }
+
+    /**
+     * Compute the first configurable release hour (default 23:00 Asia/Tehran) after
+     * the UTC assignment timestamp, returned as UTC `Y-m-d H:i:s`.
+     */
+    public static function computeDefaultReleaseUtc(?string $assignedAtUtc = null, ?int $visibilityHour = null): string
+    {
+        $hour = $visibilityHour ?? (int) ($_ENV['STUDENT_SHELF_VISIBILITY_HOUR'] ?? getenv('STUDENT_SHELF_VISIBILITY_HOUR') ?: 23);
+        $hour = max(0, min(23, $hour));
+
+        try {
+            $utc = $assignedAtUtc !== null && trim($assignedAtUtc) !== ''
+                ? new \DateTimeImmutable($assignedAtUtc, new \DateTimeZone('UTC'))
+                : new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        } catch (\Throwable) {
+            $utc = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        }
+
+        $tehran = $utc->setTimezone(new \DateTimeZone('Asia/Tehran'));
+        $release = $tehran->setTime($hour, 0, 0);
+        if ($tehran >= $release) {
+            $release = $release->modify('+1 day');
+        }
+        return $release->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    }
+
+    /** @var ?bool Cached check for release columns (migration 035) */
+    private ?bool $hasReleaseCols = null;
+
+    private function hasReleaseColumns(): bool
+    {
+        if ($this->hasReleaseCols !== null) {
+            return $this->hasReleaseCols;
+        }
+        try {
+            $driver = strtolower((string) $this->db->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $stmt = $this->db->query('PRAGMA table_info(student_shelves)');
+                $cols = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                foreach ($cols as $col) {
+                    if (($col['name'] ?? '') === 'question_release_at') {
+                        return $this->hasReleaseCols = true;
+                    }
+                }
+                return $this->hasReleaseCols = false;
+            }
+            $stmt = $this->db->query(
+                "SELECT 1 FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND TABLE_NAME = 'student_shelves'
+                   AND COLUMN_NAME = 'question_release_at'
+                 LIMIT 1"
+            );
+            return $this->hasReleaseCols = $stmt !== false && (bool) $stmt->fetchColumn();
+        } catch (Throwable) {
+            return $this->hasReleaseCols = false;
+        }
     }
 
     public function unassignStudentShelf(int $studentId, int $shelfId): bool

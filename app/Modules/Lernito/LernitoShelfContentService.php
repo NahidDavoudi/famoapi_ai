@@ -5,45 +5,47 @@ declare(strict_types=1);
 namespace App\Modules\Lernito;
 
 use App\Core\ApiException;
-use App\Core\RedisClient;
+use Throwable;
 
 /**
- * Lazy, shelf-scoped content preparation (the "open/print one shelf" path).
+ * Atomic, DB-locked, shelf-scoped content preparation.
  *
- * Design goals (agreed architecture):
- *  - Listing shelves reads MySQL only: ZERO Lernito requests.
- *  - Content (questions + answer keys) is fetched ONLY when a shelf is opened
- *    for preview/print, ONLY for the missing question IDs of THAT shelf, and
- *    only when this shelf has no persisted successful status yet.
- *  - Redis set `lernito:questions:ready` (question IDs committed in MySQL) is
- *    the fast pre-filter; a batched MySQL existence check is the fallback and
- *    warms the set. MySQL stays the source of truth.
- *  - Per-shelf lock collapses concurrent double-clicks into one fetch.
- *  - A persisted success row (`lernito_shelf_content`) means later opens cost
- *    ZERO Lernito requests until an explicit refresh or a records_hash change.
+ * Design guarantees:
+ *  - Listing shelves reads MySQL only (zero Lernito requests).
+ *  - One shelf fetch fetches BOTH questions (sequential chunks of <= batchSize,
+ *    no automatic retries) AND answer keys + explanations, stages and validates
+ *    everything in memory, then commits everything in ONE DB transaction.
+ *  - Concurrency is protected by an atomic DB lock (`fetch_locked_at` +
+ *    `fetch_lock_token` on `lernito_shelf_content`) regardless of Redis state,
+ *    failing closed with 409 when another worker already holds the lock.
+ *  - On any upstream/validation failure, zero staged rows are committed, the
+ *    lock is released, `last_error` is recorded, and an ApiException is thrown.
+ *  - Once `fetched_at` is set, normal opens and exam-session creation read from
+ *    MySQL with zero Lernito calls until an explicit admin refresh.
  */
 final class LernitoShelfContentService
 {
-    private const LOCK_TTL_SECONDS = 300;
-    private const QUESTIONS_READY_SET = LernitoRepository::QUESTIONS_READY_SET;
+    public const LOCK_TTL_SECONDS = 300;
 
     private LernitoRepository $repository;
-    private LernitoSyncService $syncService;
-    private LernitoAnswerKeyStore $keyStore;
+    private LernitoClientInterface $client;
     private LernitoClientInterface $answersClient;
+    private LernitoConfig $config;
 
     public function __construct(
         ?LernitoRepository $repository = null,
         ?LernitoSyncService $syncService = null,
         ?LernitoAnswerKeyStore $keyStore = null,
-        ?LernitoClientInterface $answersClient = null
+        ?LernitoClientInterface $answersClient = null,
+        ?LernitoClientInterface $client = null,
+        ?LernitoConfig $config = null
     ) {
-        $this->repository = $repository ?? new LernitoRepository();
-        $this->syncService = $syncService ?? new LernitoSyncService(
-            repository: $this->repository
-        );
-        $this->keyStore = $keyStore ?? new LernitoAnswerKeyStore($this->repository->getPdo());
-        $this->answersClient = $answersClient ?? new LernitoClient();
+        $this->repository = $repository ?? ($syncService !== null ? $syncService->getRepository() : new LernitoRepository());
+        $this->config = $config ?? ($syncService !== null ? $syncService->getConfig() : LernitoConfig::fromEnv());
+        $resolvedClient = $client ?? $answersClient ?? ($syncService !== null ? $syncService->getClient() : new LernitoClient($this->config));
+        $this->client = $resolvedClient;
+        $this->answersClient = $answersClient ?? $resolvedClient;
+        unset($keyStore); // Key persistence happens atomically inside repository transaction
     }
 
     /**
@@ -71,90 +73,174 @@ final class LernitoShelfContentService
             throw new ApiException('شناسه یا حساب لرنیتویی شلف موجود نیست', 422, 'SHELF_LERNITO_ID_MISSING');
         }
 
-        $ids = array_values(array_unique(array_map(
-            static fn (array $r): string => (string) $r['question_lernito_id'],
-            $records
-        )));
-
         $status = $this->repository->findShelfContent($shelfId);
-        $statusUsable = is_array($status)
-            && (string) ($status['records_hash'] ?? '') === (string) ($recordsHash ?? '')
-            && $status['questions_ready_at'] !== null
-            && (int) ($status['missing_question_count'] ?? 1) === 0;
-
-        $lockToken = null;
-        $ownsLock = false;
-        $lockKey = 'lock:lernito:shelf-content:' . $shelfId;
-        if (!$statusUsable || $force) {
-            // The lock is a best-effort dedupe for concurrent double-clicks.
-            // MySQL stays the source of truth: when Redis is unavailable we
-            // proceed without it instead of failing every request with 409.
-            if (RedisClient::isAvailable()) {
-                $lockToken = 'shelfcontent_' . bin2hex(random_bytes(8));
-                $ownsLock = RedisClient::acquireLock($lockKey, self::LOCK_TTL_SECONDS, $lockToken);
-                if (!$ownsLock) {
-                    // Another request is preparing this shelf right now.
-                    throw new ApiException(
-                        'آماده‌سازی محتوای این شلف در جریان است؛ چند لحظه بعد دوباره تلاش کنید.',
-                        409,
-                        'SHELF_CONTENT_PREPARING'
-                    );
-                }
-            }
+        if (!$force && $this->isStatusUsable($shelf, $status)) {
+            $ids = $this->extractUniqueQuestionIds($records);
+            return $this->buildPayload($shelfId, $shelf, $records, $ids, [
+                'force'             => false,
+                'questions_fetched' => 0,
+                'answers_fetched'   => false,
+            ]);
         }
 
-        $ensureResult = null;
-        $answersError = null;
+        // Mandatory atomic DB lock (works even when Redis is down; fail-closed on contention or DB error).
+        $lockToken = $this->repository->acquireShelfFetchLock($shelfId, self::LOCK_TTL_SECONDS);
+        if ($lockToken === null) {
+            throw new ApiException(
+                'آماده‌سازی محتوای این شلف در جریان است؛ چند لحظه بعد دوباره تلاش کنید.',
+                409,
+                'SHELF_CONTENT_PREPARING'
+            );
+        }
+
+        $lockCleared = false;
+        $questionsFetched = 0;
         $answersFetched = false;
 
         try {
-            if (!$statusUsable || $force) {
-                $ensureResult = $this->ensureQuestionsForShelf($ids, $account, $force);
-
-                // Warm the Redis ready set with IDs verified in MySQL.
-                if ($ids !== []) {
-                    $this->repository->warmQuestionsReadySet($ids);
+            // Double-check after acquiring lock in case a concurrent worker just committed.
+            if (!$force) {
+                $loaded = $this->repository->loadShelfForCounting($shelfId);
+                $shelf = $loaded['shelf'] ?? $shelf;
+                $records = $loaded['records'];
+                $status = $this->repository->findShelfContent($shelfId);
+                if ($this->isStatusUsable($shelf, $status)) {
+                    $this->repository->releaseShelfFetchLock($shelfId, $lockToken);
+                    $lockCleared = true;
+                    $ids = $this->extractUniqueQuestionIds($records);
+                    return $this->buildPayload($shelfId, $shelf, $records, $ids, [
+                        'force'             => false,
+                        'questions_fetched' => 0,
+                        'answers_fetched'   => false,
+                    ]);
                 }
-
-                if ($force || !is_array($status) || $status['answers_synced_at'] === null) {
-                    $answersError = $this->syncAnswerKeysForShelf($lernitoId, $account, $force);
-                    $answersFetched = ($answersError === null);
-                }
-
-                // Persist success/error status for this shelf.
-                $missingCount = is_array($ensureResult) ? count($ensureResult['missing_ids']) : 0;
-                $ensureError = is_array($ensureResult) ? ($ensureResult['error'] ?? null) : null;
-                $keyCount = $this->repository->countSyncedAnswerKeys($ids);
-                $prevReadyAt = is_array($status) ? ($status['questions_ready_at'] ?? null) : null;
-                $questionsReadyAt = ($missingCount === 0 && $ensureError === null)
-                    ? gmdate('Y-m-d H:i:s')
-                    : $prevReadyAt;
-                $this->repository->upsertShelfContent($shelfId, [
-                    'records_hash'           => $recordsHash !== null ? (string) $recordsHash : null,
-                    'questions_ready_at'     => $questionsReadyAt,
-                    'answers_synced_at'      => $answersFetched ? gmdate('Y-m-d H:i:s') : ($status['answers_synced_at'] ?? null),
-                    'question_count'         => count($ids),
-                    'answer_key_count'       => $keyCount,
-                    'missing_question_count' => $missingCount,
-                    'last_error'             => $answersError ?? $ensureError,
-                ]);
             }
+
+            $updatedShelfRow = null;
+            $updatedShelfRecords = null;
+            $targetRecords = $records;
+            $targetRecordsHash = $recordsHash !== null ? (string) $recordsHash : null;
+
+            if ($force) {
+                $shelfRes = $this->client->fetchShelves($account, true, $this->config->syncTimeoutSeconds);
+                $remoteShelves = is_array($shelfRes['shelves'] ?? null) ? $shelfRes['shelves'] : [];
+                if ($remoteShelves !== []) {
+                    $matchedRaw = null;
+                    foreach ($remoteShelves as $rawShelf) {
+                        if (is_array($rawShelf) && (string) ($rawShelf['_id'] ?? '') === $lernitoId) {
+                            $matchedRaw = $rawShelf;
+                            break;
+                        }
+                    }
+                    if ($matchedRaw === null) {
+                        throw new ApiException(
+                            'این شلف در لرنیتو یافت نشد؛ محتوای ذخیره‌شده تغییر نکرد.',
+                            409,
+                            'SHELF_NOT_FOUND_UPSTREAM'
+                        );
+                    }
+                    $normalizedShelf = QuestionNormalizer::normalizeShelf($matchedRaw, $account);
+                    $updatedShelfRow = $normalizedShelf['shelf'];
+                    $updatedShelfRecords = $normalizedShelf['records'];
+                    $targetRecords = $updatedShelfRecords;
+                    $targetRecordsHash = (string) ($updatedShelfRow['records_hash'] ?? '');
+                }
+            }
+
+            $ids = $this->extractUniqueQuestionIds($targetRecords);
+            $idsToFetch = $force ? $ids : $this->repository->findUncachedQuestionIds($ids);
+
+            // Stage 1: Fetch questions sequentially in chunks (no automatic retries).
+            $stagedQuestions = [];
+            if ($idsToFetch !== []) {
+                $chunks = array_chunk($idsToFetch, $this->config->batchSize);
+                foreach ($chunks as $chunk) {
+                    $qRes = $this->client->fetchQuestions($chunk, $account, $this->config->syncTimeoutSeconds);
+                    $rawQuestions = is_array($qRes['questions'] ?? null) ? $qRes['questions'] : [];
+                    $missingIds = is_array($qRes['missingIds'] ?? null) ? $qRes['missingIds'] : [];
+
+                    $returnedById = [];
+                    foreach ($rawQuestions as $rawDoc) {
+                        if (!is_array($rawDoc) || empty($rawDoc['_id'])) {
+                            continue;
+                        }
+                        $normQ = QuestionNormalizer::normalizeQuestion($rawDoc, $account);
+                        $qid = (string) $normQ['question']['lernito_id'];
+                        $returnedById[$qid] = $normQ;
+                    }
+
+                    foreach ($chunk as $reqId) {
+                        if (!isset($returnedById[$reqId]) && !in_array($reqId, $missingIds, true)) {
+                            $missingIds[] = $reqId;
+                        }
+                    }
+
+                    if ($missingIds !== []) {
+                        throw new ApiException(
+                            'دریافت کامل سوالات این شلف از لرنیتو انجام نشد؛ هیچ تغییری ثبت نشد.',
+                            502,
+                            'SHELF_FETCH_INCOMPLETE'
+                        );
+                    }
+
+                    foreach ($chunk as $reqId) {
+                        $stagedQuestions[] = $returnedById[$reqId];
+                        $questionsFetched++;
+                    }
+                }
+            }
+
+            // Stage 2: Fetch & validate answers for the shelf (when non-empty).
+            $answerDocs = [];
+            if ($targetRecords !== []) {
+                $answerDocs = $this->fetchAndValidateAnswers($lernitoId, $account, $ids, $force);
+                $answersFetched = true;
+            }
+
+            // Stage 3: Commit staged shelf/links (on refresh), questions+parts, answers, and status in ONE transaction.
+            $this->repository->commitPreparedShelfFetch(
+                shelfId: $shelfId,
+                lockToken: $lockToken,
+                updatedShelfRow: $updatedShelfRow,
+                updatedShelfRecords: $updatedShelfRecords,
+                normalizedQuestions: $stagedQuestions,
+                answerDocs: $answerDocs,
+                overwriteAnswers: $force,
+                effectiveRecords: $targetRecords,
+                shelfQuestionIds: $ids,
+                recordsHash: $targetRecordsHash
+            );
+            $lockCleared = true;
+
+            $freshLoaded = $this->repository->loadShelfForCounting($shelfId);
+            $freshShelf = $freshLoaded['shelf'] ?? $shelf;
+            $freshRecords = $freshLoaded['records'];
+            $freshIds = $this->extractUniqueQuestionIds($freshRecords);
+
+            return $this->buildPayload($shelfId, $freshShelf, $freshRecords, $freshIds, [
+                'force'             => $force,
+                'questions_fetched' => $questionsFetched,
+                'answers_fetched'   => $answersFetched,
+            ]);
+        } catch (ApiException $e) {
+            $this->repository->recordShelfFetchFailure($shelfId, $lockToken, $e->getMessage());
+            $lockCleared = true;
+            throw $e;
+        } catch (Throwable $e) {
+            error_log('[LernitoShelfContentService] shelf ' . $shelfId . ' fetch failed: ' . $e->getMessage());
+            $msg = 'دریافت کامل محتوای شلف از لرنیتو ناموفق بود: ' . $this->redactMessage($e->getMessage());
+            $this->repository->recordShelfFetchFailure($shelfId, $lockToken, $msg);
+            $lockCleared = true;
+            throw new ApiException($msg, 502, 'SHELF_FETCH_FAILED');
         } finally {
-            if ($ownsLock && $lockToken !== null) {
-                RedisClient::releaseLock($lockKey, $lockToken);
+            if (!$lockCleared) {
+                $this->repository->releaseShelfFetchLock($shelfId, $lockToken);
             }
         }
-
-        return $this->buildPayload($shelfId, $shelf, $records, $ids, [
-            'force'           => $force,
-            'ensure'          => $ensureResult,
-            'answers_fetched' => $answersFetched,
-            'answers_error'   => $answersError,
-        ]);
     }
 
     /**
-     * Explicit operator action: re-fetch missing questions + answers for one shelf.
+     * Explicit operator action: fetch latest shelf links, questions, and answers atomically.
      *
      * @return array<string, mixed>
      */
@@ -164,60 +250,87 @@ final class LernitoShelfContentService
     }
 
     /**
-     * Fetch missing question content in batched chunks (reuses LernitoSyncService).
-     *
-     * @param array<int, string> $ids
-     * @return array{incomplete: bool, fetched: int, missing_ids: array<int, string>, error: ?string}|null
+     * @param array<string, mixed> $shelf
+     * @param array<string, mixed>|null $status
      */
-    private function ensureQuestionsForShelf(array $ids, string $account, bool $force): ?array
+    private function isStatusUsable(array $shelf, ?array $status): bool
     {
-        if ($ids === []) {
-            return null;
+        if (!is_array($status)) {
+            return false;
         }
-
-        // 1. Redis batch membership check (fast path).
-        $flags = RedisClient::sMisMember(self::QUESTIONS_READY_SET, $ids);
-        $candidates = [];
-        foreach ($ids as $i => $id) {
-            if (!($flags[$i] ?? false)) {
-                $candidates[] = $id;
-            }
+        if (($status['fetched_at'] ?? null) === null) {
+            return false;
         }
-        if ($candidates === []) {
-            return null; // All known-ready in Redis: zero MySQL, zero Lernito.
+        if ((int) ($status['missing_question_count'] ?? 1) !== 0) {
+            return false;
         }
-
-        // 2. MySQL truth for candidates Redis did not vouch for (one batched query).
-        $uncached = $this->repository->findUncachedQuestionIds($candidates);
-        if ($uncached === []) {
-            return null;
+        if (($status['last_error'] ?? null) !== null) {
+            return false;
         }
-
-        // 3. Fetch ONLY the missing IDs through the shared chunked ensure flow.
-        return $this->syncService->ensureQuestions($uncached, $account);
+        return (string) ($status['records_hash'] ?? '') === (string) ($shelf['records_hash'] ?? '');
     }
 
     /**
-     * Fetch the shelf's answer keys once and persist them. First-sync-wins.
-     *
-     * @param array<int, string> $ids
-     * @return ?string null on success, error message on failure
+     * @param array<int, array<string, mixed>> $records
+     * @return array<int, string>
      */
-    private function syncAnswerKeysForShelf(string $lernitoId, string $account, bool $force): ?string
+    private function extractUniqueQuestionIds(array $records): array
     {
-        try {
-            $answers = $this->answersClient->fetchShelfAnswers($lernitoId, $account, null, $force);
-        } catch (\Throwable $e) {
-            error_log('[LernitoShelfContentService] answer fetch failed for shelf ' . $lernitoId . ': ' . $e->getMessage());
-            return 'کلید پاسخ از لرنیتو دریافت نشد: ' . $e->getMessage();
+        return array_values(array_unique(array_filter(
+            array_map(static fn (array $r): string => trim((string) ($r['question_lernito_id'] ?? '')), $records),
+            static fn (string $v): bool => $v !== ''
+        )));
+    }
+
+    /**
+     * @param array<int, string> $shelfQuestionIds
+     * @return array<int, array<string, mixed>>
+     */
+    private function fetchAndValidateAnswers(
+        string $lernitoId,
+        string $account,
+        array $shelfQuestionIds,
+        bool $force
+    ): array {
+        $answers = $this->answersClient instanceof LernitoClient
+            ? $this->answersClient->fetchShelfAnswers($lernitoId, $account, $this->config->syncTimeoutSeconds, $force)
+            : $this->answersClient->fetchShelfAnswers($lernitoId, $account, $this->config->syncTimeoutSeconds);
+
+        if (!is_array($answers) || $answers === []) {
+            throw new ApiException(
+                'پاسخنامه‌ای از لرنیتو برای این شلف برگشت داده نشد؛ هیچ تغییری ثبت نشد.',
+                502,
+                'SHELF_ANSWERS_EMPTY'
+            );
         }
-        if ($answers === []) {
-            // Empty answer set is treated as a failed fetch: never mark the
-            // shelf answers-synced on an empty payload.
-            return 'پاسخنامه‌ای از لرنیتو برای این شلف برگشت نشد.';
+
+        $shelfIdMap = array_fill_keys($shelfQuestionIds, true);
+        $validDocs = [];
+        $matchedShelfQuestion = false;
+
+        foreach ($answers as $doc) {
+            if (!is_array($doc)) {
+                throw new ApiException('ساختار پاسخ دریافتی از لرنیتو نامعتبر است.', 502, 'SHELF_ANSWERS_INVALID');
+            }
+            $docId = trim((string) ($doc['_id'] ?? ''));
+            if ($docId === '') {
+                throw new ApiException('یکی از اسناد پاسخ دریافتی فاقد شناسه _id است.', 502, 'SHELF_ANSWERS_INVALID');
+            }
+            if (isset($shelfIdMap[$docId])) {
+                $matchedShelfQuestion = true;
+            }
+            $validDocs[] = $doc;
         }
-        $this->keyStore->persist($answers);
-        return null;
+
+        if ($shelfQuestionIds !== [] && !$matchedShelfQuestion) {
+            throw new ApiException(
+                'پاسخ‌های دریافت‌شده از لرنیتو با سوالات این شلف تطابق ندارد.',
+                502,
+                'SHELF_ANSWERS_MISMATCH'
+            );
+        }
+
+        return $validDocs;
     }
 
     /**
@@ -251,76 +364,78 @@ final class LernitoShelfContentService
                 $questionMap[$qid]['parts'] = $partsMap[$qid]['parts'] ?? [];
             }
             $items[] = [
-                'position'          => (int) $record['position'],
-                'display_number'    => (int) $record['position'] + 1,
+                'position'            => (int) $record['position'],
+                'display_number'      => (int) $record['position'] + 1,
                 'question_lernito_id' => $qid,
-                'doc_type'          => (string) $record['doc_type'],
-                'sub_parts'         => $record['sub_parts'],
-                'question'          => $row === null ? null : [
-                    'question_type'    => (string) $row['question_type'],
-                    'is_multipart'     => (int) $row['is_multipart'] === 1,
-                    'is_descriptive'   => (int) $row['is_descriptive'] === 1,
-                    'question_html'    => QuestionHtmlSanitizer::sanitizeHtml((string) $row['question_html']),
-                    'choices'          => QuestionHtmlSanitizer::sanitizeChoices($this->decodeJsonArray($row['choices_json'] ?? null)),
-                    'sub_questions'    => QuestionHtmlSanitizer::sanitizeSubQuestions($this->decodeJsonArray($row['sub_questions_json'] ?? null)),
-                    'primary_lesson'   => $row['primary_lesson'],
-                    'primary_chapter'  => $row['primary_chapter'],
+                'doc_type'            => (string) $record['doc_type'],
+                'sub_parts'           => $record['sub_parts'],
+                'question'            => $row === null ? null : [
+                    'question_type'   => (string) $row['question_type'],
+                    'is_multipart'    => (int) $row['is_multipart'] === 1,
+                    'is_descriptive'  => (int) $row['is_descriptive'] === 1,
+                    'question_html'   => QuestionHtmlSanitizer::sanitizeHtml((string) $row['question_html']),
+                    'choices'         => QuestionHtmlSanitizer::sanitizeChoices($this->decodeJsonArray($row['choices_json'] ?? null)),
+                    'sub_questions'   => QuestionHtmlSanitizer::sanitizeSubQuestions($this->decodeJsonArray($row['sub_questions_json'] ?? null)),
+                    'primary_lesson'  => $row['primary_lesson'],
+                    'primary_chapter' => $row['primary_chapter'],
                 ],
-                'answer_key'        => $key,
-                'answer_synced_at'  => $row['answer_synced_at'] ?? null,
-                'missing'           => $row === null,
+                'answer_key'          => $key,
+                'answer_synced_at'    => $row['answer_synced_at'] ?? null,
+                'missing'             => $row === null,
             ];
         }
 
         $effective = EffectiveQuestionUnits::effectiveUnits($records, $questionMap);
         $effectiveUnits = array_map(static fn (array $unit): array => [
-            'position'            => (int) $unit['position'],
-            'display_number'      => (int) $unit['position'],
-            'parent_position'     => (int) $unit['parent_position'],
-            'sub_part_index'      => $unit['sub_part_index'],
-            'question_lernito_id' => (string) $unit['question_id'],
-            'question_html'       => QuestionHtmlSanitizer::sanitizeHtml((string) $unit['question_html']),
+            'position'             => (int) $unit['position'],
+            'display_number'       => (int) $unit['position'],
+            'parent_position'      => (int) $unit['parent_position'],
+            'sub_part_index'       => $unit['sub_part_index'],
+            'question_lernito_id'  => (string) $unit['question_id'],
+            'question_html'        => QuestionHtmlSanitizer::sanitizeHtml((string) $unit['question_html']),
             'parent_question_html' => QuestionHtmlSanitizer::sanitizeHtml((string) $unit['parent_question_html']),
-            'answer_key'          => $unit['correct'],
-            'gradeable'           => (bool) $unit['gradeable'],
-            'choice_count'        => (int) $unit['choice_count'],
-            'warning_code'        => $unit['warning_code'],
+            'answer_key'           => $unit['correct'],
+            'gradeable'            => (bool) $unit['gradeable'],
+            'choice_count'         => (int) $unit['choice_count'],
+            'warning_code'         => $unit['warning_code'],
         ], $effective['units']);
         $gradeableUnitCount = count(array_filter(
             $effective['units'],
             static fn (array $unit): bool => (bool) $unit['gradeable']
         ));
 
-        $ensure = is_array($meta['ensure'] ?? null) ? $meta['ensure'] : null;
-
         $contentHash = is_array($status) ? ($status['records_hash'] ?? null) : null;
-        $shelfHash   = $shelf['records_hash'] ?? null;
+        $shelfHash = $shelf['records_hash'] ?? null;
         $hashMatches = $contentHash !== null && $shelfHash !== null && $contentHash === $shelfHash;
+        $remoteHash = $shelf['remote_records_hash'] ?? null;
 
         return [
             'shelf' => [
-                'id'           => $shelfId,
-                'lernito_id'   => (string) ($shelf['lernito_id'] ?? ''),
-                'account'      => (string) ($shelf['account'] ?? ''),
-                'name'         => (string) ($shelf['name'] ?? ''),
-                'record_count' => (int) ($shelf['record_count'] ?? 0),
-                'records_hash' => $shelf['records_hash'],
+                'id'                  => $shelfId,
+                'lernito_id'          => (string) ($shelf['lernito_id'] ?? ''),
+                'account'             => (string) ($shelf['account'] ?? ''),
+                'name'                => (string) ($shelf['name'] ?? ''),
+                'record_count'        => (int) ($shelf['record_count'] ?? 0),
+                'records_hash'        => $shelf['records_hash'],
+                'remote_records_hash' => $remoteHash,
+                'has_remote_changes'  => $remoteHash !== null && $remoteHash !== '' && $remoteHash !== $shelfHash,
             ],
-            'records'                   => $items,
-            'record_count'              => count($items),
-            'effective_units'           => $effectiveUnits,
-            'question_count'            => count($effectiveUnits),
-            'answer_key_count'          => $gradeableUnitCount,
-            'missing_count'             => is_array($status) ? (int) ($status['missing_question_count'] ?? 0) : 0,
-            'questions_ready_at'        => is_array($status) ? ($status['questions_ready_at'] ?? null) : null,
-            'answers_synced_at'         => is_array($status) ? ($status['answers_synced_at'] ?? null) : null,
-            'last_error'                => is_array($status) ? ($status['last_error'] ?? null) : null,
-            'fetched_this_call'         => [
-                'questions' => $ensure !== null ? (int) ($ensure['fetched'] ?? 0) : 0,
+            'records'                  => $items,
+            'record_count'             => count($items),
+            'effective_units'          => $effectiveUnits,
+            'question_count'           => count($effectiveUnits),
+            'answer_key_count'         => $gradeableUnitCount,
+            'missing_count'            => is_array($status) ? (int) ($status['missing_question_count'] ?? 0) : 0,
+            'fetched_at'               => is_array($status) ? ($status['fetched_at'] ?? null) : null,
+            'questions_ready_at'       => is_array($status) ? ($status['questions_ready_at'] ?? null) : null,
+            'answers_synced_at'        => is_array($status) ? ($status['answers_synced_at'] ?? null) : null,
+            'last_error'               => is_array($status) ? ($status['last_error'] ?? null) : null,
+            'fetched_this_call'        => [
+                'questions' => (int) ($meta['questions_fetched'] ?? 0),
                 'answers'   => (bool) ($meta['answers_fetched'] ?? false),
             ],
-            'answers_error'             => $meta['answers_error'] ?? null,
-            'effective_question_count'  => $hashMatches ? count($effectiveUnits) : null,
+            'answers_error'            => null,
+            'effective_question_count' => $hashMatches ? count($effectiveUnits) : null,
         ];
     }
 
@@ -334,5 +449,14 @@ final class LernitoShelfContentService
         }
         $decoded = json_decode((string) $json, true);
         return is_array($decoded) ? $decoded : null;
+    }
+
+    private function redactMessage(string $message): string
+    {
+        $clean = trim($message);
+        if ($this->config->internalKey !== '') {
+            $clean = str_replace($this->config->internalKey, '[REDACTED]', $clean);
+        }
+        return mb_substr($clean, 0, 500, 'UTF-8');
     }
 }
