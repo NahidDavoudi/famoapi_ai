@@ -8,6 +8,7 @@ use App\Core\ApiException;
 use App\Core\ResponseHelper;
 use InvalidArgumentException;
 use OpenApi\Attributes as OA;
+use PDO;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 

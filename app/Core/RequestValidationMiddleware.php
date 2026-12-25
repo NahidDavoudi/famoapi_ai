@@ -28,7 +28,9 @@ class RequestValidationMiddleware implements MiddlewareInterface
         '#^/api/v1/exam-sessions/\d+/recalculate$#',
         '#^/api/v1/tutoring/sessions/\d+/end$#',
         '#^/api/v1/daily-sessions$#',
+        '#^/api/v1/daily-sessions/\d+/students/\d+/(absent|present|exam/(start|finish|reset))$#',
         '#^/api/v1/daily-sessions/\d+/close$#',
+        '#^/api/v1/exam-events/\d+/students/\d+/(start|finish)$#',
         '#^/api/v1/referrals/\d+/(cancel|start|end)$#',
         '#^/api/v1/admin/lernito/sync$#',
     ];

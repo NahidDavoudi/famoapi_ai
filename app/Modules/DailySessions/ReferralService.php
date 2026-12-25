@@ -145,13 +145,17 @@ class ReferralService
             "SELECT eas.exam_session_id, eas.grading_json
              FROM exam_answer_sheets eas
              INNER JOIN exam_sessions es ON es.id = eas.exam_session_id
-             WHERE eas.student_id = :student_id
+             WHERE eas.student_id = :eas_student_id
                AND eas.status = 'applied'
                AND es.exam_date = :exam_date
-               AND es.student_id = :student_id
+               AND es.student_id = :es_student_id
              ORDER BY eas.exam_session_id, eas.updated_at DESC"
         );
-        $sheetsStmt->execute(['student_id' => $studentId, 'exam_date' => $sessionDate]);
+        $sheetsStmt->execute([
+            'eas_student_id' => $studentId,
+            'exam_date' => $sessionDate,
+            'es_student_id' => $studentId,
+        ]);
         $sheets = $sheetsStmt->fetchAll(PDO::FETCH_ASSOC);
 
         // Deduplicate: keep only the latest sheet per exam_session_id
@@ -214,15 +218,17 @@ class ReferralService
                         "SELECT id FROM curriculum_nodes
                          WHERE node_type = 'lesson'
                            AND normalized_label = :lesson_norm
-                           AND (grade_label = :grade_label OR :grade_label IS NULL)
-                           AND (group_label = :group_label OR :group_label IS NULL)
+                           AND (grade_label = :grade_label OR :grade_label_null IS NULL)
+                           AND (group_label = :group_label OR :group_label_null IS NULL)
                          LIMIT 1"
                     );
                     $lessonNorm = PersianTextNormalizer::normalizeForSearch($canonicalLesson);
                     $stmt->execute([
                         'lesson_norm' => $lessonNorm,
                         'grade_label' => $gradeLabel,
+                        'grade_label_null' => $gradeLabel,
                         'group_label' => $groupLabel,
+                        'group_label_null' => $groupLabel,
                     ]);
                     $node = $stmt->fetch(PDO::FETCH_ASSOC);
                     if ($node) {
