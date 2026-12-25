@@ -53,10 +53,17 @@ class ExamService
         ];
     }
 
-    public function getDetails(string $examDate, int $studentId, ?int $examSessionId = null): array
-    {
+    public function getDetails(
+        string $examDate,
+        int $studentId,
+        ?int $examSessionId = null,
+        bool $includeAnswerSheetPrint = false
+    ): array {
         $result = ExamResult::findDetails($examDate, $studentId, $examSessionId);
         if (!$result['student']) throw new \App\Core\ApiException('دانش‌آموز یافت نشد', 404, 'NOT_FOUND');
+        if ($includeAnswerSheetPrint) {
+            $result['answer_sheet_print'] = ExamResult::findAnswerSheetPrint($examDate, $studentId, $examSessionId);
+        }
         return $result;
     }
 

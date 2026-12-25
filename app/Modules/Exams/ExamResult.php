@@ -175,6 +175,138 @@ class ExamResult
         ];
     }
 
+    /**
+     * Load persisted per-question answer sheet grading data for staff-only
+     * printable A4 back-page rendering.
+     *
+     * Never expose this payload to `student` role callers (it contains correct keys).
+     * If `$examSessionId` is provided, uses that session; otherwise picks the latest
+     * session on `($studentId, $examDate)` that has a non-empty `per_question` snapshot.
+     */
+    public static function findAnswerSheetPrint(string $examDate, int $studentId, ?int $examSessionId = null): ?array
+    {
+        if ($studentId <= 0 || trim($examDate) === '') {
+            return null;
+        }
+
+        $db = Database::getConnection();
+        try {
+            if ($examSessionId !== null && $examSessionId > 0) {
+                $stmt = $db->prepare(
+                    'SELECT eas.exam_session_id, eas.question_count, eas.correct_count,
+                            eas.wrong_count, eas.blank_count, eas.no_key_count,
+                            eas.grading_json, eas.excluded_units_json
+                     FROM exam_answer_sheets eas
+                     INNER JOIN exam_sessions es ON es.id = eas.exam_session_id
+                     WHERE eas.exam_session_id = ?
+                       AND eas.student_id = ?
+                       AND es.exam_date = ?
+                       AND eas.grading_json IS NOT NULL
+                     LIMIT 1'
+                );
+                $stmt->execute([$examSessionId, $studentId, $examDate]);
+            } else {
+                $stmt = $db->prepare(
+                    'SELECT eas.exam_session_id, eas.question_count, eas.correct_count,
+                            eas.wrong_count, eas.blank_count, eas.no_key_count,
+                            eas.grading_json, eas.excluded_units_json
+                     FROM exam_answer_sheets eas
+                     INNER JOIN exam_sessions es ON es.id = eas.exam_session_id
+                     WHERE eas.student_id = ?
+                       AND es.exam_date = ?
+                       AND eas.grading_json IS NOT NULL
+                     ORDER BY CASE WHEN eas.status = \'applied\' THEN 0 ELSE 1 END ASC, eas.id DESC
+                     LIMIT 1'
+                );
+                $stmt->execute([$studentId, $examDate]);
+            }
+            $row = $stmt->fetch();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        if (!$row) {
+            return null;
+        }
+
+        $grading = json_decode((string) ($row['grading_json'] ?? ''), true);
+        if (!is_array($grading) || empty($grading['per_question']) || !is_array($grading['per_question'])) {
+            return null;
+        }
+
+        $excludedRaw = json_decode((string) ($row['excluded_units_json'] ?? '[]'), true);
+        $excludedKeys = [];
+        if (is_array($excludedRaw)) {
+            foreach ($excludedRaw as $u) {
+                if (!is_array($u)) continue;
+                $qid = (string) ($u['question_id'] ?? '');
+                $pp = (int) ($u['parent_position'] ?? -1);
+                $sp = $u['sub_part_index'] ?? null;
+                if ($qid !== '') {
+                    $excludedKeys[$qid . ':' . $pp . ':' . ($sp === null ? '' : (string) $sp)] = true;
+                }
+            }
+        }
+
+        $questions = [];
+        foreach ($grading['per_question'] as $pq) {
+            if (!is_array($pq)) continue;
+            $position = isset($pq['position']) ? (int) $pq['position'] : (count($questions) + 1);
+            $choice = array_key_exists('choice', $pq) && is_numeric($pq['choice']) ? (int) $pq['choice'] : null;
+            $correct = array_key_exists('correct', $pq) && is_numeric($pq['correct']) ? (int) $pq['correct'] : null;
+            $outcome = strtolower(trim((string) ($pq['outcome'] ?? 'blank')));
+            $flags = is_array($pq['flags'] ?? null) ? $pq['flags'] : [];
+
+            $qid = (string) ($pq['question_id'] ?? '');
+            $pp = (int) ($pq['parent_position'] ?? -1);
+            $sp = $pq['sub_part_index'] ?? null;
+            $unitKey = $qid . ':' . $pp . ':' . ($sp === null ? '' : (string) $sp);
+            $isExcluded = isset($excludedKeys[$unitKey])
+                || $outcome === 'excluded'
+                || in_array('EXCLUDED', $flags, true);
+
+            $choiceCount = 4;
+            if (isset($pq['choice_count']) && is_numeric($pq['choice_count'])) {
+                $cc = (int) $pq['choice_count'];
+                if ($cc >= 2 && $cc <= 10) {
+                    $choiceCount = $cc;
+                }
+            } else {
+                $maxIdx = max($choice ?? -1, $correct ?? -1);
+                if ($maxIdx >= 4) {
+                    $choiceCount = min(10, $maxIdx + 1);
+                }
+            }
+
+            $questions[] = [
+                'position'     => $position,
+                'choice'       => $choice,
+                'correct'      => $correct,
+                'outcome'      => $isExcluded ? 'excluded' : $outcome,
+                'choice_count' => $choiceCount,
+                'lesson'       => (string) ($pq['canonical_lesson'] ?? $pq['lesson'] ?? ''),
+                'excluded'     => $isExcluded,
+            ];
+        }
+
+        if ($questions === []) {
+            return null;
+        }
+
+        usort($questions, static fn (array $a, array $b): int => $a['position'] <=> $b['position']);
+
+        return [
+            'exam_session_id' => (int) $row['exam_session_id'],
+            'question_count'  => (int) $row['question_count'],
+            'correct_count'   => (int) $row['correct_count'],
+            'wrong_count'     => (int) $row['wrong_count'],
+            'blank_count'     => (int) $row['blank_count'],
+            'no_key_count'    => (int) $row['no_key_count'],
+            'excluded_count'  => count($excludedKeys),
+            'questions'       => $questions,
+        ];
+    }
+
     public static function findById(int $id): ?array
     {
         $stmt = Database::getConnection()->prepare(

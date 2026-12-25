@@ -128,8 +128,16 @@ class ExamController
             ? (int) $params['exam_session_id']
             : null;
 
+        $includeAnswerSheetPrint = !StudentScope::isStudent($request)
+            && in_array(StudentScope::role($request), StudentScope::PRIVILEGED_ROLES, true);
+
         try {
-            $result = $this->service->getDetails($examDate, (int) $studentId, $examSessionId);
+            $result = $this->service->getDetails(
+                $examDate,
+                (int) $studentId,
+                $examSessionId,
+                $includeAnswerSheetPrint
+            );
         } catch (\App\Core\ApiException $e) {
             $response->getBody()->write(json_encode([
                 'success' => false, 'data' => null, 'pagination' => null,
