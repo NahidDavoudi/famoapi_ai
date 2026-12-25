@@ -471,7 +471,7 @@ return function (App $app) {
     $app->put('/api/v1/exam-sessions/{id:[0-9]+}/topics', [$examSessionController, 'updateTopics'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/exam-sessions/{id:[0-9]+}/recalculate', [$examSessionController, 'recalculateTopics'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
 
-    // Electronic Answer Sheet (beta) — raw answers -> key-based grading -> results
+    // Electronic Answer Sheet — raw answers -> key-based grading -> results
     $answerSheetController = new AnswerSheetController();
     $app->get('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'getKeyPreview'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/exam-sessions/{id:[0-9]+}/answer-sheet', [$answerSheetController, 'saveSheet'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);

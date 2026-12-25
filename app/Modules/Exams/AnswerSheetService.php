@@ -15,7 +15,7 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Electronic answer sheet (beta): validation, grading against the shelf answer
+ * Electronic answer sheet: validation, grading against the shelf answer
  * key, storage, and result application — all DB writes in one transaction.
  *
  * Answer keys come from `lernito_questions.answer_key_json` (synced on demand

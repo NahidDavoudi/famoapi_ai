@@ -11,7 +11,7 @@ use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
 /**
- * HTTP endpoints for the electronic answer sheet (beta) on exam sessions.
+ * HTTP endpoints for the electronic answer sheet on exam sessions.
  */
 final class AnswerSheetController
 {
