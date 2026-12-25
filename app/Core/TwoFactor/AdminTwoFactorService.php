@@ -5,6 +5,7 @@ namespace App\Core\TwoFactor;
 
 use App\Core\ApiException;
 use App\Core\Database;
+use App\Core\LocalDevAuth;
 use App\Core\PhoneNumber;
 use App\Core\RateLimitedException;
 use App\Core\RateLimiter;
@@ -156,6 +157,15 @@ final class AdminTwoFactorService
         $nowTs = $this->now();
         $nowUtc = gmdate('Y-m-d H:i:s', $nowTs);
 
+        $localOtp = LocalDevAuth::fixedOtpCode();
+        if ($localOtp !== null) {
+            $otpCode = $localOtp;
+            $activeChannel = 'sms';
+            $destinationMask = 'local-dev';
+            $deliveredChannels[] = 'sms';
+            $sendCount = 1;
+            $this->writeLog('AdminTwoFactorService [LOCAL DEV]: Outbound SMS/SMTP skipped; fixed local OTP active for admin user #' . $userId);
+        } else {
         foreach ($chain as $channelName) {
             $channel = $channels[$channelName] ?? null;
             if (!$channel instanceof TwoFactorChannelInterface) {
@@ -202,6 +212,7 @@ final class AdminTwoFactorService
             }
 
             $this->logChannelFailure($userId, $result);
+        }
         }
 
         if ($activeChannel === null) {
@@ -357,12 +368,19 @@ final class AdminTwoFactorService
             }
         }
 
-        $this->enforceSendRateLimits($userId, $ip);
+        $localOtp = LocalDevAuth::fixedOtpCode();
+        if ($localOtp !== null && $desired === 'sms') {
+            $otpCode = $localOtp;
+            $result = ChannelDeliveryResult::ok('sms', 'local-dev');
+            $this->writeLog('AdminTwoFactorService [LOCAL DEV]: Resend skipped; fixed local OTP active for admin user #' . $userId);
+        } else {
+            $this->enforceSendRateLimits($userId, $ip);
 
-        $channels = $this->channelMap();
-        $channel = $channels[$desired];
-        $otpCode = self::generateOtpCode();
-        $result = $channel->send($user, $otpCode);
+            $channels = $this->channelMap();
+            $channel = $channels[$desired];
+            $otpCode = self::generateOtpCode();
+            $result = $channel->send($user, $otpCode);
+        }
 
         if (!$result->success) {
             $this->logChannelFailure($userId, $result);

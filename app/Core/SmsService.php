@@ -101,6 +101,12 @@ class SmsService
             return false;
         }
 
+        if ($this->httpTransport === null && LocalDevAuth::shouldBlockOutboundSms()) {
+            $this->lastError = 'ارسال پیامک واقعی در محیط لوکال مسدود شده است.';
+            error_log('SmsService [LOCAL DEV]: Blocked outbound Kavenegar SMS.');
+            return false;
+        }
+
         if ($this->apiKey === '') {
             $this->lastError = 'کلید API ارسال پیامک متنی تنظیم نشده است.';
             return false;
@@ -334,6 +340,12 @@ class SmsService
         array $redactSecrets = []
     ): bool {
         $logPath = self::logPath();
+
+        if ($this->httpTransport === null && LocalDevAuth::shouldBlockOutboundSms()) {
+            $this->lastError = 'ارسال پیامک واقعی در محیط لوکال مسدود شده است.';
+            self::writeLog($logPath, "SmsService [LOCAL DEV]: Blocked outbound SMS gateway call ({$contextLabel}).");
+            return false;
+        }
 
         if (!self::isValidHttpUrl($this->gatewayUrl)) {
             $this->lastError = 'آدرس درگاه پیامک (FAMO_SMS_API_URL) معتبر نیست.';

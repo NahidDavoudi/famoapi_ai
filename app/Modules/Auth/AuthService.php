@@ -5,6 +5,7 @@ namespace App\Modules\Auth;
 use App\Core\Auth;
 use App\Core\Database;
 use App\Core\JwtRevocation;
+use App\Core\LocalDevAuth;
 use App\Core\OtpService;
 use App\Core\PhoneNumber;
 use App\Core\RateLimitedException;
@@ -241,9 +242,12 @@ class AuthService
         if ($role === 'supporter' || $role === 'teacher' || $role === 'internal_manager') {
             $rawMobile = !empty($user['phone']) ? (string) $user['phone'] : (string) $user['username'];
             $mobile = PhoneNumber::normalize($rawMobile) ?? $rawMobile;
-            $this->enforceSmsRateLimits($mobile, $ip);
+            $localOtp = LocalDevAuth::fixedOtpCode();
+            if ($localOtp === null) {
+                $this->enforceSmsRateLimits($mobile, $ip);
+            }
 
-            $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $code = $localOtp ?? str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $expiresAt = gmdate('Y-m-d H:i:s', time() + 300); // 5 minutes
 
             $db = Database::getConnection();
@@ -253,6 +257,18 @@ class AuthService
                 'INSERT INTO login_codes (user_id, code, expires_at) VALUES (?, ?, ?)'
             );
             $stmt->execute([$user['id'], $code, $expiresAt]);
+
+            if ($localOtp !== null) {
+                error_log('[' . date('Y-m-d H:i:s') . '] AuthService [LOCAL DEV]: SMS skipped, fixed local OTP active for user ' . $user['id'] . PHP_EOL, 3, __DIR__ . '/../../../storage/logs/app.log');
+                return [
+                    'requires_2fa'  => true,
+                    'two_fa_method' => TotpService::METHOD_SMS,
+                    'user_id'       => (int) $user['id'],
+                    'username'      => $user['username'],
+                    'role'          => $role,
+                    'phone_mask'    => 'local-dev',
+                ];
+            }
 
             $sent = $this->sms->sendVerificationCode($mobile, $code);
 
