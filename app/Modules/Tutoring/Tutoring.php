@@ -5,6 +5,7 @@ namespace App\Modules\Tutoring;
 use App\Core\ApiException;
 use App\Core\Database;
 use App\Modules\Bot\IranDay;
+use App\Modules\Exams\StandardLessonCatalog;
 use PDO;
 
 class Tutoring
@@ -69,7 +70,7 @@ class Tutoring
             ];
         }
 
-        return $items;
+        return self::attachClassroomLessons($items);
     }
 
     /**
@@ -143,7 +144,7 @@ class Tutoring
             $items[] = self::shapeClassroom($row);
         }
 
-        return $items;
+        return self::attachClassroomLessons($items);
     }
 
     /**
@@ -164,6 +165,8 @@ class Tutoring
         $instructorId = isset($data['instructor_id']) && (int) $data['instructor_id'] > 0
             ? (int) $data['instructor_id']
             : 0;
+        $hasLessons = array_key_exists('lessons', $data);
+        $lessons = $hasLessons ? self::validateClassroomLessons($data['lessons']) : [];
 
         if ($name === '' && $teacherName !== '') {
             $name = $teacherName;
@@ -201,6 +204,9 @@ class Tutoring
                 'created_at'    => IranDay::nowUtc(),
             ]);
             $roomId = (int) $db->lastInsertId();
+            if ($hasLessons) {
+                self::replaceClassroomLessons($db, $roomId, $lessons);
+            }
             $after = self::classroomDetailById($roomId);
             self::recordClassroomAuditLog($db, $roomId, $instructorId, $actor, 'created', null, $after);
             $db->commit();
@@ -238,22 +244,58 @@ class Tutoring
             ? (int) $data['sort_order']
             : (int) $existing['sort_order'];
 
+        $hasInstructorId = array_key_exists('instructor_id', $data);
+        $instructorId = (int) $existing['instructor_id'];
+        if ($hasInstructorId) {
+            $rawInstructorId = $data['instructor_id'];
+            if ($rawInstructorId === null || $rawInstructorId === '' || (int) $rawInstructorId <= 0) {
+                throw new ApiException('انتخاب مدرس رسمی برای کلاس الزامی است', 422, 'VALIDATION_ERROR');
+            }
+            $instructorId = (int) $rawInstructorId;
+            $checkInstructor = $db->prepare('SELECT id FROM instructors WHERE id = :id LIMIT 1');
+            $checkInstructor->execute(['id' => $instructorId]);
+            if ($checkInstructor->fetchColumn() === false) {
+                throw new ApiException('مدرس مورد نظر یافت نشد', 404, 'NOT_FOUND');
+            }
+        }
+
+        $hasIsActive = array_key_exists('is_active', $data);
+        $isActive = $hasIsActive
+            ? (($data['is_active'] === true || $data['is_active'] === 1 || $data['is_active'] === '1') ? 1 : 0)
+            : ($existing['is_active'] ? 1 : 0);
+
+        $hasLessons = array_key_exists('lessons', $data);
+        $lessons = $hasLessons ? self::validateClassroomLessons($data['lessons']) : null;
+
         $teacherName = array_key_exists('teacher_name', $data) ? trim((string) $data['teacher_name']) : null;
         $field = array_key_exists('field', $data) ? trim((string) $data['field']) : null;
 
         $db->beginTransaction();
         try {
             $stmt = $db->prepare(
-                'UPDATE tutoring_classrooms SET name = :name, sort_order = :sort_order WHERE id = :id'
+                'UPDATE tutoring_classrooms
+                    SET name = :name,
+                        instructor_id = :instructor_id,
+                        sort_order = :sort_order,
+                        is_active = :is_active
+                  WHERE id = :id'
             );
             $stmt->execute([
-                'name'       => $name,
-                'sort_order' => $sortOrder,
-                'id'         => $classroomId,
+                'name'          => $name,
+                'instructor_id' => $instructorId,
+                'sort_order'    => $sortOrder,
+                'is_active'     => $isActive,
+                'id'            => $classroomId,
             ]);
 
-            if (($teacherName !== null || $field !== null) && (int) $existing['instructor_id'] > 0) {
-                self::updateInstructorMetadata($db, (int) $existing['instructor_id'], $teacherName, $field);
+            // Preserve legacy behavior when instructor_id is omitted, but never overwrite
+            // an explicitly selected official instructor's name/title with classroom fields.
+            if (!$hasInstructorId && ($teacherName !== null || $field !== null) && $instructorId > 0) {
+                self::updateInstructorMetadata($db, $instructorId, $teacherName, $field);
+            }
+
+            if ($hasLessons && $lessons !== null) {
+                self::replaceClassroomLessons($db, $classroomId, $lessons);
             }
 
             $updated = self::classroomDetailById($classroomId);
@@ -417,7 +459,9 @@ class Tutoring
             throw new ApiException('کلاس درس یافت نشد', 404, 'NOT_FOUND');
         }
 
-        return self::shapeClassroom($row);
+        $shaped = self::shapeClassroom($row);
+        $withLessons = self::attachClassroomLessons([$shaped]);
+        return $withLessons[0];
     }
 
     /**
@@ -879,7 +923,112 @@ class Tutoring
             'field'          => $teacherTitle !== '' ? $teacherTitle : null,
             'sort_order'     => (int) $row['sort_order'],
             'is_active'      => (bool) $row['is_active'],
+            'lessons'        => [],
         ];
+    }
+
+    /**
+     * Validate and canonicalize classroom lesson names against the single backend catalog.
+     *
+     * @param mixed $rawLessons
+     * @return array<int, string>
+     */
+    private static function validateClassroomLessons(mixed $rawLessons): array
+    {
+        if ($rawLessons === null) {
+            return [];
+        }
+        if (!is_array($rawLessons)) {
+            throw new ApiException('فهرست درس‌های کلاس باید آرایه باشد', 422, 'VALIDATION_ERROR');
+        }
+
+        $catalog = new StandardLessonCatalog();
+        $result = [];
+        foreach ($rawLessons as $entry) {
+            if (!is_string($entry)) {
+                throw new ApiException('نام درس کلاس نامعتبر است', 422, 'VALIDATION_ERROR');
+            }
+            $trimmed = trim($entry);
+            if ($trimmed === '') {
+                continue;
+            }
+            $canonical = $catalog->canonicalize($trimmed);
+            if ($canonical === null) {
+                throw new ApiException("درس استاندارد «{$trimmed}» معتبر نیست", 422, 'VALIDATION_ERROR');
+            }
+            $result[$canonical] = $canonical;
+        }
+
+        return array_values($result);
+    }
+
+    /**
+     * @param array<int, string> $lessons
+     */
+    private static function replaceClassroomLessons(PDO $db, int $classroomId, array $lessons): void
+    {
+        $del = $db->prepare('DELETE FROM classroom_lessons WHERE classroom_id = :classroom_id');
+        $del->execute(['classroom_id' => $classroomId]);
+
+        if ($lessons === []) {
+            return;
+        }
+
+        $ins = $db->prepare(
+            'INSERT INTO classroom_lessons (classroom_id, standard_lesson, created_at)
+             VALUES (:classroom_id, :standard_lesson, :created_at)'
+        );
+        $now = IranDay::nowUtc();
+        foreach ($lessons as $lesson) {
+            $ins->execute([
+                'classroom_id'    => $classroomId,
+                'standard_lesson' => $lesson,
+                'created_at'      => $now,
+            ]);
+        }
+    }
+
+    /**
+     * Hydrate `lessons` arrays for a list of shaped classrooms in a single query.
+     *
+     * @param array<int, array<string, mixed>> $classrooms
+     * @return array<int, array<string, mixed>>
+     */
+    private static function attachClassroomLessons(array $classrooms): array
+    {
+        if ($classrooms === []) {
+            return $classrooms;
+        }
+
+        $ids = array_values(array_unique(array_map(
+            static fn (array $c): int => (int) ($c['id'] ?? $c['classroom_id'] ?? 0),
+            $classrooms
+        )));
+        $ids = array_values(array_filter($ids, static fn (int $id): bool => $id > 0));
+        if ($ids === []) {
+            return $classrooms;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = Database::getConnection()->prepare(
+            "SELECT classroom_id, standard_lesson
+               FROM classroom_lessons
+              WHERE classroom_id IN ({$placeholders})
+              ORDER BY standard_lesson ASC"
+        );
+        $stmt->execute($ids);
+        $map = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $map[(int) $row['classroom_id']][] = (string) $row['standard_lesson'];
+        }
+
+        foreach ($classrooms as &$classroom) {
+            $cid = (int) ($classroom['id'] ?? $classroom['classroom_id'] ?? 0);
+            $classroom['lessons'] = $map[$cid] ?? [];
+        }
+        unset($classroom);
+
+        return $classrooms;
     }
 
     private static function resolveOrCreateInstructorForClassroom(
@@ -1042,7 +1191,7 @@ class Tutoring
             }
         }
 
-        $trackedFields = ['name', 'teacher_name', 'field', 'instructor_id', 'sort_order', 'is_active'];
+        $trackedFields = ['name', 'teacher_name', 'field', 'instructor_id', 'sort_order', 'is_active', 'lessons'];
         $diff = [];
 
         if ($before === null && $after !== null) {

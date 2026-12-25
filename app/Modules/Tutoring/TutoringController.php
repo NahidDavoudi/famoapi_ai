@@ -296,6 +296,27 @@ class TutoringController
         }
     }
 
+    #[OA\Get(
+        path: '/api/v1/tutoring/standard-lessons',
+        tags: ['Tutoring'],
+        summary: 'List canonical standard lessons from the single backend source of truth',
+        operationId: 'tutoringListStandardLessons',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Canonical standard lesson names', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+        ]
+    )]
+    public function standardLessons(Request $request, Response $response): Response
+    {
+        try {
+            return $this->ok($response, $this->service->listStandardLessons());
+        } catch (ApiException $e) {
+            return $this->fail($response, $e);
+        }
+    }
+
     #[OA\Post(
         path: '/api/v1/tutoring/classrooms',
         tags: ['Tutoring'],
@@ -423,7 +444,9 @@ class TutoringController
         if ($name !== null) {
             $validator->string('name', 'نام کلاس', $name)->maxLength('name', 'نام کلاس', $name, 100);
         }
-        $validator->integer('sort_order', 'ترتیب نمایش', $body['sort_order'] ?? null, 0);
+        $validator
+            ->positiveInt('instructor_id', 'شناسه مدرس', $body['instructor_id'] ?? null)
+            ->integer('sort_order', 'ترتیب نمایش', $body['sort_order'] ?? null, 0);
         if (isset($body['teacher_name']) && $body['teacher_name'] !== null) {
             $validator->string('teacher_name', 'نام مدرس', $body['teacher_name'])
                 ->maxLength('teacher_name', 'نام مدرس', $body['teacher_name'], 255);
