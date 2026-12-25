@@ -81,6 +81,8 @@ use App\Modules\DailySessions\ReferralController;
 use App\Modules\DailySessions\ReferralService;
 use App\Modules\DailySessions\CheckinController;
 use App\Modules\DailySessions\CheckinService;
+use App\Modules\TeacherQuestions\TeacherQuestionController;
+use App\Modules\TeacherQuestions\TeacherQuestionService;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Slim\App;
@@ -156,6 +158,7 @@ return function (App $app) {
     $dailySessionController = new DailySessionController(new DailySessionService());
     $referralController = new ReferralController(new ReferralService());
     $checkinController = new CheckinController(new CheckinService());
+    $teacherQuestionController = new TeacherQuestionController(new TeacherQuestionService());
     $requireContentAccess = new ContentAccessMiddleware();
 
     // Health
@@ -539,6 +542,7 @@ return function (App $app) {
     $app->post('/api/v1/tutoring/sessions/{id:[0-9]+}/end', [$tutoringController, 'endSession'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/board', [$tutoringController, 'board'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms', [$tutoringController, 'listClassrooms'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tutoring/standard-lessons', [$tutoringController, 'standardLessons'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tutoring/classrooms', [$tutoringController, 'createClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms/{id:[0-9]+}/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
@@ -575,6 +579,11 @@ return function (App $app) {
     $app->get('/api/v1/teacher/referrals', [$referralController, 'teacherReferrals'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/referrals/{id:[0-9]+}/start', [$referralController, 'start'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/referrals/{id:[0-9]+}/end', [$referralController, 'end'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/teacher/question-mark-tags', [$teacherQuestionController, 'listTags'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/teacher/students/{student_id:[0-9]+}/exams', [$teacherQuestionController, 'listStudentExams'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/teacher/exam-sessions/{exam_session_id:[0-9]+}/questions', [$teacherQuestionController, 'getExamQuestions'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/teacher/exam-sessions/{exam_session_id:[0-9]+}/question-marks', [$teacherQuestionController, 'upsertMark'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/teacher/exam-sessions/{exam_session_id:[0-9]+}/question-marks', [$teacherQuestionController, 'deleteMark'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
 
     // Admin Teacher Check-ins Report & Internal Manager Accounts (admin only)
     $app->get('/api/v1/checkins', [$checkinController, 'list'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);

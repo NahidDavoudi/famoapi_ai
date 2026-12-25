@@ -1,0 +1,1277 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Modules\TeacherQuestions;
+
+use App\Core\ApiException;
+use App\Core\Database;
+use App\Core\Logger;
+use App\Modules\Auth\User;
+use App\Modules\Bot\IranDay;
+use App\Modules\Exams\StandardLessonCatalog;
+use App\Modules\Lernito\QuestionHtmlSanitizer;
+use PDO;
+
+/**
+ * Backend-enforced question review and marking service for instructors.
+ *
+ * Authorization chain enforced on EVERY read and write:
+ *   authenticated instructor -> classroom owned by instructor -> non-cancelled
+ *   student referral to that classroom -> finalized electronic sheet (`status='applied'`)
+ *   -> question's resolved standard lesson in expanded classroom lessons
+ *      (middle-school «علوم» granted to Physics, Chemistry, and Biology).
+ */
+final class TeacherQuestionService
+{
+    private ?PDO $db;
+    private StandardLessonCatalog $catalog;
+    /** @var callable(string, array<string, mixed>): void */
+    private $warningLogger;
+
+    /**
+     * @param callable(string, array<string, mixed>): void|null $warningLogger
+     */
+    public function __construct(
+        ?PDO $db = null,
+        ?StandardLessonCatalog $catalog = null,
+        ?callable $warningLogger = null
+    ) {
+        $this->db = $db;
+        $this->catalog = $catalog ?? new StandardLessonCatalog();
+        $this->warningLogger = $warningLogger ?? static function (string $message, array $context): void {
+            Logger::warning($message, $context);
+        };
+    }
+
+    /**
+     * Active tag catalog (editable in DB without code/schema changes).
+     *
+     * @return array<int, array{id: int, slug: string, label: string, sort_order: int}>
+     */
+    public function listActiveTags(): array
+    {
+        $stmt = $this->db()->query(
+            'SELECT id, slug, label, sort_order
+               FROM question_mark_tags
+              WHERE is_active = 1
+              ORDER BY sort_order ASC, id ASC'
+        );
+
+        $tags = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $tags[] = [
+                'id' => (int) $row['id'],
+                'slug' => (string) $row['slug'],
+                'label' => (string) $row['label'],
+                'sort_order' => (int) $row['sort_order'],
+            ];
+        }
+
+        return $tags;
+    }
+
+    /**
+     * List exam sessions/results for a student referred to this instructor's classroom.
+     * Clearly classifies electronic finalized vs draft vs manual exams so UI never renders blank.
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function listStudentExams(object $user, int $studentId, array $params = []): array
+    {
+        if ($studentId <= 0) {
+            throw new ApiException('شناسه دانش‌آموز نامعتبر است.', 422, 'VALIDATION_ERROR');
+        }
+
+        $instructorId = $this->resolveAuthorizedInstructorId($user, $params);
+        $referralId = $this->parsePositiveInt($params['referral_id'] ?? null);
+        $access = $this->authorizeStudentReferral($instructorId, $studentId, $referralId);
+
+        $student = $this->loadStudent($studentId);
+        $isAbsent = $this->isInstructorAbsentToday($instructorId);
+        $mappedLessons = $access['mapped_lessons'];
+        $allowedLessons = $this->catalog->expandAllowedLessons($mappedLessons);
+
+        $availabilityStatus = 'ready';
+        $availabilityMessage = null;
+        if ($isAbsent) {
+            $availabilityStatus = 'instructor_absent';
+            $availabilityMessage = 'وضعیت امروز شما «غایب» ثبت شده است. برای مشاهده و بررسی سؤال‌های دانش‌آموز، ابتدا وضعیت خود را به «آماده» تغییر دهید.';
+        } elseif ($mappedLessons === []) {
+            $availabilityStatus = 'classroom_lessons_not_configured';
+            $availabilityMessage = 'هنوز درسی برای این کلاس تعریف نشده است. لطفاً با مدیر داخلی یا ادمین هماهنگ کنید.';
+        }
+
+        $exams = [];
+        if (!$isAbsent) {
+            $exams = $this->loadStudentExamSummaries($studentId);
+            if ($exams === [] && $availabilityStatus === 'ready') {
+                $availabilityStatus = 'no_exams';
+                $availabilityMessage = 'هنوز هیچ آزمونی برای این دانش‌آموز ثبت نشده است.';
+            }
+        }
+
+        return [
+            'student' => $student,
+            'classroom' => $access['primary_classroom'],
+            'classroom_lessons' => $mappedLessons,
+            'allowed_lessons' => $allowedLessons,
+            'instructor_absent' => $isAbsent,
+            'availability_status' => $availabilityStatus,
+            'availability_message' => $availabilityMessage,
+            'exams' => $exams,
+        ];
+    }
+
+    /**
+     * Load lesson-filtered finalized electronic questions for a referred student's exam session.
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function getExamQuestions(object $user, int $examSessionId, array $params = []): array
+    {
+        if ($examSessionId <= 0) {
+            throw new ApiException('شناسه جلسه آزمون نامعتبر است.', 422, 'VALIDATION_ERROR');
+        }
+
+        $instructorId = $this->resolveAuthorizedInstructorId($user, $params);
+        $referralId = $this->parsePositiveInt($params['referral_id'] ?? null);
+        $session = $this->requireExamSession($examSessionId);
+        $studentId = (int) $session['student_id'];
+
+        $access = $this->authorizeStudentReferral($instructorId, $studentId, $referralId);
+        $student = $this->loadStudent($studentId);
+        $mappedLessons = $access['mapped_lessons'];
+        $allowedLessons = $this->catalog->expandAllowedLessons($mappedLessons);
+        $tagsCatalog = $this->listActiveTags();
+
+        $baseResponse = [
+            'exam_session' => [
+                'id' => $examSessionId,
+                'exam_date' => (string) $session['exam_date'],
+                'shelf_name' => (string) ($session['shelf_name_snapshot'] ?? ''),
+            ],
+            'student' => $student,
+            'classroom' => $access['primary_classroom'],
+            'classroom_lessons' => $mappedLessons,
+            'allowed_lessons' => $allowedLessons,
+            'instructor_absent' => false,
+            'availability_status' => 'ready',
+            'availability_message' => null,
+            'counts' => [
+                'total' => 0,
+                'correct' => 0,
+                'wrong' => 0,
+                'blank' => 0,
+                'marked' => 0,
+            ],
+            'unmapped_count' => 0,
+            'tags_catalog' => $tagsCatalog,
+            'questions' => [],
+        ];
+
+        if ($this->isInstructorAbsentToday($instructorId)) {
+            $baseResponse['instructor_absent'] = true;
+            $baseResponse['availability_status'] = 'instructor_absent';
+            $baseResponse['availability_message'] = 'وضعیت امروز شما «غایب» ثبت شده است. برای مشاهده و علامت‌گذاری سؤال‌ها، ابتدا وضعیت خود را به «آماده» تغییر دهید.';
+            return $baseResponse;
+        }
+
+        $sheetState = $this->inspectAnswerSheetState($examSessionId, $studentId);
+        if ($sheetState['status'] !== 'applied') {
+            $baseResponse['availability_status'] = $sheetState['status'];
+            $baseResponse['availability_message'] = $sheetState['message'];
+            return $baseResponse;
+        }
+
+        if ($mappedLessons === []) {
+            $baseResponse['availability_status'] = 'classroom_lessons_not_configured';
+            $baseResponse['availability_message'] = 'هنوز درسی برای این کلاس تعریف نشده است. لطفاً با مدیر داخلی یا ادمین هماهنگ کنید.';
+            return $baseResponse;
+        }
+
+        $grading = $this->decodeJsonArray($sheetState['sheet']['grading_json'] ?? null);
+        $perQuestion = is_array($grading['per_question'] ?? null) ? $grading['per_question'] : [];
+        $questionData = $this->loadQuestionContentAndLessons($perQuestion);
+        $marksMap = $this->loadMarksForSession($studentId, $examSessionId);
+
+        $visibleQuestions = [];
+        $counts = [
+            'total' => 0,
+            'correct' => 0,
+            'wrong' => 0,
+            'blank' => 0,
+            'marked' => 0,
+        ];
+        $unmappedCount = 0;
+
+        foreach ($perQuestion as $graded) {
+            if (!is_array($graded)) {
+                continue;
+            }
+            $outcome = (string) ($graded['outcome'] ?? '');
+            if (!in_array($outcome, ['correct', 'wrong', 'blank'], true)) {
+                continue;
+            }
+
+            $questionId = trim((string) ($graded['question_id'] ?? ''));
+            if ($questionId === '') {
+                continue;
+            }
+            $subPartIndex = array_key_exists('sub_part_index', $graded) && $graded['sub_part_index'] !== null
+                ? (int) $graded['sub_part_index']
+                : null;
+            $partIndex = $subPartIndex ?? 0;
+
+            $qRow = $questionData['questions'][$questionId] ?? null;
+            $partLesson = $qRow !== null
+                ? ($questionData['parts'][(int) $qRow['id']][$partIndex] ?? null)
+                : null;
+            $primaryLesson = $qRow !== null ? ($qRow['primary_lesson'] ?? null) : null;
+
+            $lessonInfo = $this->catalog->resolveQuestionLesson(
+                $graded,
+                $partLesson !== null ? (string) $partLesson : null,
+                $primaryLesson !== null ? (string) $primaryLesson : null,
+                $student['field']
+            );
+
+            if ($lessonInfo['is_unmapped'] || $lessonInfo['canonical_lesson'] === null) {
+                $unmappedCount++;
+                $this->logUnmapped($examSessionId, $questionId, $subPartIndex, $lessonInfo['raw_label'], $lessonInfo['source']);
+                continue;
+            }
+
+            $canonicalLesson = $lessonInfo['canonical_lesson'];
+            if (!$this->catalog->isLessonAllowed($canonicalLesson, $allowedLessons)) {
+                continue;
+            }
+
+            $unitContent = $this->resolveUnitContent($qRow, $subPartIndex);
+            $unitKey = self::buildUnitKey($subPartIndex);
+            $markKey = $questionId . '|' . $unitKey;
+            $mark = $marksMap[$markKey] ?? null;
+
+            $choices = $unitContent['choices'];
+            $studentChoice = array_key_exists('choice', $graded) && $graded['choice'] !== null
+                ? (int) $graded['choice']
+                : null;
+            $correctChoice = array_key_exists('correct', $graded) && $graded['correct'] !== null
+                ? (int) $graded['correct']
+                : null;
+
+            $visibleQuestions[] = [
+                'lernito_question_id' => $questionId,
+                'sub_part_index' => $subPartIndex,
+                'unit_key' => $unitKey,
+                'position' => (int) ($graded['position'] ?? 0),
+                'parent_position' => (int) ($graded['parent_position'] ?? 0),
+                'outcome' => $outcome,
+                'standard_lesson' => $canonicalLesson,
+                'raw_lesson' => $lessonInfo['raw_label'],
+                'lesson_source' => $lessonInfo['source'],
+                'chapter' => isset($graded['chapter']) && $graded['chapter'] !== null ? (string) $graded['chapter'] : null,
+                'parent_question_html' => $unitContent['parent_question_html'],
+                'question_html' => $unitContent['question_html'],
+                'choices' => $choices,
+                'student_choice' => $studentChoice,
+                'student_answer' => $studentChoice !== null ? ($choices[$studentChoice] ?? null) : null,
+                'correct_choice' => $correctChoice,
+                'correct_answer' => $correctChoice !== null ? ($choices[$correctChoice] ?? null) : null,
+                'content_available' => $unitContent['available'],
+                'is_marked' => $mark !== null,
+                'mark' => $mark,
+            ];
+
+            $counts['total']++;
+            $counts[$outcome]++;
+            if ($mark !== null) {
+                $counts['marked']++;
+            }
+        }
+
+        $baseResponse['counts'] = $counts;
+        $baseResponse['unmapped_count'] = $unmappedCount;
+        $baseResponse['questions'] = $visibleQuestions;
+
+        if ($visibleQuestions === []) {
+            if ($unmappedCount > 0) {
+                $baseResponse['availability_status'] = 'unmapped_lessons_only';
+                $baseResponse['availability_message'] = 'درس سؤال‌های این آزمون با فهرست درس‌های استاندارد تطبیق داده نشد و برای بررسی ثبت شده است.';
+            } else {
+                $baseResponse['availability_status'] = 'no_questions_for_lesson';
+                $baseResponse['availability_message'] = 'در این آزمون سؤالی مربوط به درس‌های کلاس شما وجود ندارد.';
+            }
+        }
+
+        return $baseResponse;
+    }
+
+    /**
+     * One-tap mark create/update (idempotent per student + exam session + question + unit_key).
+     * Correct questions are explicitly allowed to be marked.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function upsertMark(object $user, int $examSessionId, array $payload): array
+    {
+        $context = $this->authorizeQuestionMutation($user, $examSessionId, $payload);
+        $tagIds = $this->validateTagIds($payload['tag_ids'] ?? []);
+
+        $db = $this->db();
+        $now = IranDay::nowUtc();
+        $startedTx = !$db->inTransaction();
+        if ($startedTx) {
+            $db->beginTransaction();
+        }
+
+        try {
+            $existingStmt = $db->prepare(
+                'SELECT id FROM teacher_question_marks
+                  WHERE student_id = :student_id
+                    AND exam_session_id = :exam_session_id
+                    AND lernito_question_id = :question_id
+                    AND unit_key = :unit_key
+                  LIMIT 1'
+            );
+            $existingStmt->execute([
+                'student_id' => $context['student_id'],
+                'exam_session_id' => $examSessionId,
+                'question_id' => $context['question_id'],
+                'unit_key' => $context['unit_key'],
+            ]);
+            $existingId = $existingStmt->fetchColumn();
+
+            if ($existingId !== false) {
+                $markId = (int) $existingId;
+                $upd = $db->prepare(
+                    'UPDATE teacher_question_marks
+                        SET instructor_id = :instructor_id,
+                            classroom_id = :classroom_id,
+                            referral_id = :referral_id,
+                            standard_lesson_snapshot = :lesson,
+                            updated_at = :updated_at
+                      WHERE id = :id'
+                );
+                $upd->bindValue(':instructor_id', $context['instructor_id'], PDO::PARAM_INT);
+                $upd->bindValue(':classroom_id', $context['classroom_id'], $context['classroom_id'] !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                $upd->bindValue(':referral_id', $context['referral_id'], $context['referral_id'] !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                $upd->bindValue(':lesson', $context['canonical_lesson']);
+                $upd->bindValue(':updated_at', $now);
+                $upd->bindValue(':id', $markId, PDO::PARAM_INT);
+                $upd->execute();
+                $created = false;
+            } else {
+                try {
+                    $ins = $db->prepare(
+                        'INSERT INTO teacher_question_marks
+                            (student_id, exam_session_id, lernito_question_id, sub_part_index, unit_key,
+                             standard_lesson_snapshot, instructor_id, classroom_id, referral_id, created_at, updated_at)
+                         VALUES
+                            (:student_id, :exam_session_id, :question_id, :sub_part_index, :unit_key,
+                             :lesson, :instructor_id, :classroom_id, :referral_id, :created_at, :updated_at)'
+                    );
+                    $ins->bindValue(':student_id', $context['student_id'], PDO::PARAM_INT);
+                    $ins->bindValue(':exam_session_id', $examSessionId, PDO::PARAM_INT);
+                    $ins->bindValue(':question_id', $context['question_id']);
+                    $ins->bindValue(':sub_part_index', $context['sub_part_index'], $context['sub_part_index'] !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $ins->bindValue(':unit_key', $context['unit_key']);
+                    $ins->bindValue(':lesson', $context['canonical_lesson']);
+                    $ins->bindValue(':instructor_id', $context['instructor_id'], PDO::PARAM_INT);
+                    $ins->bindValue(':classroom_id', $context['classroom_id'], $context['classroom_id'] !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $ins->bindValue(':referral_id', $context['referral_id'], $context['referral_id'] !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $ins->bindValue(':created_at', $now);
+                    $ins->bindValue(':updated_at', $now);
+                    $ins->execute();
+                    $markId = (int) $db->lastInsertId();
+                    $created = true;
+                } catch (\PDOException $e) {
+                    if (!in_array((string) $e->getCode(), ['23000', '23505'], true)) {
+                        throw $e;
+                    }
+                    // Concurrent duplicate request resolved idempotently.
+                    $existingStmt->execute([
+                        'student_id' => $context['student_id'],
+                        'exam_session_id' => $examSessionId,
+                        'question_id' => $context['question_id'],
+                        'unit_key' => $context['unit_key'],
+                    ]);
+                    $markId = (int) $existingStmt->fetchColumn();
+                    $upd = $db->prepare(
+                        'UPDATE teacher_question_marks
+                            SET instructor_id = :instructor_id,
+                                classroom_id = :classroom_id,
+                                referral_id = :referral_id,
+                                standard_lesson_snapshot = :lesson,
+                                updated_at = :updated_at
+                          WHERE id = :id'
+                    );
+                    $upd->bindValue(':instructor_id', $context['instructor_id'], PDO::PARAM_INT);
+                    $upd->bindValue(':classroom_id', $context['classroom_id'], $context['classroom_id'] !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $upd->bindValue(':referral_id', $context['referral_id'], $context['referral_id'] !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                    $upd->bindValue(':lesson', $context['canonical_lesson']);
+                    $upd->bindValue(':updated_at', $now);
+                    $upd->bindValue(':id', $markId, PDO::PARAM_INT);
+                    $upd->execute();
+                    $created = false;
+                }
+            }
+
+            $db->prepare('DELETE FROM teacher_question_mark_tags WHERE mark_id = :mark_id')
+                ->execute(['mark_id' => $markId]);
+
+            if ($tagIds !== []) {
+                $insTag = $db->prepare(
+                    'INSERT INTO teacher_question_mark_tags (mark_id, tag_id, created_at)
+                     VALUES (:mark_id, :tag_id, :created_at)'
+                );
+                foreach ($tagIds as $tagId) {
+                    $insTag->execute([
+                        'mark_id' => $markId,
+                        'tag_id' => $tagId,
+                        'created_at' => $now,
+                    ]);
+                }
+            }
+
+            if ($startedTx) {
+                $db->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($startedTx && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+
+        $saved = $this->loadMarkById($markId);
+
+        return [
+            'created' => $created,
+            'mark' => $saved,
+        ];
+    }
+
+    /**
+     * Remove a question mark (idempotent) with full student/referral/lesson authorization.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{removed: bool, lernito_question_id: string, sub_part_index: ?int, unit_key: string}
+     */
+    public function deleteMark(object $user, int $examSessionId, array $payload): array
+    {
+        $context = $this->authorizeQuestionMutation($user, $examSessionId, $payload);
+        $db = $this->db();
+
+        $stmt = $db->prepare(
+            'DELETE FROM teacher_question_marks
+              WHERE student_id = :student_id
+                AND exam_session_id = :exam_session_id
+                AND lernito_question_id = :question_id
+                AND unit_key = :unit_key'
+        );
+        $stmt->execute([
+            'student_id' => $context['student_id'],
+            'exam_session_id' => $examSessionId,
+            'question_id' => $context['question_id'],
+            'unit_key' => $context['unit_key'],
+        ]);
+
+        return [
+            'removed' => $stmt->rowCount() > 0,
+            'lernito_question_id' => $context['question_id'],
+            'sub_part_index' => $context['sub_part_index'],
+            'unit_key' => $context['unit_key'],
+        ];
+    }
+
+    public static function buildUnitKey(?int $subPartIndex): string
+    {
+        return $subPartIndex === null ? 'single' : 'part:' . $subPartIndex;
+    }
+
+    // -------------------------------------------------------------------------
+    // Authorization & Validation Helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{
+     *   instructor_id: int,
+     *   student_id: int,
+     *   classroom_id: ?int,
+     *   referral_id: ?int,
+     *   question_id: string,
+     *   sub_part_index: ?int,
+     *   unit_key: string,
+     *   canonical_lesson: string
+     * }
+     */
+    private function authorizeQuestionMutation(object $user, int $examSessionId, array $payload): array
+    {
+        if ($examSessionId <= 0) {
+            throw new ApiException('شناسه جلسه آزمون نامعتبر است.', 422, 'VALIDATION_ERROR');
+        }
+
+        $questionId = trim((string) ($payload['lernito_question_id'] ?? $payload['question_id'] ?? ''));
+        if ($questionId === '' || strlen($questionId) > 64) {
+            throw new ApiException('شناسه سؤال لرنیتو نامعتبر است.', 422, 'VALIDATION_ERROR');
+        }
+
+        $subPartIndex = $this->parseSubPartIndex($payload['sub_part_index'] ?? null);
+        $unitKey = self::buildUnitKey($subPartIndex);
+
+        $instructorId = $this->resolveAuthorizedInstructorId($user, $payload);
+        $referralId = $this->parsePositiveInt($payload['referral_id'] ?? null);
+        $session = $this->requireExamSession($examSessionId);
+        $studentId = (int) $session['student_id'];
+
+        $access = $this->authorizeStudentReferral($instructorId, $studentId, $referralId);
+        if ($this->isInstructorAbsentToday($instructorId)) {
+            throw new ApiException(
+                'وضعیت امروز شما «غایب» ثبت شده است و امکان ثبت یا حذف علامت وجود ندارد.',
+                409,
+                'INSTRUCTOR_ABSENT'
+            );
+        }
+
+        $sheetState = $this->inspectAnswerSheetState($examSessionId, $studentId);
+        if ($sheetState['status'] !== 'applied') {
+            throw new ApiException($sheetState['message'] ?? 'پاسخبرگ نهایی نشده است.', 409, 'SHEET_NOT_FINALIZED');
+        }
+
+        $mappedLessons = $access['mapped_lessons'];
+        if ($mappedLessons === []) {
+            throw new ApiException('هنوز درسی برای این کلاس تعریف نشده است.', 403, 'FORBIDDEN');
+        }
+        $allowedLessons = $this->catalog->expandAllowedLessons($mappedLessons);
+
+        $grading = $this->decodeJsonArray($sheetState['sheet']['grading_json'] ?? null);
+        $perQuestion = is_array($grading['per_question'] ?? null) ? $grading['per_question'] : [];
+        $matchedUnit = null;
+        foreach ($perQuestion as $graded) {
+            if (!is_array($graded)) {
+                continue;
+            }
+            $outcome = (string) ($graded['outcome'] ?? '');
+            if (!in_array($outcome, ['correct', 'wrong', 'blank'], true)) {
+                continue;
+            }
+            $gQid = trim((string) ($graded['question_id'] ?? ''));
+            $gSub = array_key_exists('sub_part_index', $graded) && $graded['sub_part_index'] !== null
+                ? (int) $graded['sub_part_index']
+                : null;
+            if ($gQid === $questionId && $gSub === $subPartIndex) {
+                $matchedUnit = $graded;
+                break;
+            }
+        }
+
+        if ($matchedUnit === null) {
+            throw new ApiException('سؤال یا زیرسؤال مورد نظر در پاسخبرگ نهایی این آزمون یافت نشد.', 404, 'NOT_FOUND');
+        }
+
+        $student = $this->loadStudent($studentId);
+        $questionData = $this->loadQuestionContentAndLessons([$matchedUnit]);
+        $qRow = $questionData['questions'][$questionId] ?? null;
+        $partLesson = $qRow !== null
+            ? ($questionData['parts'][(int) $qRow['id']][$subPartIndex ?? 0] ?? null)
+            : null;
+        $primaryLesson = $qRow !== null ? ($qRow['primary_lesson'] ?? null) : null;
+
+        $lessonInfo = $this->catalog->resolveQuestionLesson(
+            $matchedUnit,
+            $partLesson !== null ? (string) $partLesson : null,
+            $primaryLesson !== null ? (string) $primaryLesson : null,
+            $student['field']
+        );
+
+        if ($lessonInfo['is_unmapped'] || $lessonInfo['canonical_lesson'] === null) {
+            $this->logUnmapped($examSessionId, $questionId, $subPartIndex, $lessonInfo['raw_label'], $lessonInfo['source']);
+            throw new ApiException('درس استاندارد این سؤال مشخص نیست و قابل علامت‌گذاری نیست.', 422, 'LESSON_UNMAPPED');
+        }
+
+        $canonicalLesson = $lessonInfo['canonical_lesson'];
+        if (!$this->catalog->isLessonAllowed($canonicalLesson, $allowedLessons)) {
+            throw new ApiException('شما مجاز به علامت‌گذاری سؤال‌های این درس نیستید.', 403, 'FORBIDDEN');
+        }
+
+        $matchedClassroomId = $access['primary_classroom']['classroom_id'] ?? null;
+        $matchedReferralId = $access['primary_referral_id'];
+        foreach ($access['referrals'] as $ref) {
+            $refAllowed = $this->catalog->expandAllowedLessons($ref['lessons']);
+            if ($this->catalog->isLessonAllowed($canonicalLesson, $refAllowed)) {
+                $matchedClassroomId = $ref['classroom_id'];
+                $matchedReferralId = $ref['referral_id'];
+                break;
+            }
+        }
+
+        return [
+            'instructor_id' => $instructorId,
+            'student_id' => $studentId,
+            'classroom_id' => $matchedClassroomId,
+            'referral_id' => $matchedReferralId,
+            'question_id' => $questionId,
+            'sub_part_index' => $subPartIndex,
+            'unit_key' => $unitKey,
+            'canonical_lesson' => $canonicalLesson,
+        ];
+    }
+
+    /**
+     * Resolve caller's instructor_id.
+     * For role='teacher', any client-supplied instructor_id is strictly ignored.
+     *
+     * @param array<string, mixed> $params
+     */
+    private function resolveAuthorizedInstructorId(object $user, array $params): int
+    {
+        $role = strtolower((string) ($user->role ?? ''));
+        if ($role === 'admin') {
+            $adminOverride = $this->parsePositiveInt($params['instructor_id'] ?? null);
+            if ($adminOverride !== null) {
+                return $adminOverride;
+            }
+            throw new ApiException('برای بررسی به‌عنوان مدیر، شناسه مدرس الزامی است.', 422, 'VALIDATION_ERROR');
+        }
+
+        if ($role !== 'teacher') {
+            throw new ApiException('دسترسی محدود به مدرسان است.', 403, 'FORBIDDEN');
+        }
+
+        $claim = $user->instructor_id ?? null;
+        if ($claim !== null && (int) $claim > 0) {
+            return (int) $claim;
+        }
+
+        $userId = (int) ($user->sub ?? $user->id ?? 0);
+        if ($userId > 0) {
+            $record = User::findById($userId);
+            if ($record !== null && ($record['role'] ?? '') === 'teacher' && (int) ($record['linked_id'] ?? 0) > 0) {
+                return (int) $record['linked_id'];
+            }
+        }
+
+        throw new ApiException('حساب مدرس به هیچ استادی متصل نیست.', 403, 'FORBIDDEN');
+    }
+
+    /**
+     * Enforce that the student has at least one non-cancelled referral to a classroom
+     * owned by $instructorId (and if $referralId is given, verify that exact referral).
+     *
+     * @return array{
+     *   referrals: array<int, array{referral_id: int, classroom_id: int, classroom_name: string, lessons: array<int, string>}>,
+     *   mapped_lessons: array<int, string>,
+     *   primary_classroom: array{classroom_id: int, name: string},
+     *   primary_referral_id: int
+     * }
+     */
+    private function authorizeStudentReferral(int $instructorId, int $studentId, ?int $referralId): array
+    {
+        $sql = "SELECT r.id AS referral_id,
+                       r.classroom_id,
+                       c.name AS classroom_name
+                  FROM remedial_referrals r
+                  INNER JOIN tutoring_classrooms c ON c.id = r.classroom_id
+                 WHERE r.student_id = :student_id
+                   AND c.instructor_id = :instructor_id
+                   AND r.status != 'cancelled'";
+        $params = [
+            'student_id' => $studentId,
+            'instructor_id' => $instructorId,
+        ];
+        if ($referralId !== null) {
+            $sql .= ' AND r.id = :referral_id';
+            $params['referral_id'] = $referralId;
+        }
+        $sql .= ' ORDER BY r.id DESC';
+
+        $stmt = $this->db()->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        if ($rows === []) {
+            throw new ApiException('این دانش‌آموز به کلاس‌های شما ارجاع نشده است.', 403, 'FORBIDDEN');
+        }
+
+        $classroomIds = array_values(array_unique(array_map(
+            static fn (array $r): int => (int) $r['classroom_id'],
+            $rows
+        )));
+        $lessonsByClassroom = $this->loadClassroomLessons($classroomIds);
+
+        $referrals = [];
+        $unionLessons = [];
+        foreach ($rows as $row) {
+            $cid = (int) $row['classroom_id'];
+            $lessons = $lessonsByClassroom[$cid] ?? [];
+            $referrals[] = [
+                'referral_id' => (int) $row['referral_id'],
+                'classroom_id' => $cid,
+                'classroom_name' => (string) $row['classroom_name'],
+                'lessons' => $lessons,
+            ];
+            foreach ($lessons as $lesson) {
+                $unionLessons[$lesson] = $lesson;
+            }
+        }
+
+        $first = $referrals[0];
+        return [
+            'referrals' => $referrals,
+            'mapped_lessons' => array_values($unionLessons),
+            'primary_classroom' => [
+                'classroom_id' => $first['classroom_id'],
+                'name' => $first['classroom_name'],
+            ],
+            'primary_referral_id' => $first['referral_id'],
+        ];
+    }
+
+    /**
+     * @param array<int, int> $classroomIds
+     * @return array<int, array<int, string>>
+     */
+    private function loadClassroomLessons(array $classroomIds): array
+    {
+        if ($classroomIds === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($classroomIds), '?'));
+        $stmt = $this->db()->prepare(
+            "SELECT classroom_id, standard_lesson
+               FROM classroom_lessons
+              WHERE classroom_id IN ({$placeholders})
+              ORDER BY standard_lesson ASC"
+        );
+        $stmt->execute($classroomIds);
+
+        $map = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $canonical = $this->catalog->canonicalize((string) $row['standard_lesson']);
+            if ($canonical !== null) {
+                $map[(int) $row['classroom_id']][$canonical] = $canonical;
+            }
+        }
+
+        return array_map(static fn (array $set): array => array_values($set), $map);
+    }
+
+    private function isInstructorAbsentToday(int $instructorId): bool
+    {
+        $stmt = $this->db()->prepare(
+            'SELECT status
+               FROM tutoring_teacher_status_log
+              WHERE instructor_id = :instructor_id
+                AND status_date = :status_date
+                AND ended_at IS NULL
+              ORDER BY id DESC
+              LIMIT 1'
+        );
+        $stmt->execute([
+            'instructor_id' => $instructorId,
+            'status_date' => IranDay::today(),
+        ]);
+        $status = $stmt->fetchColumn();
+
+        return $status === 'absent';
+    }
+
+    /**
+     * @return array{id: int, name: string, grade: ?int, field: ?string}
+     */
+    private function loadStudent(int $studentId): array
+    {
+        $stmt = $this->db()->prepare('SELECT id, name, grade, field FROM students WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $studentId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new ApiException('دانش‌آموز یافت نشد.', 404, 'NOT_FOUND');
+        }
+
+        return [
+            'id' => (int) $row['id'],
+            'name' => (string) $row['name'],
+            'grade' => $row['grade'] !== null ? (int) $row['grade'] : null,
+            'field' => $row['field'] !== null ? (string) $row['field'] : null,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function requireExamSession(int $examSessionId): array
+    {
+        $stmt = $this->db()->prepare(
+            'SELECT id, student_id, exam_date, shelf_name_snapshot
+               FROM exam_sessions
+              WHERE id = :id
+              LIMIT 1'
+        );
+        $stmt->execute(['id' => $examSessionId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new ApiException('جلسه آزمون یافت نشد.', 404, 'NOT_FOUND');
+        }
+
+        return $row;
+    }
+
+    /**
+     * Authoritative finalized check: exam_answer_sheets.status === 'applied'.
+     * Never relies on exam_results.result_source alone.
+     *
+     * @return array{status: string, message: ?string, sheet: ?array<string, mixed>}
+     */
+    private function inspectAnswerSheetState(int $examSessionId, int $studentId): array
+    {
+        $stmt = $this->db()->prepare(
+            'SELECT id, exam_session_id, student_id, status, grading_json
+               FROM exam_answer_sheets
+              WHERE exam_session_id = :exam_session_id
+                AND student_id = :student_id
+              LIMIT 1'
+        );
+        $stmt->execute([
+            'exam_session_id' => $examSessionId,
+            'student_id' => $studentId,
+        ]);
+        $sheet = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (is_array($sheet)) {
+            if ((string) $sheet['status'] === 'applied') {
+                return ['status' => 'applied', 'message' => null, 'sheet' => $sheet];
+            }
+            return [
+                'status' => 'sheet_not_finalized',
+                'message' => 'پاسخبرگ الکترونیک این آزمون هنوز نهایی نشده است.',
+                'sheet' => null,
+            ];
+        }
+
+        $resStmt = $this->db()->prepare(
+            'SELECT result_source
+               FROM exam_results
+              WHERE exam_session_id = :exam_session_id
+                AND student_id = :student_id'
+        );
+        $resStmt->execute([
+            'exam_session_id' => $examSessionId,
+            'student_id' => $studentId,
+        ]);
+        $sources = array_column($resStmt->fetchAll(PDO::FETCH_ASSOC), 'result_source');
+        if (in_array('electronic', $sources, true)) {
+            return [
+                'status' => 'sheet_not_finalized',
+                'message' => 'پاسخبرگ الکترونیک این آزمون هنوز نهایی نشده است.',
+                'sheet' => null,
+            ];
+        }
+
+        return [
+            'status' => 'manual_exam',
+            'message' => 'این آزمون به‌صورت دستی ثبت شده و نمایش سؤال‌های آن فعال نیست.',
+            'sheet' => null,
+        ];
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function loadStudentExamSummaries(int $studentId): array
+    {
+        $stmt = $this->db()->prepare(
+            'SELECT es.id AS exam_session_id,
+                    es.exam_date,
+                    es.shelf_name_snapshot,
+                    eas.status AS sheet_status
+               FROM exam_sessions es
+               LEFT JOIN exam_answer_sheets eas
+                 ON eas.exam_session_id = es.id
+                AND eas.student_id = es.student_id
+              WHERE es.student_id = :student_id
+              ORDER BY es.exam_date DESC, es.id DESC'
+        );
+        $stmt->execute(['student_id' => $studentId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $sessionIds = array_map(static fn (array $r): int => (int) $r['exam_session_id'], $rows);
+        $electronicResultSessions = [];
+        if ($sessionIds !== []) {
+            $placeholders = implode(',', array_fill(0, count($sessionIds), '?'));
+            $rs = $this->db()->prepare(
+                "SELECT DISTINCT exam_session_id
+                   FROM exam_results
+                  WHERE student_id = ?
+                    AND exam_session_id IN ({$placeholders})
+                    AND result_source = 'electronic'"
+            );
+            $rs->execute(array_merge([$studentId], $sessionIds));
+            foreach ($rs->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $electronicResultSessions[(int) $r['exam_session_id']] = true;
+            }
+        }
+
+        $items = [];
+        foreach ($rows as $row) {
+            $sid = (int) $row['exam_session_id'];
+            $sheetStatus = $row['sheet_status'] !== null ? (string) $row['sheet_status'] : null;
+
+            if ($sheetStatus === 'applied') {
+                $kind = 'electronic_finalized';
+                $message = null;
+                $canOpen = true;
+            } elseif ($sheetStatus === 'draft' || isset($electronicResultSessions[$sid])) {
+                $kind = 'sheet_not_finalized';
+                $message = 'پاسخبرگ الکترونیک این آزمون هنوز نهایی نشده است.';
+                $canOpen = false;
+            } else {
+                $kind = 'manual_exam';
+                $message = 'این آزمون به‌صورت دستی ثبت شده است.';
+                $canOpen = false;
+            }
+
+            $items[] = [
+                'exam_session_id' => $sid,
+                'exam_date' => (string) $row['exam_date'],
+                'shelf_name' => (string) ($row['shelf_name_snapshot'] ?? ''),
+                'status_kind' => $kind,
+                'status_message' => $message,
+                'can_open' => $canOpen,
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * Batch-load question content and part-level lessons for grading units.
+     *
+     * @param array<int, mixed> $perQuestion
+     * @return array{questions: array<string, array<string, mixed>>, parts: array<int, array<int, ?string>>}
+     */
+    private function loadQuestionContentAndLessons(array $perQuestion): array
+    {
+        $ids = [];
+        foreach ($perQuestion as $item) {
+            if (is_array($item) && isset($item['question_id'])) {
+                $id = trim((string) $item['question_id']);
+                if ($id !== '') {
+                    $ids[$id] = true;
+                }
+            }
+        }
+        if ($ids === []) {
+            return ['questions' => [], 'parts' => []];
+        }
+
+        $idList = array_keys($ids);
+        $placeholders = implode(',', array_fill(0, count($idList), '?'));
+        $stmt = $this->db()->prepare(
+            "SELECT id, lernito_id, question_html, choices_json, sub_questions_json, primary_lesson
+               FROM lernito_questions
+              WHERE lernito_id IN ({$placeholders})"
+        );
+        $stmt->execute($idList);
+
+        $questions = [];
+        $numericIds = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $questions[(string) $row['lernito_id']] = $row;
+            $numericIds[] = (int) $row['id'];
+        }
+
+        $parts = [];
+        if ($numericIds !== []) {
+            $partPlaceholders = implode(',', array_fill(0, count($numericIds), '?'));
+            $pStmt = $this->db()->prepare(
+                "SELECT question_id, part_index, lesson
+                   FROM lernito_question_parts
+                  WHERE question_id IN ({$partPlaceholders})"
+            );
+            $pStmt->execute($numericIds);
+            foreach ($pStmt->fetchAll(PDO::FETCH_ASSOC) as $pRow) {
+                $parts[(int) $pRow['question_id']][(int) $pRow['part_index']] = $pRow['lesson'] !== null
+                    ? (string) $pRow['lesson']
+                    : null;
+            }
+        }
+
+        return ['questions' => $questions, 'parts' => $parts];
+    }
+
+    /**
+     * @param array<string, mixed>|null $question
+     * @return array{available: bool, parent_question_html: string, question_html: string, choices: array<int, string>}
+     */
+    private function resolveUnitContent(?array $question, ?int $subPartIndex): array
+    {
+        if (!is_array($question)) {
+            return [
+                'available' => false,
+                'parent_question_html' => '',
+                'question_html' => '',
+                'choices' => [],
+            ];
+        }
+
+        $parentHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($question['question_html'] ?? ''));
+        $choices = $this->decodeJsonArray($question['choices_json'] ?? null) ?? [];
+        $questionHtml = $parentHtml;
+
+        if ($subPartIndex !== null) {
+            $subParts = $this->decodeJsonArray($question['sub_questions_json'] ?? null) ?? [];
+            $part = $subParts[$subPartIndex] ?? null;
+            if (!is_array($part)) {
+                return [
+                    'available' => false,
+                    'parent_question_html' => $parentHtml,
+                    'question_html' => '',
+                    'choices' => [],
+                ];
+            }
+            $questionHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($part['question'] ?? ''));
+            $choices = is_array($part['choices'] ?? null) ? $part['choices'] : [];
+        }
+
+        $sanitized = QuestionHtmlSanitizer::sanitizeChoices($choices) ?? [];
+
+        return [
+            'available' => true,
+            'parent_question_html' => $parentHtml,
+            'question_html' => $questionHtml,
+            'choices' => array_values(array_map('strval', $sanitized)),
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>> keyed by "lernito_question_id|unit_key"
+     */
+    private function loadMarksForSession(int $studentId, int $examSessionId): array
+    {
+        $stmt = $this->db()->prepare(
+            'SELECT m.id, m.student_id, m.exam_session_id, m.lernito_question_id, m.sub_part_index,
+                    m.unit_key, m.standard_lesson_snapshot, m.instructor_id, m.classroom_id,
+                    m.referral_id, m.created_at, m.updated_at,
+                    i.name AS instructor_name
+               FROM teacher_question_marks m
+               LEFT JOIN instructors i ON i.id = m.instructor_id
+              WHERE m.student_id = :student_id
+                AND m.exam_session_id = :exam_session_id'
+        );
+        $stmt->execute([
+            'student_id' => $studentId,
+            'exam_session_id' => $examSessionId,
+        ]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($rows === []) {
+            return [];
+        }
+
+        $markIds = array_map(static fn (array $r): int => (int) $r['id'], $rows);
+        $tagsByMark = $this->loadTagsByMarkIds($markIds);
+
+        $map = [];
+        foreach ($rows as $row) {
+            $mark = $this->shapeMark($row, $tagsByMark[(int) $row['id']] ?? []);
+            $key = $mark['lernito_question_id'] . '|' . $mark['unit_key'];
+            $map[$key] = $mark;
+        }
+
+        return $map;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function loadMarkById(int $markId): array
+    {
+        $stmt = $this->db()->prepare(
+            'SELECT m.id, m.student_id, m.exam_session_id, m.lernito_question_id, m.sub_part_index,
+                    m.unit_key, m.standard_lesson_snapshot, m.instructor_id, m.classroom_id,
+                    m.referral_id, m.created_at, m.updated_at,
+                    i.name AS instructor_name
+               FROM teacher_question_marks m
+               LEFT JOIN instructors i ON i.id = m.instructor_id
+              WHERE m.id = :id
+              LIMIT 1'
+        );
+        $stmt->execute(['id' => $markId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new ApiException('علامت ذخیره شده یافت نشد.', 500, 'INTERNAL_ERROR');
+        }
+
+        $tagsByMark = $this->loadTagsByMarkIds([$markId]);
+        return $this->shapeMark($row, $tagsByMark[$markId] ?? []);
+    }
+
+    /**
+     * @param array<int, int> $markIds
+     * @return array<int, array<int, array{id: int, slug: string, label: string}>>
+     */
+    private function loadTagsByMarkIds(array $markIds): array
+    {
+        if ($markIds === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($markIds), '?'));
+        $stmt = $this->db()->prepare(
+            "SELECT mt.mark_id, t.id, t.slug, t.label
+               FROM teacher_question_mark_tags mt
+               INNER JOIN question_mark_tags t ON t.id = mt.tag_id
+              WHERE mt.mark_id IN ({$placeholders})
+              ORDER BY t.sort_order ASC, t.id ASC"
+        );
+        $stmt->execute($markIds);
+
+        $map = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $map[(int) $row['mark_id']][] = [
+                'id' => (int) $row['id'],
+                'slug' => (string) $row['slug'],
+                'label' => (string) $row['label'],
+            ];
+        }
+
+        return $map;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param array<int, array{id: int, slug: string, label: string}> $tags
+     * @return array<string, mixed>
+     */
+    private function shapeMark(array $row, array $tags): array
+    {
+        return [
+            'id' => (int) $row['id'],
+            'student_id' => (int) $row['student_id'],
+            'exam_session_id' => (int) $row['exam_session_id'],
+            'lernito_question_id' => (string) $row['lernito_question_id'],
+            'sub_part_index' => $row['sub_part_index'] !== null ? (int) $row['sub_part_index'] : null,
+            'unit_key' => (string) $row['unit_key'],
+            'standard_lesson' => $row['standard_lesson_snapshot'] !== null ? (string) $row['standard_lesson_snapshot'] : null,
+            'instructor_id' => (int) $row['instructor_id'],
+            'instructor_name' => $row['instructor_name'] !== null ? (string) $row['instructor_name'] : null,
+            'classroom_id' => $row['classroom_id'] !== null ? (int) $row['classroom_id'] : null,
+            'referral_id' => $row['referral_id'] !== null ? (int) $row['referral_id'] : null,
+            'tags' => $tags,
+            'tag_ids' => array_map(static fn (array $t): int => $t['id'], $tags),
+            'created_at' => (string) $row['created_at'],
+            'updated_at' => (string) $row['updated_at'],
+        ];
+    }
+
+    /**
+     * Validate optional multi-select tag IDs against active question_mark_tags.
+     *
+     * @return array<int, int>
+     */
+    private function validateTagIds(mixed $rawTagIds): array
+    {
+        if ($rawTagIds === null || $rawTagIds === []) {
+            return [];
+        }
+        if (!is_array($rawTagIds)) {
+            throw new ApiException('فهرست تگ‌ها باید آرایه باشد.', 422, 'VALIDATION_ERROR');
+        }
+
+        $ids = [];
+        foreach ($rawTagIds as $rawId) {
+            if (!is_int($rawId) && !(is_string($rawId) && ctype_digit($rawId))) {
+                throw new ApiException('شناسه تگ نامعتبر است.', 422, 'VALIDATION_ERROR');
+            }
+            $id = (int) $rawId;
+            if ($id <= 0) {
+                throw new ApiException('شناسه تگ نامعتبر است.', 422, 'VALIDATION_ERROR');
+            }
+            $ids[$id] = $id;
+        }
+        $ids = array_values($ids);
+        if ($ids === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = $this->db()->prepare(
+            "SELECT id FROM question_mark_tags WHERE is_active = 1 AND id IN ({$placeholders})"
+        );
+        $stmt->execute($ids);
+        $valid = array_map('intval', array_column($stmt->fetchAll(PDO::FETCH_ASSOC), 'id'));
+        if (count($valid) !== count($ids)) {
+            throw new ApiException('یک یا چند تگ انتخاب‌شده نامعتبر یا غیرفعال است.', 422, 'VALIDATION_ERROR');
+        }
+
+        return $ids;
+    }
+
+    private function parsePositiveInt(mixed $value): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (is_string($value) && ctype_digit($value)) {
+            $n = (int) $value;
+            return $n > 0 ? $n : null;
+        }
+        throw new ApiException('شناسه عددی نامعتبر است.', 422, 'VALIDATION_ERROR');
+    }
+
+    private function parseSubPartIndex(mixed $value): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_int($value) && $value >= 0) {
+            return $value;
+        }
+        if (is_string($value) && ctype_digit($value)) {
+            return (int) $value;
+        }
+        throw new ApiException('شاخص زیرسؤال نامعتبر است.', 422, 'VALIDATION_ERROR');
+    }
+
+    private function logUnmapped(
+        int $examSessionId,
+        string $questionId,
+        ?int $subPartIndex,
+        string $rawLabel,
+        string $source
+    ): void {
+        ($this->warningLogger)('Unmapped question lesson skipped for teacher view', [
+            'exam_session_id' => $examSessionId,
+            'lernito_question_id' => $questionId,
+            'sub_part_index' => $subPartIndex,
+            'raw_label' => $rawLabel,
+            'label_source' => $source,
+        ]);
+    }
+
+    /**
+     * @return array<int|string, mixed>|null
+     */
+    private function decodeJsonArray(mixed $value): ?array
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+        if (!is_string($value) || trim($value) === '') {
+            return null;
+        }
+        $decoded = json_decode($value, true);
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    private function db(): PDO
+    {
+        return $this->db ?? Database::getConnection();
+    }
+}

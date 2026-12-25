@@ -5,6 +5,7 @@ namespace App\Modules\Tutoring;
 use App\Core\ApiException;
 use App\Modules\Auth\User;
 use App\Modules\Bot\IranDay;
+use App\Modules\Exams\StandardLessonCatalog;
 use DateTimeImmutable;
 use DateTimeZone;
 
@@ -157,6 +158,14 @@ class TutoringService
     public function listClassrooms(): array
     {
         return Tutoring::listClassrooms();
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function listStandardLessons(): array
+    {
+        return (new StandardLessonCatalog())->allStandardLessons();
     }
 
     /**

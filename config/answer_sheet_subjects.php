@@ -80,6 +80,17 @@ return [
         'علوم اجتماعی'    => ['علوم اجتماعی'],
         'زمین‌شناسی'      => ['زمین‌شناسی', 'زمین شناسی'],
         'اقتصاد'          => ['اقتصاد'],
+        'علوم'            => ['علوم'],
+    ],
+
+    // Cross-lesson visibility grants for backend access control.
+    // A classroom mapped to any key lesson also receives full read/mark access
+    // to every listed standard lesson (middle-school Science is fully visible
+    // to Physics, Chemistry, and Biology instructors with no topic splitting).
+    'shared_lesson_grants' => [
+        'فیزیک'      => ['علوم'],
+        'شیمی'       => ['علوم'],
+        'زیست‌شناسی' => ['علوم'],
     ],
 
     'grade_words' => [
