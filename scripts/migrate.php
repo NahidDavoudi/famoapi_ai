@@ -34,6 +34,7 @@ use App\Core\Migrator;
 $args = array_slice($argv, 1);
 $showHelp = in_array('--help', $args, true) || in_array('-h', $args, true);
 $statusOnly = in_array('--status', $args, true);
+$dryRun = in_array('--dry-run', $args, true);
 
 if ($showHelp) {
     $usage = <<<'TEXT'
@@ -42,6 +43,7 @@ FAMO Database Migration Runner (scripts/migrate.php)
 Usage:
   php scripts/migrate.php           Run all pending SQL migrations in database/migrations/
   php scripts/migrate.php --status  List applied and pending migrations without modifying the DB
+  php scripts/migrate.php --dry-run Show only pending migrations that would run (no DB changes)
   php scripts/migrate.php --help    Show this help message
 
 TEXT;
@@ -50,30 +52,43 @@ TEXT;
 }
 
 try {
-    if ($statusOnly) {
+    if ($statusOnly || $dryRun) {
         $pdo = Database::getConnection();
         $executed = [];
         try {
             $executed = $pdo->query('SELECT migration FROM migrations')->fetchAll(\PDO::FETCH_COLUMN) ?: [];
         } catch (\Throwable) {
-            // migrations table may not exist yet
+            // migrations table may not exist yet — strictly read-only, do not create it
         }
 
         $files = glob($rootDir . '/database/migrations/*.sql') ?: [];
         sort($files);
 
-        $pendingCount = 0;
+        $pending = [];
         foreach ($files as $file) {
             $name = basename($file);
             $isApplied = in_array($name, $executed, true);
             if (!$isApplied) {
-                $pendingCount++;
+                $pending[] = $name;
             }
-            $tag = $isApplied ? '[APPLIED]' : '[PENDING]';
-            fwrite(STDOUT, "{$tag} {$name}\n");
+            if ($statusOnly) {
+                $tag = $isApplied ? '[APPLIED]' : '[PENDING]';
+                fwrite(STDOUT, "{$tag} {$name}\n");
+            }
         }
 
-        fwrite(STDOUT, "\nTotal: " . count($files) . " | Pending: {$pendingCount}\n");
+        if ($dryRun) {
+            if ($pending === []) {
+                fwrite(STDOUT, "Dry-run: No pending migrations. Nothing would be executed.\n");
+            } else {
+                fwrite(STDOUT, "Dry-run: Pending migrations that would be executed (no changes made):\n");
+                foreach ($pending as $name) {
+                    fwrite(STDOUT, "  [PENDING] {$name}\n");
+                }
+            }
+        }
+
+        fwrite(STDOUT, "\nTotal: " . count($files) . " | Applied: " . (count($files) - count($pending)) . " | Pending: " . count($pending) . "\n");
         exit(0);
     }
 
