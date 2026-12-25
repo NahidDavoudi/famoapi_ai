@@ -91,6 +91,14 @@ class Authorization implements MiddlewareInterface
         $this->requiredRole = $requiredRole;
     }
 
+    /**
+     * @return array{roles: list<string>, message: string}|null
+     */
+    public static function getRule(string $rule): ?array
+    {
+        return self::ROLE_RULES[$rule] ?? null;
+    }
+
     public function process(Request $request, RequestHandler $handler): Response
     {
         $user = $request->getAttribute('user');

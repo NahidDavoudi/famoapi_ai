@@ -681,7 +681,7 @@ class TutoringTest extends TestCase
         $this->assertNotNull($endedData['data']['ended_at']);
     }
 
-    public function testInternalManagerCanListClassroomsButCannotMutateThem(): void
+    public function testInternalManagerCanManageClassroomsAndReadBoardAndAuditLogs(): void
     {
         $teacher = $this->seedTeacher();
         $classroomId = $this->seedClassroom(
@@ -690,7 +690,11 @@ class TutoringTest extends TestCase
         );
         $internalManagerId = $this->seedInternalManager();
 
-        // Internal manager panel needs the classroom catalog to render the board.
+        // Shared `staff` and `admin` rules must remain untouched.
+        $this->assertSame(['admin', 'supporter', 'teacher'], Authorization::getRule('staff')['roles'] ?? null);
+        $this->assertSame(['admin'], Authorization::getRule('admin')['roles'] ?? null);
+
+        // Internal manager can read classroom catalog, board, and classroom audit logs.
         $list = $this->handleRequest(
             $this->internalManagerRequest(
                 'GET',
@@ -705,9 +709,6 @@ class TutoringTest extends TestCase
         );
         $this->assertContains($classroomId, $classroomIds);
 
-        // Only GET /classrooms changed: the staff-only board & audit-logs stay forbidden.
-        $this->assertSame(['admin', 'supporter', 'teacher'], Authorization::getRule('staff')['roles'] ?? null);
-
         $board = $this->handleRequest(
             $this->internalManagerRequest(
                 'GET',
@@ -715,7 +716,8 @@ class TutoringTest extends TestCase
                 $internalManagerId
             )
         );
-        $this->assertJsonResponse($board, 403, null, 'FORBIDDEN');
+        $boardData = $this->assertJsonResponse($board, 200);
+        $this->assertNotNull($this->findBoardEntry($boardData['data'], $classroomId));
 
         $auditAll = $this->handleRequest(
             $this->internalManagerRequest(
@@ -724,7 +726,7 @@ class TutoringTest extends TestCase
                 $internalManagerId
             )
         );
-        $this->assertJsonResponse($auditAll, 403, null, 'FORBIDDEN');
+        $this->assertJsonResponse($auditAll, 200);
 
         $auditSingle = $this->handleRequest(
             $this->internalManagerRequest(
@@ -733,8 +735,9 @@ class TutoringTest extends TestCase
                 $internalManagerId
             )
         );
-        $this->assertJsonResponse($auditSingle, 403, null, 'FORBIDDEN');
+        $this->assertJsonResponse($auditSingle, 200);
 
+        // Teacher-only endpoints remain forbidden to internal_manager.
         $teacherMe = $this->handleRequest(
             $this->internalManagerRequest(
                 'GET',
@@ -751,58 +754,87 @@ class TutoringTest extends TestCase
         $this->assertJsonResponse($listAsSupporter, 200);
 
         $studentId = $this->seedStudent(['field' => self::FIELD, 'name' => 'TUT_TST_StudentClassrooms']);
-        $listAsStudent = $this->handleRequest(
-            $this->studentRequest('GET', '/api/v1/tutoring/classrooms', $studentId)
-        );
-        $this->assertJsonResponse($listAsStudent, 403, null, 'FORBIDDEN');
+        foreach ([
+            '/api/v1/tutoring/classrooms',
+            '/api/v1/tutoring/board',
+            '/api/v1/tutoring/classrooms/audit-logs',
+            "/api/v1/tutoring/classrooms/{$classroomId}/audit-logs",
+        ] as $studentUri) {
+            $res = $this->handleRequest(
+                $this->studentRequest('GET', $studentUri, $studentId)
+            );
+            $this->assertJsonResponse($res, 403, null, 'FORBIDDEN');
+        }
 
-        // Classroom writes remain admin-only.
+        // Internal manager can create, PUT, PATCH, and DELETE classrooms.
         $create = $this->handleRequest(
             $this->internalManagerRequest(
                 'POST',
                 '/api/v1/tutoring/classrooms',
                 $internalManagerId,
-                ['name' => 'TUT_TST_InternalManagerBlocked']
+                ['name' => 'TUT_TST_InternalManagerCreated']
             )
         );
-        $this->assertJsonResponse($create, 403, null, 'FORBIDDEN');
+        $createdData = $this->assertJsonResponse($create, 201);
+        $createdId = (int) $createdData['data']['id'];
+        $this->assertSame('TUT_TST_InternalManagerCreated', $createdData['data']['name']);
 
         $put = $this->handleRequest(
             $this->internalManagerRequest(
                 'PUT',
-                "/api/v1/tutoring/classrooms/{$classroomId}",
+                "/api/v1/tutoring/classrooms/{$createdId}",
                 $internalManagerId,
-                ['name' => 'TUT_TST_InternalManagerBlocked']
+                ['name' => 'TUT_TST_InternalManagerPut']
             )
         );
-        $this->assertJsonResponse($put, 403, null, 'FORBIDDEN');
+        $putData = $this->assertJsonResponse($put, 200);
+        $this->assertSame('TUT_TST_InternalManagerPut', $putData['data']['name']);
 
         $patch = $this->handleRequest(
             $this->internalManagerRequest(
                 'PATCH',
-                "/api/v1/tutoring/classrooms/{$classroomId}",
+                "/api/v1/tutoring/classrooms/{$createdId}",
                 $internalManagerId,
-                ['name' => 'TUT_TST_InternalManagerBlocked']
+                ['name' => 'TUT_TST_InternalManagerPatched']
             )
         );
-        $this->assertJsonResponse($patch, 403, null, 'FORBIDDEN');
+        $patchData = $this->assertJsonResponse($patch, 200);
+        $this->assertSame('TUT_TST_InternalManagerPatched', $patchData['data']['name']);
 
         $delete = $this->handleRequest(
             $this->internalManagerRequest(
                 'DELETE',
-                "/api/v1/tutoring/classrooms/{$classroomId}",
+                "/api/v1/tutoring/classrooms/{$createdId}",
                 $internalManagerId
             )
         );
-        $this->assertJsonResponse($delete, 403, null, 'FORBIDDEN');
+        $this->assertJsonResponse($delete, 200);
 
-        // Blocked writes must not modify the classroom row.
-        $stmt = $this->db->prepare('SELECT name FROM tutoring_classrooms WHERE id = :id');
-        $stmt->execute(['id' => $classroomId]);
-        $this->assertSame('TUT_TST_InternalManagerRead', $stmt->fetchColumn());
+        $stmt = $this->db->prepare('SELECT is_active FROM tutoring_classrooms WHERE id = :id');
+        $stmt->execute(['id' => $createdId]);
+        $this->assertSame(0, (int) $stmt->fetchColumn());
+
+        // Audit logs for the created classroom capture internal_manager actor accurately.
+        $createdAudit = $this->handleRequest(
+            $this->internalManagerRequest(
+                'GET',
+                "/api/v1/tutoring/classrooms/{$createdId}/audit-logs",
+                $internalManagerId
+            )
+        );
+        $createdAuditData = $this->assertJsonResponse($createdAudit, 200);
+        $this->assertCount(4, $createdAuditData['data']);
+        foreach ($createdAuditData['data'] as $row) {
+            $this->assertSame($internalManagerId, (int) $row['actor_user_id']);
+            $this->assertSame('internal_manager', $row['actor_role']);
+        }
+        $this->assertSame('deleted', $createdAuditData['data'][0]['action']);
+        $this->assertSame('updated', $createdAuditData['data'][1]['action']);
+        $this->assertSame('updated', $createdAuditData['data'][2]['action']);
+        $this->assertSame('created', $createdAuditData['data'][3]['action']);
     }
 
-    public function testOnlyAdminCanMutateClassroomColumnsWhileStaffCanRead(): void
+    public function testOnlyAdminAndInternalManagerCanMutateClassroomColumnsWhileStaffCanRead(): void
     {
         $teacher = $this->seedTeacher();
 

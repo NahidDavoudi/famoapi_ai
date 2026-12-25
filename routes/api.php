@@ -537,13 +537,13 @@ return function (App $app) {
     $app->get('/api/v1/tutoring/students', [$tutoringController, 'students'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tutoring/sessions', [$tutoringController, 'startSession'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/tutoring/sessions/{id:[0-9]+}/end', [$tutoringController, 'endSession'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tutoring/board', [$tutoringController, 'board'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tutoring/board', [$tutoringController, 'board'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tutoring/classrooms', [$tutoringController, 'listClassrooms'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/tutoring/classrooms', [$tutoringController, 'createClassroom'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tutoring/classrooms/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/tutoring/classrooms/{id:[0-9]+}/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
-    $app->map(['PUT', 'PATCH'], '/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'updateClassroom'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'deleteClassroom'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tutoring/classrooms', [$tutoringController, 'createClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tutoring/classrooms/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tutoring/classrooms/{id:[0-9]+}/audit-logs', [$tutoringController, 'listClassroomAuditLogs'])->add($requireStaffOps)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'updateClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/tutoring/classrooms/{id:[0-9]+}', [$tutoringController, 'deleteClassroom'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Session Templates (weekday templates for daily remedial sessions; admin & internal_manager)
     $app->get('/api/v1/session-templates', [$sessionTemplateController, 'list'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
