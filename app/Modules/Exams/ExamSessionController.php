@@ -57,13 +57,17 @@ final class ExamSessionController
         if (isset($q['active_only']) && in_array(strtolower((string) $q['active_only']), ['0', 'false'], true)) {
             $activeOnly = false;
         }
+        $unassignedOnly = isset($q['unassigned_only']) && in_array(strtolower((string) $q['unassigned_only']), ['1', 'true'], true);
+        $hasChangesOnly = isset($q['has_changes']) && in_array(strtolower((string) $q['has_changes']), ['1', 'true'], true);
 
         $result = $this->service()->listShelves([
-            'account'     => isset($q['account']) ? (string) $q['account'] : null,
-            'q'           => isset($q['q']) ? (string) $q['q'] : null,
-            'active_only' => $activeOnly,
-            'student_id'  => isset($q['student_id']) && ctype_digit((string) $q['student_id']) ? (int) $q['student_id'] : null,
-            'sort'        => isset($q['sort']) ? (string) $q['sort'] : 'created_desc',
+            'account'         => isset($q['account']) ? (string) $q['account'] : null,
+            'q'               => isset($q['q']) ? (string) $q['q'] : null,
+            'active_only'     => $activeOnly,
+            'unassigned_only' => $unassignedOnly,
+            'has_changes'     => $hasChangesOnly,
+            'student_id'      => isset($q['student_id']) && ctype_digit((string) $q['student_id']) ? (int) $q['student_id'] : null,
+            'sort'            => isset($q['sort']) ? (string) $q['sort'] : 'created_desc',
         ], $page, $perPage);
 
         return ResponseHelper::paginated($response, ['shelves' => $result['shelves']], $result['pagination']);

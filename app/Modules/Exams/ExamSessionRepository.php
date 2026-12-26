@@ -22,10 +22,47 @@ final class ExamSessionRepository
     public const SHELF_CATALOG_TTL_SECONDS = 14400; // 4 hours safety-net TTL
 
     private PDO $db;
+    private ?bool $hasDisplayNameCol = null;
+    private ?bool $hasRemoteHashCol = null;
 
     public function __construct(?PDO $db = null)
     {
         $this->db = $db ?? Database::getConnection();
+    }
+
+    private function hasShelfColumn(string $column): bool
+    {
+        if ($column === 'display_name' && $this->hasDisplayNameCol !== null) {
+            return $this->hasDisplayNameCol;
+        }
+        if ($column === 'remote_records_hash' && $this->hasRemoteHashCol !== null) {
+            return $this->hasRemoteHashCol;
+        }
+        $found = false;
+        try {
+            $driver = strtolower((string) $this->db->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $stmt = $this->db->query('PRAGMA table_info(lernito_shelves)');
+                $cols = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                foreach ($cols as $c) {
+                    if (($c['name'] ?? '') === $column) {
+                        $found = true;
+                        break;
+                    }
+                }
+            } else {
+                $stmt = $this->db->query("SHOW COLUMNS FROM lernito_shelves LIKE '{$column}'");
+                $found = $stmt !== false && $stmt->fetch() !== false;
+            }
+        } catch (Throwable) {
+            $found = false;
+        }
+        if ($column === 'display_name') {
+            $this->hasDisplayNameCol = $found;
+        } elseif ($column === 'remote_records_hash') {
+            $this->hasRemoteHashCol = $found;
+        }
+        return $found;
     }
 
     /**
@@ -47,24 +84,27 @@ final class ExamSessionRepository
      */
     public function rebuildShelfCatalogCache(): array
     {
+        $displaySelect = $this->hasShelfColumn('display_name') ? 's.display_name,' : 'NULL AS display_name,';
         $stmt = $this->db->query(
-            'SELECT s.id, s.name, s.is_active, s.lernito_created_at,
+            "SELECT s.id, s.name, {$displaySelect} s.is_active, s.lernito_created_at,
                     COALESCE(c.question_count, 0) AS question_count,
                     c.effective_question_count
              FROM lernito_shelves s
              LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
-             ORDER BY s.is_active DESC, s.lernito_created_at DESC, s.id DESC'
+             ORDER BY s.is_active DESC, s.lernito_created_at DESC, s.id DESC"
         );
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         $catalog = [];
         foreach ($rows as $r) {
             $name = (string) ($r['name'] ?? '');
+            $displayName = trim((string) ($r['display_name'] ?? ''));
+            $searchText = $displayName !== '' ? ($displayName . ' ' . $name) : $name;
             $effectiveCount = $r['effective_question_count'] !== null ? (int) $r['effective_question_count'] : null;
             $catalog[] = [
                 'id'                      => (int) $r['id'],
                 'name'                    => $name,
-                'normalized_name'         => PersianTextNormalizer::normalizeForSearch($name),
+                'normalized_name'         => PersianTextNormalizer::normalizeForSearch($searchText),
                 'is_active'               => (int) ($r['is_active'] ?? 0) === 1,
                 'lernito_created_at'      => $r['lernito_created_at'] !== null ? (string) $r['lernito_created_at'] : null,
                 'question_count'          => (int) ($r['question_count'] ?? 0),
@@ -122,17 +162,19 @@ final class ExamSessionRepository
         $offset = ($page - 1) * $perPage;
         $account = isset($filters['account']) ? strtolower(trim((string) $filters['account'])) : '';
         $activeOnly = !isset($filters['active_only']) || (bool) $filters['active_only'];
+        $unassignedOnly = !empty($filters['unassigned_only']);
+        $hasChangesOnly = !empty($filters['has_changes']);
         $rawQ = isset($filters['q']) ? trim((string) $filters['q']) : '';
         $studentId = !empty($filters['student_id']) ? (int) $filters['student_id'] : null;
         $sortKey = strtolower(trim((string) ($filters['sort'] ?? 'created_desc')));
 
         $isObjectIdQuery = $rawQ !== '' && preg_match('/^[a-f0-9]{24}$/i', $rawQ) === 1;
 
-        if (RedisClient::isAvailable() && $account === '' && !$isObjectIdQuery) {
+        if (RedisClient::isAvailable() && $account === '' && !$isObjectIdQuery && !$unassignedOnly && !$hasChangesOnly) {
             return $this->listShelvesFromRedisCatalog($rawQ, $activeOnly, $studentId, $sortKey, $page, $perPage, $offset);
         }
 
-        return $this->listShelvesFromSql($account, $rawQ, $activeOnly, $studentId, $sortKey, $page, $perPage, $offset);
+        return $this->listShelvesFromSql($account, $rawQ, $activeOnly, $studentId, $sortKey, $page, $perPage, $offset, $unassignedOnly, $hasChangesOnly);
     }
 
     /**
@@ -278,8 +320,12 @@ final class ExamSessionRepository
         string $sortKey,
         int $page,
         int $perPage,
-        int $offset
+        int $offset,
+        bool $unassignedOnly = false,
+        bool $hasChangesOnly = false
     ): array {
+        $hasDisplayName = $this->hasShelfColumn('display_name');
+        $hasRemoteHash = $this->hasShelfColumn('remote_records_hash');
         $where = [];
         $binds = [];
 
@@ -291,10 +337,26 @@ final class ExamSessionRepository
             $binds[':account'] = $account;
         }
         if ($rawQ !== '') {
-            $where[] = '(s.name LIKE :q_name OR s.lernito_id LIKE :q_id)';
-            $like = '%' . $rawQ . '%';
-            $binds[':q_name'] = $like;
-            $binds[':q_id'] = $like;
+            if ($hasDisplayName) {
+                $where[] = '(s.name LIKE :q_name OR s.display_name LIKE :q_display OR s.lernito_id LIKE :q_id)';
+                $like = '%' . $rawQ . '%';
+                $binds[':q_name'] = $like;
+                $binds[':q_display'] = $like;
+                $binds[':q_id'] = $like;
+            } else {
+                $where[] = '(s.name LIKE :q_name OR s.lernito_id LIKE :q_id)';
+                $like = '%' . $rawQ . '%';
+                $binds[':q_name'] = $like;
+                $binds[':q_id'] = $like;
+            }
+        }
+        if ($unassignedOnly) {
+            $where[] = 'NOT EXISTS (SELECT 1 FROM student_shelves ss_any WHERE ss_any.shelf_id = s.id)';
+        }
+        if ($hasChangesOnly && $hasRemoteHash) {
+            $where[] = "s.remote_records_hash IS NOT NULL AND s.remote_records_hash <> '' AND s.remote_records_hash <> COALESCE(s.records_hash, '')";
+        } elseif ($hasChangesOnly) {
+            $where[] = '1 = 0';
         }
 
         $whereSql = $where !== [] ? ('WHERE ' . implode(' AND ', $where)) : '';
@@ -321,7 +383,11 @@ final class ExamSessionRepository
         };
         $orderSql = implode(', ', $orderParts);
 
-        $sql = "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
+        $displaySelect = $hasDisplayName ? 's.display_name,' : 'NULL AS display_name,';
+        $remoteSelect = $hasRemoteHash ? 's.remote_records_hash,' : 'NULL AS remote_records_hash,';
+
+        $sql = "SELECT s.id, s.lernito_id, s.account, s.name, {$displaySelect} s.color, s.record_count,
+                       s.records_hash, {$remoteSelect}
                        s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
                        s.last_synced_at,
                        COALESCE(c.question_count, 0) AS question_count,
@@ -348,7 +414,17 @@ final class ExamSessionRepository
             $rows = array_slice($rows, 0, $perPage);
         }
 
-        $items = array_map(static fn (array $r): array => self::formatShelfRow($r), $rows);
+        $pageIds = array_map(static fn (array $r): int => (int) $r['id'], $rows);
+        $assignedStudentsMap = $this->loadAssignedStudentsByShelfIds($pageIds);
+        $publishedPdfMap = $this->loadPublishedQuestionPdfMap($pageIds);
+        $items = array_map(
+            static fn (array $r): array => self::formatShelfRow(
+                $r,
+                $assignedStudentsMap[(int) $r['id']] ?? [],
+                isset($publishedPdfMap[(int) $r['id']])
+            ),
+            $rows
+        );
 
         return [
             'items'    => $items,
@@ -380,6 +456,76 @@ final class ExamSessionRepository
      * @param array<int, true> $assignedMap
      * @return array<int, array<string, mixed>>
      */
+    /**
+     * Batch-load assigned students for the current page of shelves (zero N+1).
+     *
+     * @param array<int, int> $shelfIds
+     * @return array<int, array<int, array{id: int, name: string, grade: ?int, field: ?string}>>
+     */
+    private function loadAssignedStudentsByShelfIds(array $shelfIds): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $shelfIds), static fn (int $v): bool => $v > 0)));
+        if ($clean === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $map = [];
+        try {
+            $stmt = $this->db->prepare(
+                "SELECT ss.shelf_id, st.id, st.name, st.grade, st.field
+                 FROM student_shelves ss
+                 INNER JOIN students st ON st.id = ss.student_id
+                 WHERE ss.shelf_id IN ({$placeholders})
+                 ORDER BY st.name ASC"
+            );
+            $stmt->execute($clean);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $sid = (int) $row['shelf_id'];
+                $map[$sid][] = [
+                    'id'    => (int) $row['id'],
+                    'name'  => (string) ($row['name'] ?? ''),
+                    'grade' => $row['grade'] !== null ? (int) $row['grade'] : null,
+                    'field' => $row['field'] !== null ? (string) $row['field'] : null,
+                ];
+            }
+        } catch (Throwable) {
+            return [];
+        }
+        return $map;
+    }
+
+    /**
+     * Batch-load which shelves currently have an active published generic question PDF.
+     *
+     * @param array<int, int> $shelfIds
+     * @return array<int, true>
+     */
+    private function loadPublishedQuestionPdfMap(array $shelfIds): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $shelfIds), static fn (int $v): bool => $v > 0)));
+        if ($clean === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $map = [];
+        try {
+            $stmt = $this->db->prepare(
+                "SELECT DISTINCT shelf_id
+                 FROM lernito_shelf_artifacts
+                 WHERE shelf_id IN ({$placeholders})
+                   AND artifact_type = 'question_pdf'
+                   AND is_active = 1"
+            );
+            $stmt->execute($clean);
+            foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $sid) {
+                $map[(int) $sid] = true;
+            }
+        } catch (Throwable) {
+            return [];
+        }
+        return $map;
+    }
+
     private function hydrateShelvesByIds(array $ids, array $assignedMap): array
     {
         $clean = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $v): bool => $v > 0)));
@@ -387,9 +533,12 @@ final class ExamSessionRepository
             return [];
         }
 
+        $displaySelect = $this->hasShelfColumn('display_name') ? 's.display_name,' : 'NULL AS display_name,';
+        $remoteSelect = $this->hasShelfColumn('remote_records_hash') ? 's.remote_records_hash,' : 'NULL AS remote_records_hash,';
         $placeholders = implode(',', array_fill(0, count($clean), '?'));
         $stmt = $this->db->prepare(
-            "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.record_count,
+            "SELECT s.id, s.lernito_id, s.account, s.name, {$displaySelect} s.color, s.record_count,
+                    s.records_hash, {$remoteSelect}
                     s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
                     s.last_synced_at,
                     COALESCE(c.question_count, 0) AS question_count,
@@ -400,11 +549,18 @@ final class ExamSessionRepository
         );
         $stmt->execute($clean);
 
+        $assignedStudentsMap = $this->loadAssignedStudentsByShelfIds($clean);
+        $publishedPdfMap = $this->loadPublishedQuestionPdfMap($clean);
+
         $byId = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $id = (int) $row['id'];
             $row['is_assigned'] = isset($assignedMap[$id]) ? 1 : 0;
-            $byId[$id] = self::formatShelfRow($row);
+            $byId[$id] = self::formatShelfRow(
+                $row,
+                $assignedStudentsMap[$id] ?? [],
+                isset($publishedPdfMap[$id])
+            );
         }
 
         return $byId;
@@ -412,22 +568,33 @@ final class ExamSessionRepository
 
     /**
      * @param array<string, mixed> $r
+     * @param array<int, array{id: int, name: string, grade: ?int, field: ?string}> $assignedStudents
      * @return array<string, mixed>
      */
-    private static function formatShelfRow(array $r): array
+    private static function formatShelfRow(array $r, array $assignedStudents = [], bool $hasQuestionPdf = false): array
     {
         $effectiveCount = $r['effective_question_count'] !== null ? (int) $r['effective_question_count'] : null;
+        $recordsHash = isset($r['records_hash']) && $r['records_hash'] !== null ? (string) $r['records_hash'] : null;
+        $remoteHash = isset($r['remote_records_hash']) && $r['remote_records_hash'] !== null ? (string) $r['remote_records_hash'] : null;
+        $displayName = isset($r['display_name']) && $r['display_name'] !== null && trim((string) $r['display_name']) !== ''
+            ? trim((string) $r['display_name'])
+            : null;
+        $hasRemoteChanges = $remoteHash !== null && $remoteHash !== '' && $remoteHash !== $recordsHash;
         return [
             'id'                       => (int) $r['id'],
             'lernito_id'               => (string) $r['lernito_id'],
             'account'                  => (string) $r['account'],
             'name'                     => (string) $r['name'],
+            'display_name'             => $displayName,
             'color'                    => $r['color'],
             'record_count'             => (int) $r['record_count'],
             'question_count'           => (int) ($r['question_count'] ?? 0),
             'effective_question_count' => $effectiveCount,
             'is_active'                => (int) $r['is_active'] === 1,
             'is_assigned'              => (int) ($r['is_assigned'] ?? 0) === 1,
+            'assigned_students'        => $assignedStudents,
+            'has_remote_changes'       => $hasRemoteChanges,
+            'has_question_pdf'         => $hasQuestionPdf,
             'missing_since'            => $r['missing_since'],
             'lernito_created_at'       => $r['lernito_created_at'],
             'lernito_modified_at'      => $r['lernito_modified_at'],

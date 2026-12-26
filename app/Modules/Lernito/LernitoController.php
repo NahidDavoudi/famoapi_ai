@@ -13,8 +13,8 @@ use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 
 /**
- * Admin-only endpoints for triggering asynchronous Lernito sync, inspecting progress,
- * and manually resetting exhausted missing-question entries.
+ * Internal-manager + admin endpoints for triggering asynchronous Lernito shelf-list sync,
+ * inspecting progress, and lazy per-shelf content preparation.
  */
 final class LernitoController
 {

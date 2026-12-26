@@ -199,12 +199,13 @@ final class LernitoSyncService
         }
 
         return [
-            'is_running'       => $isLocked,
-            'lock_ttl_seconds' => $lockTtl,
-            'send_account_param' => $this->config->sendAccountParam,
+            'is_running'          => $isLocked,
+            'lock_ttl_seconds'    => $lockTtl,
+            'sync_scope'          => 'shelves_only',
+            'send_account_param'  => $this->config->sendAccountParam,
             'configured_accounts' => $this->config->accounts,
-            'job'              => $job,
-            'summary'          => $this->repository->getSyncSummaryStats($this->config->missingMaxAttempts),
+            'job'                 => $job,
+            'summary'             => $this->repository->getSyncSummaryStats($this->config->missingMaxAttempts),
         ];
     }
 

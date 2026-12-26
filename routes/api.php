@@ -70,6 +70,7 @@ use App\Modules\Exams\AnswerSheetController;
 use App\Modules\Exams\StudentAnswerSheetController;
 use App\Modules\Lernito\LernitoController;
 use App\Modules\Lernito\LernitoShelfArtifactController;
+use App\Modules\Lernito\LernitoShelfPrintController;
 use App\Modules\Tuition\TuitionController;
 use App\Modules\InternalManagers\InternalManagerController;
 use App\Modules\InternalManagers\InternalManagerService;
@@ -600,15 +601,27 @@ return function (App $app) {
     $app->get('/api/v1/admin/sms/patterns', [$smsSettingsController, 'getPatterns'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->map(['PUT', 'PATCH'], '/api/v1/admin/sms/patterns', [$smsSettingsController, 'updatePatterns'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
-    // Admin Lernito Question Bank Sync & Shelf Search
+    // Lernito Question Bank Sync, Shelf Search & Print (internal_manager + admin; read/lazy content also exam_ops)
+    $shelfPrintController = new LernitoShelfPrintController();
+    $app->get('/api/v1/admin/lernito/accounts', [$shelfPrintController, 'accounts'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->patch('/api/v1/admin/lernito/shelves/{id:[0-9]+}/display-name', [$shelfPrintController, 'updateDisplayName'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content', [$lernitoController, 'shelfContent'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content/refresh', [$lernitoController, 'refreshShelfContent'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content/refresh', [$lernitoController, 'refreshShelfContent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/shelves/pdf', [$shelfPrintController, 'generatePdfs'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/shelves/links', [$shelfPrintController, 'generateLinks'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/pdfs', [$shelfPrintController, 'listPdfs'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/pdfs/{artifactId:[a-fA-F0-9-]+}/download', [$shelfPrintController, 'downloadPdf'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/logo', [$shelfPrintController, 'getLogo'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/logo', [$shelfPrintController, 'saveLogo'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/admin/lernito/logo', [$shelfPrintController, 'deleteLogo'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/artifacts/unlinked', [$shelfPrintController, 'listUnlinkedArtifacts'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/artifacts/attach', [$shelfPrintController, 'attachLegacyArtifact'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $shelfArtifactController = new LernitoShelfArtifactController();
-    $app->post('/api/v1/admin/lernito/shelf-artifacts', [$shelfArtifactController, 'register'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/admin/lernito/sync', [$lernitoController, 'triggerSync'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/admin/lernito/sync/status', [$lernitoController, 'syncStatus'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/admin/lernito/missing/retry', [$lernitoController, 'retryMissing'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/shelf-artifacts', [$shelfArtifactController, 'register'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/sync', [$lernitoController, 'triggerSync'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/admin/lernito/sync/status', [$lernitoController, 'syncStatus'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/missing/retry', [$lernitoController, 'retryMissing'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Node shelf service → PHP: effective question count (service-key auth, no JWT)
     $app->post('/api/v1/admin/lernito/shelves/effective-count', [$lernitoController, 'storeEffectiveCount'])->add($authRateLimit);
