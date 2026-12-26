@@ -52,7 +52,7 @@ class StudentController
     {
         $params = $request->getQueryParams();
         $page = (int) ($params['page'] ?? 1);
-        $perPage = (int) ($params['perPage'] ?? 20);
+        $perPage = (int) ($params['per_page'] ?? $params['perPage'] ?? 20);
 
         $filters = [
             'search' => $params['search'] ?? null,
