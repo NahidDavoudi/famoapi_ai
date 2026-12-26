@@ -6,7 +6,7 @@
 
 -- Optional local clean Persian display name (never overwritten by Lernito sync)
 ALTER TABLE lernito_shelves
-  ADD COLUMN IF NOT EXISTS display_name VARCHAR(255) DEFAULT NULL AFTER name;
+  ADD COLUMN display_name VARCHAR(255) DEFAULT NULL AFTER name;
 
 -- Persistent history & cache-key index of ALL generated shelf outputs:
 -- generic question PDFs, personalized student PDFs, answer sheets, and ZIPs.
@@ -46,5 +46,5 @@ CREATE TABLE IF NOT EXISTS lernito_generated_pdfs (
 -- -----------------------------------------------------------------------------
 -- DOWN (manual rollback):
 -- DROP TABLE IF EXISTS lernito_generated_pdfs;
--- ALTER TABLE lernito_shelves DROP COLUMN IF EXISTS display_name;
+-- ALTER TABLE lernito_shelves DROP COLUMN display_name;
 -- -----------------------------------------------------------------------------
