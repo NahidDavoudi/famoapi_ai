@@ -108,11 +108,12 @@ class PlanTemplate
         }
 
         $result = WeeklyPlan::save([
-            'student_id'   => $studentId,
-            'week_date'    => $template['week_date'] ?? date('Y-m-d'),
-            'weekly_notes' => $template['weekly_notes'] ?? null,
-            'times'        => is_array($template['times'] ?? null) ? $template['times'] : [],
-            'events'       => $events,
+            'student_id'              => $studentId,
+            'week_date'               => $template['week_date'] ?? date('Y-m-d'),
+            'weekly_notes'            => $template['weekly_notes'] ?? null,
+            'times'                   => is_array($template['times'] ?? null) ? $template['times'] : [],
+            'events'                  => $events,
+            'preserve_existing_spans' => false,
         ]);
 
         return [
