@@ -10,6 +10,7 @@ use App\Core\PasswordGenerator;
 use App\Core\PhoneNumber;
 use App\Core\Sorting;
 use App\Modules\ActivityLogs\ActivityLog;
+use App\Modules\ParentContacts\ParentContact;
 use App\Modules\Supporters\Supporter;
 
 class StudentService
@@ -21,11 +22,43 @@ class StudentService
         $sort       = Student::resolveSort($sortParams);
 
         $items = Student::findAll($filters, $pagination['page'], $pagination['per_page'], $sort['order_by']);
+        $items = $this->attachParentContactSummaries($items);
 
         return [
             'items'      => $items,
             'pagination' => Sorting::attachToPagination($pagination, $sort),
         ];
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $items
+     * @return array<int, array<string, mixed>>
+     */
+    private function attachParentContactSummaries(array $items): array
+    {
+        if ($items === []) {
+            return $items;
+        }
+
+        $studentIds = array_map(static fn (array $row): int => (int) ($row['id'] ?? 0), $items);
+        $summaries = ParentContact::summarizeByStudentIds($studentIds);
+
+        foreach ($items as &$row) {
+            $sid = (int) ($row['id'] ?? 0);
+            $summary = $summaries[$sid] ?? [
+                'parent_contacts_count' => 0,
+                'has_parent_contact'    => false,
+                'primary_parent_name'   => null,
+                'primary_parent_phone'  => null,
+            ];
+            $row['parent_contacts_count'] = $summary['parent_contacts_count'];
+            $row['has_parent_contact']    = $summary['has_parent_contact'];
+            $row['primary_parent_name']   = $summary['primary_parent_name'];
+            $row['primary_parent_phone']  = $summary['primary_parent_phone'];
+        }
+        unset($row);
+
+        return $items;
     }
 
     public function create(array $data): array
@@ -88,7 +121,8 @@ class StudentService
         if (!$student) {
             throw new ApiException('دانش‌آموز یافت نشد', 404, 'NOT_FOUND');
         }
-        return $student;
+        $attached = $this->attachParentContactSummaries([$student]);
+        return $attached[0];
     }
 
     public function update(int $id, array $data, ?array $actor = null): array

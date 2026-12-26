@@ -229,6 +229,7 @@ final class ExamSessionRepository
             });
         }
 
+        $total = count($filtered);
         $slice = array_slice($filtered, $offset, $perPage + 1);
         $hasMore = count($slice) > $perPage;
         if ($hasMore) {
@@ -241,6 +242,7 @@ final class ExamSessionRepository
                 'has_more' => false,
                 'page'     => $page,
                 'per_page' => $perPage,
+                'total'    => $total,
             ];
         }
 
@@ -259,6 +261,7 @@ final class ExamSessionRepository
             'has_more' => $hasMore,
             'page'     => $page,
             'per_page' => $perPage,
+            'total'    => $total,
         ];
     }
 

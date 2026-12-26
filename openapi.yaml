@@ -5752,7 +5752,7 @@ paths:
       tags:
         - ExamSessions
       summary: 'List Lernito shelves'
-      description: 'GET /api/v1/admin/lernito/shelves'
+      description: 'GET /api/v1/admin/lernito/shelves. Supports pagination via `page` and `per_page`; returns `has_more`, `has_next`, `has_prev`, and when served from the catalog cache also includes `total` and `total_pages`.'
       operationId: examSessionsListShelves
       parameters:
         -
@@ -8229,6 +8229,7 @@ paths:
       tags:
         - Students
       summary: 'List students'
+      description: 'Returns paginated students with inline parent-contact summary fields (`parent_contacts_count`, `has_parent_contact`, `primary_parent_name`, `primary_parent_phone`) fetched in a single batched query.'
       operationId: studentsList
       parameters:
         -

@@ -68,6 +68,10 @@ final class ExamSessionService
             'has_next' => $res['has_more'],
             'has_prev' => $res['page'] > 1,
         ];
+        if (isset($res['total']) && is_int($res['total'])) {
+            $pagination['total']       = $res['total'];
+            $pagination['total_pages'] = max(1, (int) ceil($res['total'] / max(1, $res['per_page'])));
+        }
         return ['shelves' => $res['items'], 'pagination' => $pagination];
     }
 

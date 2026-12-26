@@ -18,6 +18,64 @@ class ParentContact
         return $stmt->fetchAll();
     }
 
+    /**
+     * Batch-summarize parent contacts for a list of student IDs in one query,
+     * matching `is_primary DESC, id ASC` primary-contact ordering.
+     *
+     * @param int[] $studentIds
+     * @return array<int, array{
+     *   parent_contacts_count: int,
+     *   has_parent_contact: bool,
+     *   primary_parent_name: ?string,
+     *   primary_parent_phone: ?string
+     * }>
+     */
+    public static function summarizeByStudentIds(array $studentIds): array
+    {
+        $cleanIds = array_values(array_unique(array_filter(
+            array_map('intval', $studentIds),
+            static fn (int $id): bool => $id > 0
+        )));
+
+        $summary = [];
+        foreach ($cleanIds as $id) {
+            $summary[$id] = [
+                'parent_contacts_count' => 0,
+                'has_parent_contact'    => false,
+                'primary_parent_name'   => null,
+                'primary_parent_phone'  => null,
+            ];
+        }
+
+        if ($cleanIds === []) {
+            return $summary;
+        }
+
+        $placeholders = implode(', ', array_fill(0, count($cleanIds), '?'));
+        $stmt = Database::getConnection()->prepare(
+            "SELECT student_id, parent_name, phone, is_primary, id
+             FROM parent_contacts
+             WHERE student_id IN ({$placeholders})
+             ORDER BY student_id ASC, is_primary DESC, id ASC"
+        );
+        $stmt->execute($cleanIds);
+
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $sid = (int) $row['student_id'];
+            if (!isset($summary[$sid])) {
+                continue;
+            }
+            if ($summary[$sid]['parent_contacts_count'] === 0) {
+                $summary[$sid]['primary_parent_name']  = $row['parent_name'] !== null ? (string) $row['parent_name'] : null;
+                $summary[$sid]['primary_parent_phone'] = $row['phone'] !== null ? (string) $row['phone'] : null;
+            }
+            $summary[$sid]['parent_contacts_count']++;
+            $summary[$sid]['has_parent_contact'] = true;
+        }
+
+        return $summary;
+    }
+
     public static function findForStudent(int $studentId, int $id): ?array
     {
         $stmt = Database::getConnection()->prepare(
