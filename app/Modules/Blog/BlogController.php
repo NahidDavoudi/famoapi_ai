@@ -298,6 +298,68 @@ class BlogController
     }
 
     #[OA\Post(
+        path: '/api/v1/blog/images',
+        tags: ['Blog'],
+        summary: 'Upload an image for a blog post cover or body (admin)',
+        operationId: 'blogUploadImage',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\MediaType(
+                mediaType: 'multipart/form-data',
+                schema: new OA\Schema(
+                    required: ['image'],
+                    properties: [
+                        new OA\Property(property: 'image', type: 'string', format: 'binary'),
+                    ]
+                )
+            )
+        ),
+        responses: [
+            new OA\Response(response: 201, description: 'Image uploaded', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 400, description: 'Upload failed', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function uploadImage(Request $request, Response $response): Response
+    {
+        $files = $request->getUploadedFiles();
+        $file = $files['image'] ?? $files['file'] ?? null;
+
+        if (!$file instanceof \Psr\Http\Message\UploadedFileInterface) {
+            $response->getBody()->write(json_encode([
+                'success' => false,
+                'data' => null,
+                'pagination' => null,
+                'error' => ['code' => 'VALIDATION_ERROR', 'message' => 'انتخاب فایل تصویر الزامی است'],
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withStatus(422);
+        }
+
+        try {
+            $result = $this->service->uploadImage($file);
+            $response->getBody()->write(json_encode([
+                'success' => true,
+                'data' => $result,
+                'pagination' => null,
+                'error' => null,
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withStatus(201);
+        } catch (\App\Core\ApiException $e) {
+            $response->getBody()->write(json_encode([
+                'success' => false,
+                'data' => null,
+                'pagination' => null,
+                'error' => ['code' => $e->getErrorCode(), 'message' => $e->getMessage()],
+            ], JSON_UNESCAPED_UNICODE));
+            return $response->withStatus($e->getHttpStatus());
+        }
+    }
+
+    #[OA\Post(
         path: '/api/v1/blog/posts',
         tags: ['Blog'],
         summary: 'Create a blog post (admin)',
@@ -313,6 +375,8 @@ class BlogController
                     new OA\Property(property: 'content', type: 'string', nullable: true),
                     new OA\Property(property: 'excerpt', type: 'string', nullable: true),
                     new OA\Property(property: 'category', type: 'string', nullable: true),
+                    new OA\Property(property: 'category_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'author_name', type: 'string', nullable: true),
                     new OA\Property(property: 'status', type: 'string', enum: ['draft', 'published'], nullable: true),
                     new OA\Property(property: 'cover_image', type: 'string', nullable: true, description: 'Cover image URL or previously uploaded path.'),
                 ]
@@ -340,7 +404,13 @@ class BlogController
             ->string('content', 'محتوای پست', $data['content'] ?? null)
             ->string('excerpt', 'خلاصه پست', $data['excerpt'] ?? null)
             ->string('category', 'دسته‌بندی', $data['category'] ?? null)
+            ->string('author_name', 'نام نویسنده', $data['author_name'] ?? null)
+            ->maxLength('author_name', 'نام نویسنده', $data['author_name'] ?? null, 150)
             ->string('status', 'وضعیت انتشار', $data['status'] ?? null);
+
+        if (isset($data['category_id']) && $data['category_id'] !== '' && $data['category_id'] !== null) {
+            $validator->positiveInt('category_id', 'شناسه دسته‌بندی', $data['category_id']);
+        }
 
         if (isset($data['status']) && $data['status'] !== '') {
             $validator->inArray('status', 'وضعیت انتشار', $data['status'], ['draft', 'published']);
@@ -398,6 +468,8 @@ class BlogController
                     new OA\Property(property: 'content', type: 'string', nullable: true),
                     new OA\Property(property: 'excerpt', type: 'string', nullable: true),
                     new OA\Property(property: 'category', type: 'string', nullable: true),
+                    new OA\Property(property: 'category_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'author_name', type: 'string', nullable: true),
                     new OA\Property(property: 'status', type: 'string', enum: ['draft', 'published'], nullable: true),
                     new OA\Property(property: 'cover_image', type: 'string', nullable: true, description: 'Cover image URL or previously uploaded path.'),
                 ]
@@ -428,6 +500,14 @@ class BlogController
                 ->required('title', 'عنوان پست', $data['title'])
                 ->string('title', 'عنوان پست', $data['title'])
                 ->maxLength('title', 'عنوان پست', $data['title'], 255);
+        }
+        if (array_key_exists('author_name', $data)) {
+            $validator
+                ->string('author_name', 'نام نویسنده', $data['author_name'])
+                ->maxLength('author_name', 'نام نویسنده', $data['author_name'], 150);
+        }
+        if (array_key_exists('category_id', $data) && $data['category_id'] !== '' && $data['category_id'] !== null) {
+            $validator->positiveInt('category_id', 'شناسه دسته‌بندی', $data['category_id']);
         }
         if (array_key_exists('status', $data) && $data['status'] !== null && $data['status'] !== '') {
             $validator->inArray('status', 'وضعیت انتشار', $data['status'], ['draft', 'published']);

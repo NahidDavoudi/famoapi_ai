@@ -255,6 +255,7 @@ return function (App $app) {
 
     // Blog (protected)
     $app->get('/api/v1/blog/categories', [$blogController, 'getCategories'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/blog/images', [$blogController, 'uploadImage'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/blog/posts', [$blogController, 'getAllPosts'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/blog/posts/{id:[0-9]+}', [$blogController, 'getPostById'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/blog/posts', [$blogController, 'createPost'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);

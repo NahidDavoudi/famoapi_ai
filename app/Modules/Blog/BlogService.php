@@ -8,12 +8,14 @@ use App\Core\Cache;
 use App\Core\Pagination;
 use App\Core\Sorting;
 use App\Core\Storage;
+use Psr\Http\Message\UploadedFileInterface;
 
 class BlogService
 {
     private const GROUP = 'public';
     private const TTL = 600;
     private const MAX_CACHED_PAGE = 10;
+    private const ALLOWED_IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'jfif', 'png', 'webp'];
 
     // ── خواندن ──
 
@@ -115,6 +117,21 @@ class BlogService
 
     // ── نوشتن ──
 
+    /**
+     * آپلود تصویر برای بدنه یا کاور مقاله (فقط تصاویر JPG/PNG/WebP).
+     *
+     * @return array{path:string,url:string|null}
+     */
+    public function uploadImage(UploadedFileInterface $file): array
+    {
+        $this->assertImageFile($file);
+        $path = Storage::upload($file, 'blog');
+        return [
+            'path' => $path,
+            'url'  => AssetUrl::fromStorage($path),
+        ];
+    }
+
     public function createPost(array $data): array
     {
         if (empty($data['title'])) {
@@ -123,9 +140,14 @@ class BlogService
 
         $newPath = null;
         if (!empty($data['cover_image_file'])) {
+            if ($data['cover_image_file'] instanceof UploadedFileInterface) {
+                $this->assertImageFile($data['cover_image_file']);
+            }
             $newPath = Storage::upload($data['cover_image_file'], 'blog');
             $data['cover_image'] = $newPath;
             unset($data['cover_image_file']);
+        } elseif (array_key_exists('cover_image', $data)) {
+            $data['cover_image'] = $this->normalizeStoredCoverPath($data['cover_image']);
         }
 
         try {
@@ -151,11 +173,21 @@ class BlogService
 
         $oldCover = $post['cover_image'] ?? null;
         $newPath  = null;
+        $clearCover = false;
 
         if (!empty($data['cover_image_file'])) {
+            if ($data['cover_image_file'] instanceof UploadedFileInterface) {
+                $this->assertImageFile($data['cover_image_file']);
+            }
             $newPath = Storage::upload($data['cover_image_file'], 'blog', $id);
             $data['cover_image'] = $newPath;
             unset($data['cover_image_file']);
+        } elseif (array_key_exists('cover_image', $data)) {
+            $normalized = $this->normalizeStoredCoverPath($data['cover_image']);
+            $data['cover_image'] = $normalized;
+            if ($normalized === null && !empty($oldCover)) {
+                $clearCover = true;
+            }
         }
 
         try {
@@ -168,7 +200,7 @@ class BlogService
         }
 
         // پاک‌سازی کاور قبلی اگر فایل محلی بود (نه URL خارجی)
-        if ($newPath !== null && $oldCover && !preg_match('#^(https?:)?//#i', $oldCover)) {
+        if (($newPath !== null || $clearCover) && $oldCover && $this->isLocalRelativePath($oldCover)) {
             Storage::delete($oldCover);
         }
 
@@ -190,18 +222,48 @@ class BlogService
             throw new ApiException('خطا در حذف پست', 500, 'INTERNAL_ERROR');
         }
 
-        if ($cover && !preg_match('#^(https?:)?//#i', $cover)) {
+        if ($cover && $this->isLocalRelativePath($cover)) {
             Storage::delete($cover);
         }
 
         Cache::flushGroup(self::GROUP);
     }
 
-    // ── Hydrate ──
+    // ── Helpers ──
+
+    private function assertImageFile(UploadedFileInterface $file): void
+    {
+        $name = $file->getClientFilename() ?? '';
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if (!in_array($ext, self::ALLOWED_IMAGE_EXTENSIONS, true)) {
+            throw new ApiException('فقط تصاویر با فرمت JPG، PNG یا WebP مجاز هستند', 422, 'VALIDATION_ERROR');
+        }
+    }
+
+    private function isLocalRelativePath(string $path): bool
+    {
+        return !preg_match('#^(https?:)?//#i', $path);
+    }
+
+    private function normalizeStoredCoverPath(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        $trimmed = trim((string) $value);
+        if ($trimmed === '') {
+            return null;
+        }
+        $assetBase = rtrim((string) ($_ENV['ASSET_URL'] ?? ''), '/');
+        if ($assetBase !== '' && str_starts_with($trimmed, $assetBase . '/uploads/')) {
+            return ltrim(substr($trimmed, strlen($assetBase . '/uploads/')), '/');
+        }
+        return $trimmed;
+    }
 
     /**
      * مسیر نسبی ذخیره‌شده در DB را به URL کامل تبدیل می‌کند
-     * تا فرانت آن را نسبت به دامنه‌ی خودش resolve نکند.
+     * و فیلد category را برای سازگاری با فرانت‌اند پر می‌کند.
      *
      * @param array<string,mixed> $post
      * @return array<string,mixed>
@@ -210,6 +272,15 @@ class BlogService
     {
         if (!empty($post['cover_image'])) {
             $post['cover_image'] = AssetUrl::fromStorage($post['cover_image']);
+        }
+        if (empty($post['category']) && !empty($post['category_name'])) {
+            $post['category'] = $post['category_name'];
+        }
+        if (array_key_exists('category_id', $post) && $post['category_id'] !== null) {
+            $post['category_id'] = (int) $post['category_id'];
+        }
+        if (array_key_exists('views', $post)) {
+            $post['views'] = (int) $post['views'];
         }
         return $post;
     }
