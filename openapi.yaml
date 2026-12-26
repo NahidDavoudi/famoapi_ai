@@ -4082,18 +4082,15 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: false
         content:
           application/json:
             schema:
+              type: object
               properties:
                 target:
-                  type: string
-                  enum:
-                    - not_started
-                    - in_progress
-                  nullable: true
-              type: object
+                  type: [string, 'null']
+                  enum: [not_started, in_progress]
+        required: false
       responses:
         '200':
           description: 'Exam state updated'
@@ -5752,7 +5749,7 @@ paths:
       tags:
         - ExamSessions
       summary: 'List Lernito shelves'
-      description: 'GET /api/v1/admin/lernito/shelves. Supports pagination via `page` and `per_page`; returns `has_more`, `has_next`, `has_prev`, and when served from the catalog cache also includes `total` and `total_pages`.'
+      description: 'GET /api/v1/admin/lernito/shelves'
       operationId: examSessionsListShelves
       parameters:
         -
@@ -7141,6 +7138,64 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  /api/v1/admin/lernito/shelves/effective-count:
+    post:
+      tags:
+        - Lernito
+      summary: 'Store effective question count from Node shelf service'
+      description: "POST /api/v1/admin/lernito/shelves/effective-count\r\nInternal endpoint for Node shelf service to report the effective question count.\r\nAuthenticated via X-Internal-Service-Key header (service-to-service).\r\nValidates that the provided records_hash matches the shelf's current records_hash.\r\nOnly updates if hash matches; otherwise returns 409."
+      operationId: lernitoStoreEffectiveCount
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lernito_shelf_id:
+                  type: string
+                  description: 'Lernito shelf ID (24-hex)'
+                account:
+                  type: string
+                  description: 'Lernito account name'
+                records_hash:
+                  type: string
+                  description: 'SHA-256 hash of shelf records'
+                  minLength: 64
+                  maxLength: 64
+                effective_question_count:
+                  type: integer
+                  description: 'Effective question count (sub-parts expanded, descriptive removed)'
+                  minimum: 0
+              required:
+                - lernito_shelf_id
+                - account
+                - records_hash
+                - effective_question_count
+        required: true
+      responses:
+        '200':
+          description: 'Effective count stored'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Hash mismatch - shelf records have changed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          internalServiceKey: []
   /api/v1/admin/lernito/shelf-artifacts:
     post:
       tags:
@@ -8229,7 +8284,6 @@ paths:
       tags:
         - Students
       summary: 'List students'
-      description: 'Returns paginated students with inline parent-contact summary fields (`parent_contacts_count`, `has_parent_contact`, `primary_parent_name`, `primary_parent_phone`) fetched in a single batched query.'
       operationId: studentsList
       parameters:
         -
@@ -8527,18 +8581,17 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: false
         content:
           application/json:
             schema:
+              type: object
               properties:
                 password:
-                  type: string
+                  type: [string, 'null']
                   format: password
-                  maxLength: 100
                   minLength: 6
-                  nullable: true
-              type: object
+                  maxLength: 100
+        required: false
       responses:
         '200':
           description: 'Password reset'
@@ -9970,6 +10023,227 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/teacher/question-mark-tags:
+    get:
+      tags:
+        - TeacherQuestions
+      summary: 'List active question-mark reason tags'
+      operationId: teacherQuestionMarkTagsList
+      responses:
+        '200':
+          description: 'Active tag catalog'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/teacher/students/{student_id}/exams':
+    get:
+      tags:
+        - TeacherQuestions
+      summary: 'List exams for a referred student with finalized/draft/manual classification'
+      operationId: teacherStudentExamsList
+      parameters:
+        -
+          name: student_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: referral_id
+          in: query
+          schema:
+            type: integer
+        -
+          name: instructor_id
+          in: query
+          description: 'Admin only.'
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Student exam list and classroom availability'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/teacher/exam-sessions/{exam_session_id}/questions':
+    get:
+      tags:
+        - TeacherQuestions
+      summary: 'List lesson-filtered finalized electronic questions for a referred student exam session'
+      operationId: teacherExamQuestionsList
+      parameters:
+        -
+          name: exam_session_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: referral_id
+          in: query
+          schema:
+            type: integer
+        -
+          name: instructor_id
+          in: query
+          description: 'Admin only.'
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Filtered question units with marks and tag catalog'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/teacher/exam-sessions/{exam_session_id}/question-marks':
+    put:
+      tags:
+        - TeacherQuestions
+      summary: 'Create or update a question mark and optional tags (idempotent)'
+      operationId: teacherQuestionMarksUpsert
+      parameters:
+        -
+          name: exam_session_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lernito_question_id:
+                  type: string
+                sub_part_index:
+                  type: [integer, 'null']
+                referral_id:
+                  type: [integer, 'null']
+                tag_ids:
+                  type: array
+                  items: { type: integer }
+                instructor_id:
+                  type: [integer, 'null']
+              required:
+                - lernito_question_id
+        required: true
+      responses:
+        '200':
+          description: 'Mark updated'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '201':
+          description: 'Mark created'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    delete:
+      tags:
+        - TeacherQuestions
+      summary: 'Remove a question mark (idempotent)'
+      operationId: teacherQuestionMarksDelete
+      parameters:
+        -
+          name: exam_session_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: lernito_question_id
+          in: query
+          schema:
+            type: string
+        -
+          name: sub_part_index
+          in: query
+          schema:
+            type: integer
+        -
+          name: referral_id
+          in: query
+          schema:
+            type: integer
+        -
+          name: instructor_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Mark removed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
       security:
         -
           bearerAuth: []
@@ -12126,6 +12400,28 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  /api/v1/tutoring/standard-lessons:
+    get:
+      tags:
+        - Tutoring
+      summary: 'List canonical standard lessons from the single backend source of truth'
+      operationId: tutoringListStandardLessons
+      responses:
+        '200':
+          description: 'Canonical standard lesson names'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   '/api/v1/tutoring/classrooms/{id}':
     put:
       tags:
@@ -13074,6 +13370,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: 'Request conflicts with the current state of the resource.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     ValidationError:
       description: 'Request payload failed validation.'
       content:
@@ -13160,6 +13462,11 @@ components:
       type: apiKey
       description: 'Shared service key for the Telegram bot gateway (`/api/v1/bot/*`).'
       name: X-Bot-Key
+      in: header
+    internalServiceKey:
+      type: apiKey
+      description: 'Shared service key for internal service-to-service calls (Node shelf service → PHP API).'
+      name: X-Internal-Service-Key
       in: header
 tags:
   -
@@ -13276,6 +13583,9 @@ tags:
   -
     name: Supporters
     description: Supporters
+  -
+    name: TeacherQuestions
+    description: TeacherQuestions
   -
     name: Testimonials
     description: Testimonials

@@ -25,6 +25,11 @@ use OpenApi\Attributes as OA;
     content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')
 )]
 #[OA\Response(
+    response: 'Conflict',
+    description: 'Request conflicts with the current state of the resource.',
+    content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')
+)]
+#[OA\Response(
     response: 'ValidationError',
     description: 'Request payload failed validation.',
     content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')
