@@ -57,6 +57,7 @@ class BlogController
         $perPage = (int) ($params['per_page'] ?? 20);
 
         $result = $this->service->getPublishedPosts($page, $perPage);
+        $cacheTtl = $this->service->getPublicCacheTtl(300);
 
         $response->getBody()->write(json_encode([
             'success' => true,
@@ -64,7 +65,9 @@ class BlogController
             'pagination' => $result['pagination'],
             'error' => null,
         ], JSON_UNESCAPED_UNICODE));
-        return $response;
+        return $cacheTtl < 300
+            ? $response->withHeader('Cache-Control', "public, max-age={$cacheTtl}")
+            : $response;
     }
 
     #[OA\Get(
@@ -116,6 +119,7 @@ class BlogController
         $perPage = (int) ($params['per_page'] ?? 20);
 
         $result = $this->service->getPostsByCategory($category, $page, $perPage);
+        $cacheTtl = $this->service->getPublicCacheTtl(300);
 
         $response->getBody()->write(json_encode([
             'success' => true,
@@ -123,7 +127,9 @@ class BlogController
             'pagination' => $result['pagination'],
             'error' => null,
         ], JSON_UNESCAPED_UNICODE));
-        return $response;
+        return $cacheTtl < 300
+            ? $response->withHeader('Cache-Control', "public, max-age={$cacheTtl}")
+            : $response;
     }
 
     #[OA\Get(
@@ -210,6 +216,7 @@ class BlogController
     public function getCategories(Request $request, Response $response): Response
     {
         $result = $this->service->getCategories();
+        $cacheTtl = $this->service->getPublicCacheTtl(300);
 
         $response->getBody()->write(json_encode([
             'success' => true,
@@ -217,7 +224,9 @@ class BlogController
             'pagination' => null,
             'error' => null,
         ], JSON_UNESCAPED_UNICODE));
-        return $response;
+        return $cacheTtl < 300
+            ? $response->withHeader('Cache-Control', "public, max-age={$cacheTtl}")
+            : $response;
     }
 
     #[OA\Get(
@@ -377,7 +386,9 @@ class BlogController
                     new OA\Property(property: 'category', type: 'string', nullable: true),
                     new OA\Property(property: 'category_id', type: 'integer', nullable: true),
                     new OA\Property(property: 'author_name', type: 'string', nullable: true),
-                    new OA\Property(property: 'status', type: 'string', enum: ['draft', 'published'], nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['draft', 'scheduled', 'published'], nullable: true),
+                    new OA\Property(property: 'is_published', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'published_at', type: 'string', format: 'date-time', nullable: true, description: 'ISO-8601 datetime (with offset or UTC) or naive UTC `Y-m-d H:i:s` for immediate or scheduled publication.'),
                     new OA\Property(property: 'cover_image', type: 'string', nullable: true, description: 'Cover image URL or previously uploaded path.'),
                 ]
             )
@@ -413,7 +424,15 @@ class BlogController
         }
 
         if (isset($data['status']) && $data['status'] !== '') {
-            $validator->inArray('status', 'وضعیت انتشار', $data['status'], ['draft', 'published']);
+            $validator->inArray('status', 'وضعیت انتشار', $data['status'], ['draft', 'scheduled', 'published']);
+        }
+
+        if (array_key_exists('published_at', $data) && $data['published_at'] !== null && $data['published_at'] !== '') {
+            try {
+                $data['published_at'] = BlogPost::normalizePublishedAt($data['published_at']);
+            } catch (\InvalidArgumentException $e) {
+                $validator->addError($e->getMessage());
+            }
         }
 
         if (!$validator->passes()) {
@@ -470,7 +489,9 @@ class BlogController
                     new OA\Property(property: 'category', type: 'string', nullable: true),
                     new OA\Property(property: 'category_id', type: 'integer', nullable: true),
                     new OA\Property(property: 'author_name', type: 'string', nullable: true),
-                    new OA\Property(property: 'status', type: 'string', enum: ['draft', 'published'], nullable: true),
+                    new OA\Property(property: 'status', type: 'string', enum: ['draft', 'scheduled', 'published'], nullable: true),
+                    new OA\Property(property: 'is_published', type: 'boolean', nullable: true),
+                    new OA\Property(property: 'published_at', type: 'string', format: 'date-time', nullable: true, description: 'ISO-8601 datetime (with offset or UTC) or naive UTC `Y-m-d H:i:s` for immediate or scheduled publication.'),
                     new OA\Property(property: 'cover_image', type: 'string', nullable: true, description: 'Cover image URL or previously uploaded path.'),
                 ]
             )
@@ -510,7 +531,14 @@ class BlogController
             $validator->positiveInt('category_id', 'شناسه دسته‌بندی', $data['category_id']);
         }
         if (array_key_exists('status', $data) && $data['status'] !== null && $data['status'] !== '') {
-            $validator->inArray('status', 'وضعیت انتشار', $data['status'], ['draft', 'published']);
+            $validator->inArray('status', 'وضعیت انتشار', $data['status'], ['draft', 'scheduled', 'published']);
+        }
+        if (array_key_exists('published_at', $data) && $data['published_at'] !== null && $data['published_at'] !== '') {
+            try {
+                $data['published_at'] = BlogPost::normalizePublishedAt($data['published_at']);
+            } catch (\InvalidArgumentException $e) {
+                $validator->addError($e->getMessage());
+            }
         }
         if (empty($data)) {
             $validator->addError('body', 'حداقل یک فیلد برای ویرایش پست الزامی است');

@@ -25,7 +25,62 @@ class BlogPost
          FROM blog_posts bp
          LEFT JOIN blog_category bc ON bc.id = bp.category_id';
 
-    public static function findAllPublished(int $page, int $perPage): array
+    private const PUBLIC_PUBLISHED_CONDITION =
+        'bp.is_published = 1 AND bp.published_at IS NOT NULL AND bp.published_at <= ?';
+
+    public static function nowUtc(?string $now = null): string
+    {
+        if ($now !== null && trim($now) !== '') {
+            return $now;
+        }
+        return gmdate('Y-m-d H:i:s');
+    }
+
+    /**
+     * Normalizes an ISO-8601 (with explicit offset/Z) or naive UTC datetime string
+     * into a MySQL-compatible UTC `Y-m-d H:i:s` string.
+     *
+     * @throws \InvalidArgumentException when the value is non-empty and not a valid datetime.
+     */
+    public static function normalizePublishedAt(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        if (!is_string($value)) {
+            throw new \InvalidArgumentException('فرمت تاریخ و ساعت انتشار نامعتبر است');
+        }
+        $trimmed = trim($value);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:[zZ]|[+-]\d{2}:?\d{2}))?$/', $trimmed)) {
+            throw new \InvalidArgumentException('فرمت تاریخ و ساعت انتشار نامعتبر است');
+        }
+
+        // Validate calendar date & clock bounds strictly (reject e.g. 2026-02-31 or 25:00).
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/', $trimmed, $parts)) {
+            $year = (int) $parts[1];
+            $month = (int) $parts[2];
+            $day = (int) $parts[3];
+            $hour = (int) $parts[4];
+            $minute = (int) $parts[5];
+            $second = isset($parts[6]) ? (int) $parts[6] : 0;
+            if (!checkdate($month, $day, $year) || $hour > 23 || $minute > 59 || $second > 59) {
+                throw new \InvalidArgumentException('تاریخ یا ساعت انتشار معتبر نیست');
+            }
+        }
+
+        try {
+            $utc = new \DateTimeZone('UTC');
+            $parsed = new \DateTimeImmutable($trimmed, $utc);
+            return $parsed->setTimezone($utc)->format('Y-m-d H:i:s');
+        } catch (\Throwable) {
+            throw new \InvalidArgumentException('فرمت تاریخ و ساعت انتشار نامعتبر است');
+        }
+    }
+
+    public static function findAllPublished(int $page, int $perPage, ?string $now = null): array
     {
         $db = Database::getConnection();
         $perPage = max(1, min(100, $perPage));
@@ -33,33 +88,33 @@ class BlogPost
         $offset = Pagination::offset($page, $perPage);
         $stmt = $db->prepare(
             self::SELECT_WITH_CATEGORY . '
-             WHERE bp.is_published = 1
+             WHERE ' . self::PUBLIC_PUBLISHED_CONDITION . '
              ORDER BY bp.published_at DESC, bp.id DESC LIMIT ? OFFSET ?'
         );
-        $stmt->execute([$perPage, $offset]);
+        $stmt->execute([self::nowUtc($now), $perPage, $offset]);
         return $stmt->fetchAll();
     }
 
-    public static function countPublished(): int
+    public static function countPublished(?string $now = null): int
     {
         $db = Database::getConnection();
-        $stmt = $db->prepare('SELECT COUNT(*) FROM blog_posts WHERE is_published = 1');
-        $stmt->execute();
+        $stmt = $db->prepare('SELECT COUNT(*) FROM blog_posts bp WHERE ' . self::PUBLIC_PUBLISHED_CONDITION);
+        $stmt->execute([self::nowUtc($now)]);
         return (int) $stmt->fetchColumn();
     }
 
-    public static function findBySlug(string $slug): ?array
+    public static function findBySlug(string $slug, ?string $now = null): ?array
     {
         $db = Database::getConnection();
         $stmt = $db->prepare(
-            self::SELECT_WITH_CATEGORY . ' WHERE bp.slug = ? AND bp.is_published = 1'
+            self::SELECT_WITH_CATEGORY . ' WHERE bp.slug = ? AND ' . self::PUBLIC_PUBLISHED_CONDITION
         );
-        $stmt->execute([$slug]);
+        $stmt->execute([$slug, self::nowUtc($now)]);
         $result = $stmt->fetch();
         return $result ?: null;
     }
 
-    public static function findByCategory(string $category, int $page, int $perPage): array
+    public static function findByCategory(string $category, int $page, int $perPage, ?string $now = null): array
     {
         $db = Database::getConnection();
         $perPage = max(1, min(100, $perPage));
@@ -69,24 +124,36 @@ class BlogPost
             'SELECT bp.*, bc.name AS category_name, bc.slug AS category_slug
              FROM blog_posts bp
              INNER JOIN blog_category bc ON bc.id = bp.category_id
-             WHERE (bc.slug = ? OR bc.name = ?) AND bp.is_published = 1
+             WHERE (bc.slug = ? OR bc.name = ?) AND ' . self::PUBLIC_PUBLISHED_CONDITION . '
              ORDER BY bp.published_at DESC, bp.id DESC LIMIT ? OFFSET ?'
         );
-        $stmt->execute([$category, $category, $perPage, $offset]);
+        $stmt->execute([$category, $category, self::nowUtc($now), $perPage, $offset]);
         return $stmt->fetchAll();
     }
 
-    public static function countByCategory(string $category): int
+    public static function countByCategory(string $category, ?string $now = null): int
     {
         $db = Database::getConnection();
         $stmt = $db->prepare(
             'SELECT COUNT(*)
              FROM blog_posts bp
              INNER JOIN blog_category bc ON bc.id = bp.category_id
-             WHERE (bc.slug = ? OR bc.name = ?) AND bp.is_published = 1'
+             WHERE (bc.slug = ? OR bc.name = ?) AND ' . self::PUBLIC_PUBLISHED_CONDITION
         );
-        $stmt->execute([$category, $category]);
+        $stmt->execute([$category, $category, self::nowUtc($now)]);
         return (int) $stmt->fetchColumn();
+    }
+
+    public static function nextScheduledPublishAt(?string $now = null): ?string
+    {
+        $db = Database::getConnection();
+        $stmt = $db->prepare(
+            'SELECT MIN(published_at) FROM blog_posts
+             WHERE is_published = 1 AND published_at IS NOT NULL AND published_at > ?'
+        );
+        $stmt->execute([self::nowUtc($now)]);
+        $next = $stmt->fetchColumn();
+        return is_string($next) && $next !== '' ? $next : null;
     }
 
     public static function findAll(int $page, int $perPage, ?string $orderBy = null): array
@@ -147,6 +214,12 @@ class BlogPost
         $isPublished = filter_var($data['is_published'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
         $coverImage = isset($data['cover_image']) ? trim((string) $data['cover_image']) : '';
         $authorName = isset($data['author_name']) ? trim((string) $data['author_name']) : '';
+        $publishedAt = null;
+        if ($isPublished) {
+            $publishedAt = array_key_exists('published_at', $data)
+                ? (self::normalizePublishedAt($data['published_at']) ?? self::nowUtc())
+                : self::nowUtc();
+        }
         $stmt->execute([
             $data['title'],
             $slug,
@@ -157,7 +230,7 @@ class BlogPost
             $authorName !== '' ? $authorName : null,
             $data['meta_description'] ?? null,
             $isPublished,
-            $isPublished ? ($data['published_at'] ?? date('Y-m-d H:i:s')) : null,
+            $publishedAt,
         ]);
         return (int) $db->lastInsertId();
     }
@@ -182,12 +255,15 @@ class BlogPost
             $author = $data['author_name'] === null ? '' : trim((string) $data['author_name']);
             $data['author_name'] = $author !== '' ? $author : null;
         }
+        if (array_key_exists('published_at', $data)) {
+            $data['published_at'] = self::normalizePublishedAt($data['published_at']);
+        }
         if (!empty($data['is_published']) && empty($data['published_at'])) {
             $current = $db->prepare('SELECT is_published, published_at FROM blog_posts WHERE id = ?');
             $current->execute([$id]);
             $existing = $current->fetch();
-            if ($existing && !(bool) $existing['is_published']) {
-                $data['published_at'] = date('Y-m-d H:i:s');
+            if ($existing && (!(bool) $existing['is_published'] || empty($existing['published_at']))) {
+                $data['published_at'] = self::nowUtc();
             }
         }
 
@@ -218,7 +294,7 @@ class BlogPost
         return $stmt->rowCount() > 0;
     }
 
-    public static function getCategories(): array
+    public static function getCategories(?string $now = null): array
     {
         $db = Database::getConnection();
         try {
@@ -226,12 +302,12 @@ class BlogPost
                 'SELECT bc.id, bc.name, bc.slug, bc.icon, bc.color, bc.description, bc.sort_order,
                         COALESCE(COUNT(bp.id), 0) AS post_count
                  FROM blog_category bc
-                 LEFT JOIN blog_posts bp ON bp.category_id = bc.id AND bp.is_published = 1
+                 LEFT JOIN blog_posts bp ON bp.category_id = bc.id AND ' . self::PUBLIC_PUBLISHED_CONDITION . '
                  WHERE bc.is_active = 1
                  GROUP BY bc.id, bc.name, bc.slug, bc.icon, bc.color, bc.description, bc.sort_order
                  ORDER BY bc.sort_order ASC, bc.name ASC'
             );
-            $stmt->execute();
+            $stmt->execute([self::nowUtc($now)]);
             $rows = $stmt->fetchAll();
             return array_map(static function (array $row): array {
                 $row['id'] = (int) $row['id'];

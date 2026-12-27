@@ -23,6 +23,7 @@ class BlogService
     {
         $page = max($page, 1);
         $perPage = min(max($perPage, 1), 50);
+        $ttl = $this->getPublicCacheTtl(self::TTL);
 
         $load = function () use ($page, $perPage) {
             $total = BlogPost::countPublished();
@@ -36,7 +37,7 @@ class BlogService
 
         $result = $page > self::MAX_CACHED_PAGE
             ? $load()
-            : Cache::remember(self::GROUP, "blog_posts:0:{$page}:{$perPage}", self::TTL, $load);
+            : Cache::remember(self::GROUP, "blog_posts:0:{$page}:{$perPage}", $ttl, $load);
 
         $result['posts'] = array_map([$this, 'hydratePost'], $result['posts']);
         return $result;
@@ -47,6 +48,7 @@ class BlogService
         $page = max($page, 1);
         $perPage = min(max($perPage, 1), 50);
         $categoryKey = $category === '' ? 'all' : $category;
+        $ttl = $this->getPublicCacheTtl(self::TTL);
 
         $load = function () use ($category, $page, $perPage) {
             $total = BlogPost::countByCategory($category);
@@ -60,7 +62,7 @@ class BlogService
 
         $result = $page > self::MAX_CACHED_PAGE
             ? $load()
-            : Cache::remember(self::GROUP, "blog_posts:{$categoryKey}:{$page}:{$perPage}", self::TTL, $load);
+            : Cache::remember(self::GROUP, "blog_posts:{$categoryKey}:{$page}:{$perPage}", $ttl, $load);
 
         $result['posts'] = array_map([$this, 'hydratePost'], $result['posts']);
         return $result;
@@ -91,9 +93,33 @@ class BlogService
 
     public function getCategories(): array
     {
-        return Cache::remember(self::GROUP, 'blog_category', self::TTL, function () {
+        $ttl = $this->getPublicCacheTtl(self::TTL);
+        return Cache::remember(self::GROUP, 'blog_category', $ttl, function () {
             return ['categories' => BlogPost::getCategories()];
         });
+    }
+
+    /**
+     * Returns a cache TTL capped to the next scheduled blog post's publish time
+     * so scheduled articles appear right on time without waiting for stale cache expiry.
+     */
+    public function getPublicCacheTtl(int $maxTtl = self::TTL): int
+    {
+        $maxTtl = max(1, $maxTtl);
+        try {
+            $next = BlogPost::nextScheduledPublishAt();
+            if ($next === null) {
+                return $maxTtl;
+            }
+            $nextDt = new \DateTimeImmutable($next, new \DateTimeZone('UTC'));
+            $diff = $nextDt->getTimestamp() - time();
+            if ($diff > 0 && $diff < $maxTtl) {
+                return max(1, $diff + 1);
+            }
+        } catch (\Throwable) {
+            // Fall back to default TTL if scheduling lookup fails.
+        }
+        return $maxTtl;
     }
 
     public function getAllPosts(int $page, int $perPage, array $sortParams = []): array
@@ -282,6 +308,31 @@ class BlogService
         if (array_key_exists('views', $post)) {
             $post['views'] = (int) $post['views'];
         }
+        $post['publish_status'] = $this->resolvePublishStatus($post);
         return $post;
+    }
+
+    /**
+     * @param array<string,mixed> $post
+     */
+    private function resolvePublishStatus(array $post): string
+    {
+        $isPublished = (bool) ($post['is_published'] ?? $post['published'] ?? false);
+        if (!$isPublished) {
+            return 'draft';
+        }
+        $rawPublishedAt = $post['published_at'] ?? null;
+        if (is_string($rawPublishedAt) && trim($rawPublishedAt) !== '') {
+            try {
+                $utc = new \DateTimeZone('UTC');
+                $publishedDt = new \DateTimeImmutable($rawPublishedAt, $utc);
+                if ($publishedDt->getTimestamp() > time()) {
+                    return 'scheduled';
+                }
+            } catch (\Throwable) {
+                // Keep default published status if stored date is unparseable.
+            }
+        }
+        return 'published';
     }
 }
