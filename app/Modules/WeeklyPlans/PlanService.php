@@ -10,6 +10,8 @@ class PlanService
         '7th' => 7, '8th' => 8, '9th' => 9, '10th' => 10, '11th' => 11, '12th' => 12,
     ];
 
+    private const VALID_FIELDS = ['ریاضی', 'تجربی', 'انسانی', 'زبان', 'هنر', 'عمومی', 'راهنمایی'];
+
     private const FIELD_MAP = [
         'math'       => 'ریاضی',
         'tajrobi'    => 'تجربی',
@@ -22,7 +24,7 @@ class PlanService
     public function listForStudent(int $studentId): array
     {
         if ($studentId <= 0) {
-            throw new \App\Core\ApiException('شناسه دانش‌آموز الزامی است', 400, 'VALIDATION_ERROR');
+            throw new \App\Core\ApiException('شناسه دانش‌آموز الزامی است', 422, 'VALIDATION_ERROR');
         }
         return ['plans' => WeeklyPlan::listByStudent($studentId)];
     }
@@ -66,16 +68,22 @@ class PlanService
         $events = is_array($payload['events'] ?? null) ? $payload['events'] : [];
 
         $requestedStudentId = (int) ($payload['student_id'] ?? 0);
+        $expectedUpdatedAt = $payload['expected_updated_at'] ?? $payload['expectedUpdatedAt'] ?? null;
+        if ($expectedUpdatedAt !== null && !is_string($expectedUpdatedAt)) {
+            throw new \App\Core\ApiException('مقدار expected_updated_at باید رشته متنی باشد', 422, 'VALIDATION_ERROR');
+        }
 
         $studentId = $this->resolveStudent($requestedStudentId, $meta);
 
         return WeeklyPlan::save([
-            'plan_id'      => $planId,
-            'student_id'   => $studentId,
-            'week_date'    => $weekDate,
-            'weekly_notes' => $weeklyNotes,
-            'times'        => $times,
-            'events'       => $events,
+            'plan_id'              => $planId,
+            'student_id'           => $studentId,
+            'week_date'            => $weekDate,
+            'weekly_notes'         => $weeklyNotes,
+            'times'                => $times,
+            'events'               => $events,
+            'expected_updated_at'  => $expectedUpdatedAt,
+            'allow_upsert_by_week' => ($payload['allow_upsert_by_week'] ?? false) === true,
         ]);
     }
 
@@ -99,6 +107,9 @@ class PlanService
         $db = \App\Core\Database::getConnection();
 
         $name = trim((string) ($meta['name'] ?? ''));
+        if ($name !== '' && (mb_strlen($name) < 2 || mb_strlen($name) > 150)) {
+            throw new \App\Core\ApiException('نام دانش‌آموز باید بین ۲ تا ۱۵۰ کاراکتر باشد', 422, 'VALIDATION_ERROR');
+        }
         $grade = $this->normalizeGrade($meta['grade'] ?? null);
         $field = $this->normalizeField($meta['field'] ?? $meta['major'] ?? null);
         $nationalId = trim((string) ($meta['national_id'] ?? $meta['nationalId'] ?? ''));
@@ -118,13 +129,17 @@ class PlanService
             && $nationalId !== '2147483647';
 
         if ($isValidLookupNationalId) {
-            $stmt = $db->prepare('SELECT id FROM students WHERE national_id = :national_id LIMIT 1');
+            $stmt = $db->prepare(
+                'SELECT id FROM students WHERE national_id = :national_id ORDER BY is_active DESC, id DESC LIMIT 1'
+            );
             $stmt->execute(['national_id' => $nationalId]);
             $foundId = (int) $stmt->fetchColumn();
         }
 
         if ($foundId <= 0 && $name !== '' && $grade > 0) {
-            $stmt = $db->prepare('SELECT id FROM students WHERE name = :name AND grade = :grade LIMIT 1');
+            $stmt = $db->prepare(
+                'SELECT id FROM students WHERE name = :name AND grade = :grade ORDER BY is_active DESC, id DESC LIMIT 1'
+            );
             $stmt->execute(['name' => $name, 'grade' => $grade]);
             $foundId = (int) $stmt->fetchColumn();
         }
@@ -186,7 +201,14 @@ class PlanService
             return null;
         }
         $field = trim((string) $field);
-        return self::FIELD_MAP[$field] ?? $field;
+        if ($field === '') {
+            return null;
+        }
+        $mapped = self::FIELD_MAP[$field] ?? $field;
+        if (!in_array($mapped, self::VALID_FIELDS, true)) {
+            throw new \App\Core\ApiException('رشته تحصیلی نامعتبر است', 422, 'VALIDATION_ERROR');
+        }
+        return $mapped;
     }
 
     // ── Templates ──────────────────────────────────────────────
@@ -210,13 +232,30 @@ class PlanService
         return PlanTemplate::findById($id) ?? ['id' => $id];
     }
 
-    public function deleteTemplate(int $id): void
+    public function deleteTemplate(int $id): bool
     {
-        PlanTemplate::delete($id);
+        return PlanTemplate::delete($id);
     }
 
     public function applyTemplate(int $templateId, int $studentId): array
     {
         return PlanTemplate::applyToStudent($templateId, $studentId);
+    }
+
+    // ── Shared Color Rules ─────────────────────────────────────
+
+    public function getColorRules(): array
+    {
+        return ColorRules::get();
+    }
+
+    public function saveColorRules(mixed $rules, ?int $updatedBy = null): array
+    {
+        return ColorRules::save($rules, $updatedBy);
+    }
+
+    public function resetColorRules(): array
+    {
+        return ColorRules::reset();
     }
 }

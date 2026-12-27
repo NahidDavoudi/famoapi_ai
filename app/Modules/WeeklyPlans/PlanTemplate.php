@@ -8,42 +8,43 @@ class PlanTemplate
 {
     public static function findAll(): array
     {
-        try {
-            $stmt = Database::getConnection()->query('SELECT id, name, student_id, week_date, items_json, created_at, updated_at FROM plan_templates ORDER BY id DESC');
-            $rows = $stmt->fetchAll();
-            foreach ($rows as &$row) {
+        $stmt = Database::getConnection()->query(
+            'SELECT id, name, student_id, week_date, items_json, created_at, updated_at FROM plan_templates ORDER BY id DESC'
+        );
+        $rows = $stmt->fetchAll();
+        $result = [];
+        foreach ($rows as $row) {
+            try {
                 $payload = self::decodePayload($row['items_json'] ?? null);
-                $row['items'] = $payload['events'];
-                $row['events'] = $payload['events'];
-                $row['times'] = $payload['times'];
-                $row['weekly_notes'] = $payload['weekly_notes'];
-                unset($row['items_json']);
+            } catch (\Throwable $e) {
+                error_log('PlanTemplate::findAll skipped corrupt template #' . ($row['id'] ?? '?') . ': ' . $e->getMessage());
+                continue;
             }
-            unset($row);
-            return $rows;
-        } catch (\Exception $e) {
-            return [];
+            $row['items'] = $payload['events'];
+            $row['events'] = $payload['events'];
+            $row['times'] = $payload['times'];
+            $row['weekly_notes'] = $payload['weekly_notes'];
+            unset($row['items_json']);
+            $result[] = $row;
         }
+        return $result;
     }
 
     public static function findById(int $id): ?array
     {
-        try {
-            $stmt = Database::getConnection()->prepare('SELECT * FROM plan_templates WHERE id = ? LIMIT 1');
-            $stmt->execute([$id]);
-            $result = $stmt->fetch();
-            if ($result) {
-                $payload = self::decodePayload($result['items_json'] ?? null);
-                $result['items'] = $payload['events'];
-                $result['events'] = $payload['events'];
-                $result['times'] = $payload['times'];
-                $result['weekly_notes'] = $payload['weekly_notes'];
-                unset($result['items_json']);
-            }
-            return $result ?: null;
-        } catch (\Exception $e) {
+        $stmt = Database::getConnection()->prepare('SELECT * FROM plan_templates WHERE id = ? LIMIT 1');
+        $stmt->execute([$id]);
+        $result = $stmt->fetch();
+        if (!$result) {
             return null;
         }
+        $payload = self::decodePayload($result['items_json'] ?? null);
+        $result['items'] = $payload['events'];
+        $result['events'] = $payload['events'];
+        $result['times'] = $payload['times'];
+        $result['weekly_notes'] = $payload['weekly_notes'];
+        unset($result['items_json']);
+        return $result;
     }
 
     public static function create(array $data): int
@@ -86,13 +87,9 @@ class PlanTemplate
 
     public static function delete(int $id): bool
     {
-        try {
-            $stmt = Database::getConnection()->prepare('DELETE FROM plan_templates WHERE id = ?');
-            $stmt->execute([$id]);
-            return $stmt->rowCount() > 0;
-        } catch (\Exception $e) {
-            return false;
-        }
+        $stmt = Database::getConnection()->prepare('DELETE FROM plan_templates WHERE id = ?');
+        $stmt->execute([$id]);
+        return $stmt->rowCount() > 0;
     }
 
     public static function applyToStudent(int $templateId, int $studentId): array
@@ -114,6 +111,7 @@ class PlanTemplate
             'times'                   => is_array($template['times'] ?? null) ? $template['times'] : [],
             'events'                  => $events,
             'preserve_existing_spans' => false,
+            'allow_upsert_by_week'    => true,
         ]);
 
         return [

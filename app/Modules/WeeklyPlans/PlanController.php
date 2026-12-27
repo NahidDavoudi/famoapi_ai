@@ -84,7 +84,7 @@ class PlanController
         }
     }
 
-    /** POST /plans — create a full plan */
+    /** POST /plans — create a full plan (or update when plan_id is supplied) */
     #[OA\Post(
         path: '/api/v1/plans',
         tags: ['Plans'],
@@ -94,22 +94,25 @@ class PlanController
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\JsonContent(
-                required: ['student_id', 'week_start_date'],
+                required: ['week_date'],
                 properties: [
-                    new OA\Property(property: 'student_id', type: 'integer'),
-                    new OA\Property(property: 'week_start_date', type: 'string', example: '1403/01/15'),
-                    new OA\Property(property: 'days', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'plan_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'week_date', type: 'string', format: 'date', example: '2026-12-26'),
                     new OA\Property(property: 'weekly_notes', type: 'string', nullable: true),
-                    new OA\Property(property: 'times', type: 'object', nullable: true),
+                    new OA\Property(property: 'times', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
                     new OA\Property(property: 'events', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
                     new OA\Property(property: 'meta', type: 'object', nullable: true),
+                    new OA\Property(property: 'expected_updated_at', type: 'string', nullable: true),
                 ]
             )
         ),
         responses: [
+            new OA\Response(response: 200, description: 'Plan updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 201, description: 'Plan created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
             new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 409, description: 'Conflict / duplicate week / student mismatch'),
             new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
             new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
         ]
@@ -121,14 +124,24 @@ class PlanController
         if (isset($body['student_id']) && $body['student_id'] !== '' && $body['student_id'] !== null) {
             $validator->positiveInt('student_id', 'شناسه دانش‌آموز', $body['student_id']);
         }
+        if (isset($body['plan_id']) && $body['plan_id'] !== '' && $body['plan_id'] !== null) {
+            $validator->positiveInt('plan_id', 'شناسه برنامه', $body['plan_id']);
+        }
 
         $weekDate = $body['week_date'] ?? $body['week_start_date'] ?? ($body['meta']['date'] ?? null);
         $validator
             ->required('week_date', 'تاریخ شروع هفته', $weekDate)
-            ->string('week_date', 'تاریخ شروع هفته', $weekDate);
+            ->string('week_date', 'تاریخ شروع هفته', $weekDate)
+            ->date('week_date', 'تاریخ شروع هفته', $weekDate);
 
-        if (isset($body['days']) && !is_array($body['days'])) {
-            $validator->addError('days', 'روزهای برنامه باید آرایه باشند');
+        if (array_key_exists('times', $body) && $body['times'] !== null && !is_array($body['times'])) {
+            $validator->addError('فهرست بازه‌های زمانی باید آرایه باشد');
+        }
+        if (array_key_exists('events', $body) && $body['events'] !== null && !is_array($body['events'])) {
+            $validator->addError('فهرست رویدادها باید آرایه باشد');
+        }
+        if (array_key_exists('expected_updated_at', $body) && $body['expected_updated_at'] !== null && !is_string($body['expected_updated_at'])) {
+            $validator->addError('مقدار expected_updated_at باید رشته متنی باشد');
         }
 
         return $validator;
@@ -144,7 +157,9 @@ class PlanController
         }
 
         try {
-            return $this->ok($response, $this->service->saveFull($body), 201);
+            $result = $this->service->saveFull($body);
+            $status = ($result['action'] ?? 'created') === 'updated' ? 200 : 201;
+            return $this->ok($response, $result, $status);
         } catch (\App\Core\ApiException $e) {
             return $this->fail($response, $e);
         }
@@ -163,15 +178,15 @@ class PlanController
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\JsonContent(
-                required: ['student_id', 'week_start_date'],
+                required: ['week_date'],
                 properties: [
-                    new OA\Property(property: 'student_id', type: 'integer'),
-                    new OA\Property(property: 'week_start_date', type: 'string', example: '1403/01/15'),
-                    new OA\Property(property: 'days', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'student_id', type: 'integer', nullable: true),
+                    new OA\Property(property: 'week_date', type: 'string', format: 'date', example: '2026-12-26'),
                     new OA\Property(property: 'weekly_notes', type: 'string', nullable: true),
-                    new OA\Property(property: 'times', type: 'object', nullable: true),
+                    new OA\Property(property: 'times', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
                     new OA\Property(property: 'events', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
                     new OA\Property(property: 'meta', type: 'object', nullable: true),
+                    new OA\Property(property: 'expected_updated_at', type: 'string', nullable: true),
                 ]
             )
         ),
@@ -180,6 +195,7 @@ class PlanController
             new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
             new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
             new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 409, description: 'Conflict / student mismatch'),
             new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
             new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
         ]
@@ -315,13 +331,15 @@ class PlanController
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\JsonContent(
-                required: ['name', 'days'],
+                required: ['name'],
                 properties: [
-                    new OA\Property(property: 'name', type: 'string'),
-                    new OA\Property(property: 'days', type: 'array', items: new OA\Items(type: 'object')),
+                    new OA\Property(property: 'name', type: 'string', maxLength: 150),
+                    new OA\Property(property: 'times', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'events', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'items', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
+                    new OA\Property(property: 'weekly_notes', type: 'string', nullable: true),
                     new OA\Property(property: 'student_id', type: 'integer', nullable: true),
                     new OA\Property(property: 'week_date', type: 'string', nullable: true),
-                    new OA\Property(property: 'items', type: 'array', items: new OA\Items(type: 'object'), nullable: true),
                 ]
             )
         ),
@@ -348,7 +366,7 @@ class PlanController
         $hasEvents = isset($body['events']) && is_array($body['events']) && !empty($body['events']);
 
         if (!$hasDays && !$hasItems && !$hasEvents) {
-            $validator->addError('items', 'حداقل یک رویداد برای ذخیره قالب الزامی است');
+            $validator->addError('حداقل یک رویداد برای ذخیره قالب الزامی است');
         }
 
         if (!$validator->passes()) {
@@ -375,13 +393,20 @@ class PlanController
             new OA\Response(response: 200, description: 'Template deleted', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
             new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
             new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
         ]
     )]
     public function deleteTemplate(Request $request, Response $response, array $args): Response
     {
-        $this->service->deleteTemplate((int) $args['id']);
-        return $this->ok($response);
+        try {
+            if (!$this->service->deleteTemplate((int) $args['id'])) {
+                return $this->fail($response, new \App\Core\ApiException('قالب یافت نشد', 404, 'NOT_FOUND'));
+            }
+            return $this->ok($response, ['deleted' => true]);
+        } catch (\App\Core\ApiException $e) {
+            return $this->fail($response, $e);
+        }
     }
 
     #[OA\Post(
@@ -427,6 +452,87 @@ class PlanController
         $studentId = (int) $body['student_id'];
         try {
             return $this->ok($response, $this->service->applyTemplate((int) $args['id'], $studentId));
+        } catch (\App\Core\ApiException $e) {
+            return $this->fail($response, $e);
+        }
+    }
+
+    #[OA\Get(
+        path: '/api/v1/color-rules',
+        tags: ['Plans'],
+        summary: 'Get shared planner color and activity rules',
+        operationId: 'colorRulesGet',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Shared color rules (or null if unset)', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function getColorRules(Request $request, Response $response): Response
+    {
+        try {
+            return $this->ok($response, $this->service->getColorRules());
+        } catch (\App\Core\ApiException $e) {
+            return $this->fail($response, $e);
+        }
+    }
+
+    #[OA\Put(
+        path: '/api/v1/color-rules',
+        tags: ['Plans'],
+        summary: 'Save shared planner color and activity rules',
+        operationId: 'colorRulesSave',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['rules'],
+                properties: [
+                    new OA\Property(property: 'rules', type: 'object'),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: 'Shared color rules saved', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function saveColorRules(Request $request, Response $response): Response
+    {
+        $body = $request->getParsedBody() ?? [];
+        $rawRules = array_key_exists('rules', $body) ? $body['rules'] : $body;
+        $user = $request->getAttribute('user');
+        $userId = is_object($user) && isset($user->sub) ? (int) $user->sub : (is_object($user) && isset($user->id) ? (int) $user->id : null);
+
+        try {
+            return $this->ok($response, $this->service->saveColorRules($rawRules, $userId));
+        } catch (\App\Core\ApiException $e) {
+            return $this->fail($response, $e);
+        }
+    }
+
+    #[OA\Delete(
+        path: '/api/v1/color-rules',
+        tags: ['Plans'],
+        summary: 'Reset shared planner color and activity rules',
+        operationId: 'colorRulesReset',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Shared color rules reset', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function resetColorRules(Request $request, Response $response): Response
+    {
+        try {
+            return $this->ok($response, $this->service->resetColorRules());
         } catch (\App\Core\ApiException $e) {
             return $this->fail($response, $e);
         }

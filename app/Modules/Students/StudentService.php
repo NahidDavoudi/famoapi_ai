@@ -417,11 +417,46 @@ class StudentService
         }
 
         $db = Database::getConnection();
-        $stmt = $db->prepare(
-            'SELECT * FROM events WHERE student_id = ? ORDER BY day_index ASC, time_index ASC'
+        $planStmt = $db->prepare(
+            'SELECT id, week_date FROM weekly_plans WHERE student_id = ? ORDER BY week_date DESC, id DESC LIMIT 1'
         );
-        $stmt->execute([$studentId]);
-        $events = $stmt->fetchAll();
+        $planStmt->execute([$studentId]);
+        $latestPlan = $planStmt->fetch();
+
+        if ($latestPlan && !empty($latestPlan['id'])) {
+            $stmt = $db->prepare(
+                'SELECT * FROM events WHERE plan_id = ? ORDER BY day_index ASC, time_index ASC'
+            );
+            $stmt->execute([(int) $latestPlan['id']]);
+            $events = $stmt->fetchAll();
+        } else {
+            $stmt = $db->prepare(
+                'SELECT * FROM events WHERE student_id = ? ORDER BY day_index ASC, time_index ASC'
+            );
+            $stmt->execute([$studentId]);
+            $events = $stmt->fetchAll();
+        }
+
+        $topicsByEvent = [];
+        if (!empty($events)) {
+            $ids = array_map('intval', array_column($events, 'id'));
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $topicStmt = $db->prepare(
+                "SELECT event_id, topic_id, topic_label, topic_path, topic_path_short
+                 FROM event_topics
+                 WHERE event_id IN ({$placeholders})
+                 ORDER BY event_id ASC, position ASC"
+            );
+            $topicStmt->execute($ids);
+            foreach ($topicStmt->fetchAll() as $topic) {
+                $topicsByEvent[(int) $topic['event_id']][] = [
+                    'id'        => $topic['topic_id'],
+                    'label'     => $topic['topic_label'],
+                    'path'      => $topic['topic_path'],
+                    'pathShort' => $topic['topic_path_short'],
+                ];
+            }
+        }
 
         $DAY_NAMES = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
         $schedule = [];
@@ -434,19 +469,25 @@ class StudentService
                 continue;
             }
             $schedule[$dayName][] = [
-                'time'     => $ev['time_label'],
-                'subject'  => $ev['subject_name'],
-                'topic'    => $ev['topic_label'],
-                'activity' => $ev['title'],
-                'notes'    => $ev['notes'],
-                'color'    => $ev['color'],
+                'time'             => $ev['time_label'],
+                'subject'          => $ev['subject_name'],
+                'topic'            => $ev['topic_label'],
+                'topic_path_short' => $ev['topic_path_short'] ?? null,
+                'topics'           => $topicsByEvent[(int) ($ev['id'] ?? 0)] ?? [],
+                'activity'         => $ev['title'],
+                'notes'            => $ev['notes'],
+                'color'            => $ev['color'],
+                'span_days'        => max(1, (int) ($ev['span_days'] ?? 1)),
+                'span_slots'       => max(1, (int) ($ev['span_slots'] ?? 1)),
             ];
         }
 
         return [
-            'student'  => ['id' => $student['id'], 'name' => $student['name']],
-            'schedule' => $schedule,
-            'total'    => count($events),
+            'student'   => ['id' => $student['id'], 'name' => $student['name']],
+            'plan_id'   => $latestPlan ? (int) $latestPlan['id'] : null,
+            'week_date' => $latestPlan ? ($latestPlan['week_date'] ?? null) : null,
+            'schedule'  => $schedule,
+            'total'     => count($events),
         ];
     }
 

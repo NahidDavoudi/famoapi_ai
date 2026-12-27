@@ -62,9 +62,12 @@ class Topic
     public static function getSubjectsForGrade(int $grade, string $field): array
     {
         $stmt = Database::getConnection()->prepare(
-            'SELECT DISTINCT subject_name FROM events WHERE selected_grade = :grade ORDER BY subject_name'
+            'SELECT DISTINCT subject_name FROM events WHERE selected_grade IN (:grade_num, :grade_ord) ORDER BY subject_name'
         );
-        $stmt->execute(['grade' => $grade]);
+        $stmt->execute([
+            'grade_num' => (string) $grade,
+            'grade_ord' => $grade . 'th',
+        ]);
         return $stmt->fetchAll();
     }
 }

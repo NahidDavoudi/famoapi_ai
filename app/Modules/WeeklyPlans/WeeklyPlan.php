@@ -8,18 +8,23 @@ class WeeklyPlan
 {
     private const DAY_NAMES = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
 
-    /** Plans belonging to a student, newest first, with event counts. */
+    /** Plans belonging to a student, newest week first, with event counts. */
     public static function listByStudent(int $studentId): array
     {
         $stmt = Database::getConnection()->prepare(
-            'SELECT p.id, p.student_id, p.week_date, p.weekly_notes, p.times_json,
+            'SELECT p.id, p.student_id,
+                    s.name AS student_name,
+                    s.grade AS student_grade,
+                    s.field AS student_field,
+                    p.week_date, p.weekly_notes, p.times_json,
                     p.created_at, p.updated_at,
                     COUNT(e.id) AS event_count
              FROM weekly_plans p
+             JOIN students s ON s.id = p.student_id
              LEFT JOIN events e ON e.plan_id = p.id
              WHERE p.student_id = :student_id
-             GROUP BY p.id, p.student_id, p.week_date, p.weekly_notes, p.times_json, p.created_at, p.updated_at
-             ORDER BY p.id DESC'
+             GROUP BY p.id, p.student_id, s.name, s.grade, s.field, p.week_date, p.weekly_notes, p.times_json, p.created_at, p.updated_at
+             ORDER BY p.week_date DESC, p.id DESC'
         );
         $stmt->execute(['student_id' => $studentId]);
         return $stmt->fetchAll();
@@ -101,19 +106,26 @@ class WeeklyPlan
      * @param array $data {
      *   plan_id?: int, student_id?: int, week_date?: string,
      *   weekly_notes?: string, times?: array, events?: array,
-     *   preserve_existing_spans?: bool
+     *   preserve_existing_spans?: bool,
+     *   expected_updated_at?: ?string,
+     *   allow_upsert_by_week?: bool
      * }
      */
     public static function save(array $data): array
     {
         $db = Database::getConnection();
-        $planId = (int) ($data['plan_id'] ?? 0);
+        $explicitPlanId = (int) ($data['plan_id'] ?? 0);
+        $planId = $explicitPlanId;
         $studentId = (int) ($data['student_id'] ?? 0);
         $weekDate = trim((string) ($data['week_date'] ?? ''));
         $notes = $data['weekly_notes'] ?? null;
         $times = is_array($data['times'] ?? null) ? $data['times'] : [];
         $events = is_array($data['events'] ?? null) ? $data['events'] : [];
         $preserveExistingSpans = ($data['preserve_existing_spans'] ?? true) !== false;
+        $expectedUpdatedAt = isset($data['expected_updated_at']) && is_string($data['expected_updated_at'])
+            ? trim($data['expected_updated_at'])
+            : '';
+        $allowUpsertByWeek = ($data['allow_upsert_by_week'] ?? true) !== false;
 
         if ($studentId <= 0) {
             throw new \App\Core\ApiException('شناسه دانش‌آموز الزامی است', 400, 'VALIDATION_ERROR');
@@ -121,14 +133,25 @@ class WeeklyPlan
 
         $db->beginTransaction();
         try {
-            // When no plan id is given, reuse an existing plan for the same
-            // student + week_date so the unique key stays valid.
+            $wasUpdate = false;
+            // When no plan id is given, look up an existing plan for the same
+            // student + week_date (reuse when allowed, otherwise report 409).
             if ($planId <= 0 && $weekDate !== '') {
                 $find = $db->prepare(
                     'SELECT id FROM weekly_plans WHERE student_id = :student_id AND week_date = :week_date LIMIT 1'
                 );
                 $find->execute(['student_id' => $studentId, 'week_date' => $weekDate]);
-                $planId = (int) $find->fetchColumn();
+                $existingWeekPlanId = (int) $find->fetchColumn();
+                if ($existingWeekPlanId > 0) {
+                    if (!$allowUpsertByWeek) {
+                        throw new \App\Core\ApiException(
+                            'برای این دانش‌آموز در این تاریخ قبلاً برنامه ثبت شده است. لطفاً ابتدا آن برنامه را بارگذاری کنید یا تاریخ دیگری انتخاب کنید.',
+                            409,
+                            'PLAN_ALREADY_EXISTS'
+                        );
+                    }
+                    $planId = $existingWeekPlanId;
+                }
             }
 
             $existingSpans = ['by_id' => [], 'by_cell' => []];
@@ -137,7 +160,26 @@ class WeeklyPlan
                 if (!$existing) {
                     throw new \App\Core\ApiException('برنامه یافت نشد', 404, 'NOT_FOUND');
                 }
+                if ($explicitPlanId > 0 && (int) $existing['student_id'] !== $studentId) {
+                    throw new \App\Core\ApiException(
+                        'این برنامه متعلق به دانش‌آموز دیگری است و نمی‌توان مالکیت آن را تغییر داد.',
+                        409,
+                        'PLAN_STUDENT_MISMATCH'
+                    );
+                }
+                if (
+                    $expectedUpdatedAt !== ''
+                    && isset($existing['updated_at'])
+                    && !self::timestampsMatch((string) $existing['updated_at'], $expectedUpdatedAt)
+                ) {
+                    throw new \App\Core\ApiException(
+                        'این برنامه در جای دیگری تغییر کرده است. لطفاً دوباره بارگذاری کنید.',
+                        409,
+                        'CONFLICT'
+                    );
+                }
 
+                $wasUpdate = true;
                 $update = $db->prepare(
                     'UPDATE weekly_plans
                      SET student_id = :student_id, week_date = :week_date,
@@ -175,12 +217,20 @@ class WeeklyPlan
             }
 
             $count = self::insertEvents($db, $planId, $studentId, $events, $times, $existingSpans);
+
+            $tsStmt = $db->prepare('SELECT updated_at FROM weekly_plans WHERE id = :id LIMIT 1');
+            $tsStmt->execute(['id' => $planId]);
+            $updatedAt = $tsStmt->fetchColumn();
+
             $db->commit();
 
             return [
                 'plan_id'    => $planId,
                 'student_id' => $studentId,
                 'saved'      => $count,
+                'action'     => $wasUpdate ? 'updated' : 'created',
+                'message'    => $wasUpdate ? 'به‌روزرسانی شد' : 'ذخیره شد',
+                'updated_at' => $updatedAt !== false && $updatedAt !== null ? (string) $updatedAt : null,
             ];
         } catch (\Throwable $e) {
             if ($db->inTransaction()) {
@@ -188,6 +238,35 @@ class WeeklyPlan
             }
             throw $e;
         }
+    }
+
+    private static function timestampsMatch(string $stored, string $expected): bool
+    {
+        $a = trim($stored);
+        $b = trim($expected);
+        if ($a === $b) {
+            return true;
+        }
+        try {
+            $utc = new \DateTimeZone('UTC');
+            $da = new \DateTimeImmutable($a, $utc);
+            $db = new \DateTimeImmutable($b, $utc);
+            return $da->getTimestamp() === $db->getTimestamp();
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private static function assertMaxLength(mixed $value, int $max, string $label): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        $str = (string) $value;
+        if (mb_strlen($str) > $max) {
+            throw new \App\Core\ApiException("{$label} نمی‌تواند بیشتر از {$max} کاراکتر باشد", 422, 'VALIDATION_ERROR');
+        }
+        return $str;
     }
 
     /**
@@ -278,10 +357,20 @@ class WeeklyPlan
              VALUES (:event_id, :topic_id, :topic_label, :topic_path, :topic_path_short, :position)'
         );
 
+        $maxSpanSlots = min(127, max(24, count($times)));
         $count = 0;
         foreach ($events as $event) {
+            if (!is_array($event)) {
+                throw new \App\Core\ApiException('فرمت هر رویداد باید شیء معتبر باشد', 422, 'VALIDATION_ERROR');
+            }
             $dayIndex = (int) ($event['day_index'] ?? $event['dayIndex'] ?? 0);
             $timeIndex = (int) ($event['time_index'] ?? $event['timeIndex'] ?? 0);
+            if ($dayIndex < 0 || $dayIndex > 6) {
+                throw new \App\Core\ApiException('شاخص روز باید بین ۰ تا ۶ باشد', 422, 'VALIDATION_ERROR');
+            }
+            if ($timeIndex < 0 || $timeIndex > 127) {
+                throw new \App\Core\ApiException('شاخص بازه زمانی نامعتبر است', 422, 'VALIDATION_ERROR');
+            }
             $topics = self::normalizeTopics($event);
             $first = $topics[0] ?? null;
 
@@ -308,8 +397,27 @@ class WeeklyPlan
                 $event, 'span_days', 'spanDays', 1, 7, 'طول رویداد (روز)', $matchedSpans['span_days'] ?? null
             );
             $spanSlots = self::resolveSpanValue(
-                $event, 'span_slots', 'spanSlots', 1, 24, 'طول رویداد (تایم)', $matchedSpans['span_slots'] ?? null
+                $event, 'span_slots', 'spanSlots', 1, $maxSpanSlots, 'طول رویداد (تایم)', $matchedSpans['span_slots'] ?? null
             );
+
+            $explicitTimeLabel = $event['time_label'] ?? $event['timeLabel'] ?? null;
+            if ($explicitTimeLabel !== null && $explicitTimeLabel !== '') {
+                $timeLabel = self::assertMaxLength(self::formatTimeLabel($explicitTimeLabel), 30, 'برچسب ساعت');
+            } else {
+                $startSlot = $times[$timeIndex] ?? null;
+                $endSlot = ($spanSlots > 1 && isset($times[$timeIndex + $spanSlots - 1]))
+                    ? $times[$timeIndex + $spanSlots - 1]
+                    : null;
+                $timeLabel = self::formatTimeRangeLabel($startSlot, $endSlot);
+            }
+
+            $topicId = self::assertMaxLength($first['id'] ?? null, 20, 'شناسه مبحث');
+            $topicPathShort = self::assertMaxLength($first['pathShort'] ?? null, 255, 'مسیر کوتاه مبحث');
+            $topicLabel = self::assertMaxLength($first['label'] ?? null, 200, 'عنوان مبحث');
+            $subjectName = self::assertMaxLength($event['subject_name'] ?? $event['subjectName'] ?? null, 100, 'نام درس');
+            $selectedGrade = self::assertMaxLength($event['selected_grade'] ?? $event['selectedGrade'] ?? null, 10, 'پایه انتخابی');
+            $title = self::assertMaxLength($event['title'] ?? null, 200, 'عنوان فعالیت');
+            $color = self::assertMaxLength($event['color'] ?? 'green', 64, 'شناسه رنگ');
 
             $insert->execute([
                 'plan_id'         => $planId,
@@ -317,18 +425,18 @@ class WeeklyPlan
                 'day_index'       => $dayIndex,
                 'day_name'        => self::DAY_NAMES[$dayIndex] ?? 'نامشخص',
                 'time_index'      => $timeIndex,
-                'time_label'      => self::formatTimeLabel($event['time_label'] ?? $event['timeLabel'] ?? ($times[$timeIndex] ?? null)),
+                'time_label'      => $timeLabel,
                 'span_days'       => $spanDays,
                 'span_slots'      => $spanSlots,
-                'topic_id'        => $first['id'] ?? null,
+                'topic_id'        => $topicId,
                 'topic_path'      => $first['path'] ?? null,
-                'topic_path_short'=> $first['pathShort'] ?? null,
-                'topic_label'     => $first['label'] ?? null,
-                'subject_name'    => $event['subject_name'] ?? $event['subjectName'] ?? null,
-                'selected_grade'  => $event['selected_grade'] ?? $event['selectedGrade'] ?? null,
-                'title'           => $event['title'] ?? null,
+                'topic_path_short'=> $topicPathShort,
+                'topic_label'     => $topicLabel,
+                'subject_name'    => $subjectName,
+                'selected_grade'  => $selectedGrade,
+                'title'           => $title,
                 'notes'           => $event['notes'] ?? null,
-                'color'           => $event['color'] ?? 'green',
+                'color'           => $color !== null && $color !== '' ? $color : 'green',
             ]);
 
             $eventId = (int) $db->lastInsertId();
@@ -336,10 +444,10 @@ class WeeklyPlan
             foreach ($topics as $topic) {
                 $insertTopic->execute([
                     'event_id'        => $eventId,
-                    'topic_id'        => $topic['id'] ?? null,
-                    'topic_label'     => $topic['label'] ?? null,
+                    'topic_id'        => self::assertMaxLength($topic['id'] ?? null, 20, 'شناسه مبحث'),
+                    'topic_label'     => self::assertMaxLength($topic['label'] ?? null, 200, 'عنوان مبحث'),
                     'topic_path'      => $topic['path'] ?? null,
-                    'topic_path_short'=> $topic['pathShort'] ?? null,
+                    'topic_path_short'=> self::assertMaxLength($topic['pathShort'] ?? null, 255, 'مسیر کوتاه مبحث'),
                     'position'        => $position++,
                 ]);
             }
@@ -348,6 +456,23 @@ class WeeklyPlan
         }
 
         return $count;
+    }
+
+    /** Format a start/end slot range for events.time_label, keeping within VARCHAR(30). */
+    private static function formatTimeRangeLabel(mixed $startSlot, mixed $endSlot): ?string
+    {
+        if ($endSlot !== null && is_array($startSlot) && is_array($endSlot)) {
+            $start = trim((string) ($startSlot['start'] ?? ''));
+            $end = trim((string) ($endSlot['end'] ?? ''));
+            if ($start !== '' && $end !== '') {
+                $range = "{$start} - {$end}";
+                if (mb_strlen($range) <= 30) {
+                    return $range;
+                }
+            }
+        }
+        $single = self::formatTimeLabel($startSlot);
+        return $single !== null ? mb_substr($single, 0, 30) : null;
     }
 
     /** Format a time slot (string or {start, end}) for storage in events.time_label. */

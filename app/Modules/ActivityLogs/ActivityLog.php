@@ -785,6 +785,56 @@ class ActivityLog
             }
         }
 
+        // 6b. Weekly plan templates & shared color rules
+        if ($first === 'plans' && $second === 'templates') {
+            $tplId = $extractId($third !== null && ctype_digit($third) ? $third : null);
+            $tplName = (string) ($body['name'] ?? $responseData['name'] ?? '');
+            if ($third !== null && ctype_digit($third) && ($segments[3] ?? '') === 'apply') {
+                return [
+                    'module'      => 'plans',
+                    'action'      => 'apply_template',
+                    'target_type' => 'plan_template',
+                    'target_id'   => $third,
+                    'summary'     => sprintf('اعمال قالب برنامه هفتگی #%s', $third),
+                ];
+            }
+            $verb = match ($method) {
+                'POST' => 'ایجاد',
+                'PUT', 'PATCH' => 'ویرایش',
+                'DELETE' => 'حذف',
+                default => 'مدیریت',
+            };
+            $act = match ($method) {
+                'POST' => 'create_template',
+                'PUT', 'PATCH' => 'update_template',
+                'DELETE' => 'delete_template',
+                default => 'manage_template',
+            };
+            return [
+                'module'      => 'plans',
+                'action'      => $act,
+                'target_type' => 'plan_template',
+                'target_id'   => $tplId,
+                'summary'     => sprintf(
+                    '%s قالب برنامه هفتگی%s%s',
+                    $verb,
+                    $tplId !== null ? " #{$tplId}" : '',
+                    $tplName !== '' ? " «{$tplName}»" : ''
+                ),
+            ];
+        }
+        if ($first === 'color-rules') {
+            return [
+                'module'      => 'plans',
+                'action'      => $method === 'DELETE' ? 'reset_color_rules' : 'save_color_rules',
+                'target_type' => 'planner_color_rules',
+                'target_id'   => '1',
+                'summary'     => $method === 'DELETE'
+                    ? 'بازنشانی تنظیمات رنگ و فعالیت برنامه‌ریزی'
+                    : 'بروزرسانی تنظیمات رنگ و فعالیت برنامه‌ریزی',
+            ];
+        }
+
         // 7. Supporters, Instructors, Courses, Subscriptions, Plans, Blog, Files, Auth
         $moduleLabels = [
             'supporters'    => ['type' => 'supporter', 'label' => 'پشتیبان'],

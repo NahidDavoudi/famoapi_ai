@@ -499,6 +499,9 @@ return function (App $app) {
     $app->post('/api/v1/plans/templates', [$planController, 'saveTemplate'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/plans/templates/{id:[0-9]+}', [$planController, 'deleteTemplate'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/plans/templates/{id:[0-9]+}/apply', [$planController, 'applyTemplate'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/color-rules', [$planController, 'getColorRules'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/color-rules', [$planController, 'saveColorRules'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/color-rules', [$planController, 'resetColorRules'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
     // Reports (protected)
     $app->get('/api/v1/reports', [$reportController, 'list'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);

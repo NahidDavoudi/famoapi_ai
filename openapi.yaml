@@ -2701,6 +2701,10 @@ paths:
                   type: [string, 'null']
                 category:
                   type: [string, 'null']
+                category_id:
+                  type: [integer, 'null']
+                author_name:
+                  type: [string, 'null']
                 status:
                   type: [string, 'null']
                   enum: [draft, published]
@@ -2791,6 +2795,10 @@ paths:
                   type: [string, 'null']
                 category:
                   type: [string, 'null']
+                category_id:
+                  type: [integer, 'null']
+                author_name:
+                  type: [string, 'null']
                 status:
                   type: [string, 'null']
                   enum: [draft, published]
@@ -2845,6 +2853,50 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/blog/images:
+    post:
+      tags:
+        - Blog
+      summary: 'Upload an image for a blog post cover or body (admin)'
+      operationId: blogUploadImage
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                image:
+                  type: string
+                  format: binary
+              required:
+                - image
+        required: true
+      responses:
+        '201':
+          description: 'Image uploaded'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '400':
+          description: 'Upload failed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security:
@@ -12714,7 +12766,7 @@ paths:
       tags:
         - Plans
       summary: 'Create a full weekly plan'
-      description: 'POST /plans — create a full plan'
+      description: 'POST /plans — create a full plan (or update when plan_id is supplied)'
       operationId: plansSave
       requestBody:
         content:
@@ -12722,28 +12774,36 @@ paths:
             schema:
               type: object
               properties:
+                plan_id:
+                  type: [integer, 'null']
                 student_id:
-                  type: integer
-                week_start_date:
+                  type: [integer, 'null']
+                week_date:
                   type: string
-                  example: 1403/01/15
-                days:
-                  type: [array, 'null']
-                  items: { type: object }
+                  format: date
+                  example: '2026-12-26'
                 weekly_notes:
                   type: [string, 'null']
                 times:
-                  type: [object, 'null']
+                  type: [array, 'null']
+                  items: { type: object }
                 events:
                   type: [array, 'null']
                   items: { type: object }
                 meta:
                   type: [object, 'null']
+                expected_updated_at:
+                  type: [string, 'null']
               required:
-                - student_id
-                - week_start_date
+                - week_date
         required: true
       responses:
+        '200':
+          description: 'Plan updated'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
         '201':
           description: 'Plan created'
           content:
@@ -12754,6 +12814,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict / duplicate week / student mismatch'
         '422':
           $ref: '#/components/responses/ValidationError'
         '429':
@@ -12850,25 +12912,25 @@ paths:
               type: object
               properties:
                 student_id:
-                  type: integer
-                week_start_date:
+                  type: [integer, 'null']
+                week_date:
                   type: string
-                  example: 1403/01/15
-                days:
-                  type: [array, 'null']
-                  items: { type: object }
+                  format: date
+                  example: '2026-12-26'
                 weekly_notes:
                   type: [string, 'null']
                 times:
-                  type: [object, 'null']
+                  type: [array, 'null']
+                  items: { type: object }
                 events:
                   type: [array, 'null']
                   items: { type: object }
                 meta:
                   type: [object, 'null']
+                expected_updated_at:
+                  type: [string, 'null']
               required:
-                - student_id
-                - week_start_date
+                - week_date
         required: true
       responses:
         '200':
@@ -12883,6 +12945,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'Conflict / student mismatch'
         '422':
           $ref: '#/components/responses/ValidationError'
         '429':
@@ -12962,19 +13026,24 @@ paths:
               properties:
                 name:
                   type: string
-                days:
-                  type: array
+                  maxLength: 150
+                times:
+                  type: [array, 'null']
                   items: { type: object }
+                events:
+                  type: [array, 'null']
+                  items: { type: object }
+                items:
+                  type: [array, 'null']
+                  items: { type: object }
+                weekly_notes:
+                  type: [string, 'null']
                 student_id:
                   type: [integer, 'null']
                 week_date:
                   type: [string, 'null']
-                items:
-                  type: [array, 'null']
-                  items: { type: object }
               required:
                 - name
-                - days
         required: true
       responses:
         '201':
@@ -13052,6 +13121,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security:
@@ -13098,6 +13169,89 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/color-rules:
+    get:
+      tags:
+        - Plans
+      summary: 'Get shared planner color and activity rules'
+      operationId: colorRulesGet
+      responses:
+        '200':
+          description: 'Shared color rules (or null if unset)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    put:
+      tags:
+        - Plans
+      summary: 'Save shared planner color and activity rules'
+      operationId: colorRulesSave
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rules:
+                  type: object
+              required:
+                - rules
+        required: true
+      responses:
+        '200':
+          description: 'Shared color rules saved'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    delete:
+      tags:
+        - Plans
+      summary: 'Reset shared planner color and activity rules'
+      operationId: colorRulesReset
+      responses:
+        '200':
+          description: 'Shared color rules reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security:
