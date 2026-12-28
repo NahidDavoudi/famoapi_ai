@@ -28,6 +28,7 @@ final class TeacherQuestionService
     private StandardLessonCatalog $catalog;
     /** @var callable(string, array<string, mixed>): void */
     private $warningLogger;
+    private ?bool $hasReferralLifecycleColsCache = null;
 
     /**
      * @param callable(string, array<string, mixed>): void|null $warningLogger
@@ -105,10 +106,12 @@ final class TeacherQuestionService
 
         $exams = [];
         if (!$isAbsent) {
-            $exams = $this->loadStudentExamSummaries($studentId);
+            $exams = $this->loadStudentExamSummaries($studentId, $access['referrals'], $referralId);
             if ($exams === [] && $availabilityStatus === 'ready') {
                 $availabilityStatus = 'no_exams';
-                $availabilityMessage = 'هنوز هیچ آزمونی برای این دانش‌آموز ثبت نشده است.';
+                $availabilityMessage = $referralId !== null
+                    ? 'برای این جلسه ارجاع، آزمونی ثبت نشده است.'
+                    : 'هنوز هیچ آزمونی برای این دانش‌آموز ثبت نشده است.';
             }
         }
 
@@ -142,6 +145,12 @@ final class TeacherQuestionService
         $studentId = (int) $session['student_id'];
 
         $access = $this->authorizeStudentReferral($instructorId, $studentId, $referralId);
+        if ($referralId !== null) {
+            $linkedExamSessionId = $access['referrals'][0]['exam_session_id'] ?? null;
+            if ($linkedExamSessionId !== null && $linkedExamSessionId > 0 && $linkedExamSessionId !== $examSessionId) {
+                throw new ApiException('این آزمون مربوط به جلسه ارجاع‌شده نیست.', 403, 'FORBIDDEN');
+            }
+        }
         $student = $this->loadStudent($studentId);
         $mappedLessons = $access['mapped_lessons'];
         $allowedLessons = $this->catalog->expandAllowedLessons($mappedLessons);
@@ -677,7 +686,7 @@ final class TeacherQuestionService
      * owned by $instructorId (and if $referralId is given, verify that exact referral).
      *
      * @return array{
-     *   referrals: array<int, array{referral_id: int, classroom_id: int, classroom_name: string, lessons: array<int, string>}>,
+     *   referrals: array<int, array{referral_id: int, classroom_id: int, classroom_name: string, lessons: array<int, string>, exam_session_id: ?int, session_date: ?string}>,
      *   mapped_lessons: array<int, string>,
      *   primary_classroom: array{classroom_id: int, name: string},
      *   primary_referral_id: int
@@ -685,11 +694,16 @@ final class TeacherQuestionService
      */
     private function authorizeStudentReferral(int $instructorId, int $studentId, ?int $referralId): array
     {
+        $hasLifecycleCols = $this->hasReferralLifecycleColumns();
+        $examSessionSelect = $hasLifecycleCols ? 'r.exam_session_id,' : 'NULL AS exam_session_id,';
         $sql = "SELECT r.id AS referral_id,
                        r.classroom_id,
+                       {$examSessionSelect}
+                       ds.session_date,
                        c.name AS classroom_name
                   FROM remedial_referrals r
                   INNER JOIN tutoring_classrooms c ON c.id = r.classroom_id
+                  LEFT JOIN daily_sessions ds ON ds.id = r.daily_session_id
                  WHERE r.student_id = :student_id
                    AND c.instructor_id = :instructor_id
                    AND r.status != 'cancelled'";
@@ -727,6 +741,12 @@ final class TeacherQuestionService
                 'classroom_id' => $cid,
                 'classroom_name' => (string) $row['classroom_name'],
                 'lessons' => $lessons,
+                'exam_session_id' => isset($row['exam_session_id']) && $row['exam_session_id'] !== null && (int) $row['exam_session_id'] > 0
+                    ? (int) $row['exam_session_id']
+                    : null,
+                'session_date' => isset($row['session_date']) && $row['session_date'] !== null && trim((string) $row['session_date']) !== ''
+                    ? trim((string) $row['session_date'])
+                    : null,
             ];
             foreach ($lessons as $lesson) {
                 $unionLessons[$lesson] = $lesson;
@@ -893,12 +913,53 @@ final class TeacherQuestionService
     }
 
     /**
+     * Scope listed exams to the exact exam_session_id linked to the referral (preferred),
+     * falling back to the referral's daily_sessions.session_date when no exam_session_id is set.
+     *
+     * @param array<int, array{referral_id: int, classroom_id: int, classroom_name: string, lessons: array<int, string>, exam_session_id: ?int, session_date: ?string}> $referrals
      * @return array<int, array<string, mixed>>
      */
-    private function loadStudentExamSummaries(int $studentId): array
+    private function loadStudentExamSummaries(int $studentId, array $referrals = [], ?int $referralId = null): array
     {
+        $scopedIds = [];
+        $scopedDates = [];
+        foreach ($referrals as $ref) {
+            if ($ref['exam_session_id'] !== null && $ref['exam_session_id'] > 0) {
+                $scopedIds[$ref['exam_session_id']] = $ref['exam_session_id'];
+            } elseif ($ref['session_date'] !== null && $ref['session_date'] !== '') {
+                $scopedDates[$ref['session_date']] = $ref['session_date'];
+            }
+        }
+
+        $where = ['es.student_id = ?'];
+        $params = [$studentId];
+
+        if ($scopedIds !== [] || $scopedDates !== []) {
+            $clauses = [];
+            if ($scopedIds !== []) {
+                $ph = implode(',', array_fill(0, count($scopedIds), '?'));
+                $clauses[] = "es.id IN ({$ph})";
+                foreach ($scopedIds as $id) {
+                    $params[] = $id;
+                }
+            }
+            if ($scopedDates !== []) {
+                $ph = implode(',', array_fill(0, count($scopedDates), '?'));
+                $clauses[] = "es.exam_date IN ({$ph})";
+                foreach ($scopedDates as $date) {
+                    $params[] = $date;
+                }
+            }
+            $where[] = '(' . implode(' OR ', $clauses) . ')';
+        } elseif ($referralId !== null) {
+            // Specific referral passed without either exam_session_id or session_date:
+            // never leak unrelated historical exam shelves.
+            return [];
+        }
+
+        $whereSql = implode(' AND ', $where);
         $stmt = $this->db()->prepare(
-            'SELECT es.id AS exam_session_id,
+            "SELECT es.id AS exam_session_id,
                     es.exam_date,
                     es.shelf_name_snapshot,
                     eas.status AS sheet_status
@@ -906,10 +967,10 @@ final class TeacherQuestionService
                LEFT JOIN exam_answer_sheets eas
                  ON eas.exam_session_id = es.id
                 AND eas.student_id = es.student_id
-              WHERE es.student_id = :student_id
-              ORDER BY es.exam_date DESC, es.id DESC'
+              WHERE {$whereSql}
+              ORDER BY es.exam_date DESC, es.id DESC"
         );
-        $stmt->execute(['student_id' => $studentId]);
+        $stmt->execute($params);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         $sessionIds = array_map(static fn (array $r): int => (int) $r['exam_session_id'], $rows);
@@ -1173,6 +1234,27 @@ final class TeacherQuestionService
         return ['lessons' => $lessons];
     }
 
+    private function hasReferralLifecycleColumns(): bool
+    {
+        if ($this->hasReferralLifecycleColsCache !== null) {
+            return $this->hasReferralLifecycleColsCache;
+        }
+        try {
+            $driver = strtolower((string) $this->db()->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $cols = $this->db()->query('PRAGMA table_info(remedial_referrals)')?->fetchAll(PDO::FETCH_ASSOC) ?? [];
+                $names = array_column($cols, 'name');
+                return $this->hasReferralLifecycleColsCache = (
+                    in_array('exam_session_id', $names, true) && in_array('teacher_comment', $names, true)
+                );
+            }
+            $cStmt = $this->db()->query("SHOW COLUMNS FROM remedial_referrals LIKE 'teacher_comment'");
+            return $this->hasReferralLifecycleColsCache = ($cStmt && $cStmt->fetch() !== false);
+        } catch (\Throwable) {
+            return $this->hasReferralLifecycleColsCache = false;
+        }
+    }
+
     /**
      * @return array<string, mixed>|null
      */
@@ -1182,15 +1264,7 @@ final class TeacherQuestionService
             return null;
         }
         try {
-            $hasCols = false;
-            $driver = strtolower((string) $this->db()->getAttribute(PDO::ATTR_DRIVER_NAME));
-            if ($driver === 'sqlite') {
-                $cols = $this->db()->query('PRAGMA table_info(remedial_referrals)')?->fetchAll(PDO::FETCH_ASSOC) ?? [];
-                $hasCols = in_array('teacher_comment', array_column($cols, 'name'), true);
-            } else {
-                $cStmt = $this->db()->query("SHOW COLUMNS FROM remedial_referrals LIKE 'teacher_comment'");
-                $hasCols = ($cStmt && $cStmt->fetch() !== false);
-            }
+            $hasCols = $this->hasReferralLifecycleColumns();
             $extra = $hasCols
                 ? 'r.exam_session_id, r.teacher_comment, r.comment_updated_at,'
                 : 'NULL AS exam_session_id, NULL AS teacher_comment, NULL AS comment_updated_at,';

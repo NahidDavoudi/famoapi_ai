@@ -9,6 +9,7 @@ use App\Modules\Exams\ExamResult;
 use App\Modules\Lernito\LernitoGeneratedPdfRepository;
 use App\Modules\Notifications\NotificationRepository;
 use App\Modules\Notifications\NotificationService;
+use App\Modules\TeacherQuestions\TeacherQuestionService;
 use PDO;
 use PHPUnit\Framework\TestCase;
 
@@ -139,5 +140,44 @@ final class ExamRemediationLifecycleTest extends TestCase
         self::assertNotNull($mine);
         self::assertSame('علی رضایی - 1405-10-07.pdf', $mine['download_file_name']);
         self::assertNull($other);
+    }
+
+    public function testListStudentExamsScopesStrictlyToReferredExamSessionOrDate(): void
+    {
+        $this->db->exec('CREATE TABLE tutoring_teacher_status_log (id INTEGER PRIMARY KEY AUTOINCREMENT, instructor_id INTEGER, status TEXT, status_date TEXT, ended_at TEXT NULL)');
+        $this->db->exec("INSERT INTO users (id, role, linked_id) VALUES (501, 'teacher', 11)");
+        $this->db->exec("INSERT INTO students VALUES (10, 'سارا احمدی', 12, 'تجربی')");
+        $this->db->exec("INSERT INTO instructors VALUES (11, 'استاد محمدی')");
+        $this->db->exec("INSERT INTO tutoring_classrooms VALUES (5, 'علوم و فیزیک', 11)");
+        $this->db->exec("INSERT INTO classroom_lessons (classroom_id, standard_lesson) VALUES (5, 'فیزیک')");
+        $this->db->exec("INSERT INTO daily_sessions VALUES (1, '2026-12-28', 'open'), (2, '2026-12-20', 'closed')");
+
+        // Session 41: exact session linked to referral 90 (on 2026-12-28)
+        // Session 42: another shelf on the SAME date (must NOT appear when referral 90 links to 41)
+        // Session 43: older shelf from 2026-12-20 (must NOT appear for referral 90 or fallback referral 91)
+        $this->db->exec("INSERT INTO exam_sessions VALUES
+            (41, 10, 7, '2026-12-28', 'شلف جلسه امروز', 'motevasete2', 10, 0, 0, 0, 0, '2026-12-28 08:00:00'),
+            (42, 10, 8, '2026-12-28', 'راهنمایی پایه 8 علوم', 'motevasete1', 10, 0, 0, 0, 0, '2026-12-28 07:00:00'),
+            (43, 10, 9, '2026-12-20', 'شلف هفته قبل', 'motevasete2', 10, 0, 0, 0, 0, '2026-12-20 08:00:00')");
+        $this->db->exec("INSERT INTO exam_answer_sheets VALUES (41, 10, 'applied', '{}'), (42, 10, 'applied', '{}'), (43, 10, 'applied', '{}')");
+        $this->db->exec("INSERT INTO remedial_referrals VALUES
+            (90, 1, 10, 5, 41, 'referred', NULL, NULL, NULL),
+            (91, 1, 10, 5, NULL, 'referred', NULL, NULL, NULL)");
+
+        $svc = new TeacherQuestionService($this->db);
+        $teacher = (object) ['id' => 501, 'sub' => 501, 'role' => 'teacher', 'instructor_id' => 11];
+
+        // Linked exam_session_id -> ONLY session 41
+        $linked = $svc->listStudentExams($teacher, 10, ['referral_id' => 90]);
+        self::assertSame([41], array_column($linked['exams'], 'exam_session_id'));
+
+        // Unlinked referral -> falls back to daily_session.session_date (2026-12-28), excludes 2026-12-20
+        $fallback = $svc->listStudentExams($teacher, 10, ['referral_id' => 91]);
+        self::assertSame([42, 41], array_column($fallback['exams'], 'exam_session_id'));
+
+        // Direct access to a different exam_session_id under linked referral 90 -> 403
+        $this->expectException(\App\Core\ApiException::class);
+        $this->expectExceptionCode(403);
+        $svc->getExamQuestions($teacher, 42, ['referral_id' => 90]);
     }
 }
