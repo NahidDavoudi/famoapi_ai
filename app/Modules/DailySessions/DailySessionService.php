@@ -169,9 +169,109 @@ class DailySessionService
         ]);
 
         $students = [];
+        $studentIds = [];
         foreach ($stStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $students[] = $this->shapeStudentEntry($row);
+            $entry = $this->shapeStudentEntry($row);
+            $students[] = $entry;
+            $studentIds[] = (int) $entry['student_id'];
         }
+
+        // Enrich students with today's exam sessions, report card issued timestamp, and per-subject wrong/blank alerts
+        $sessionsByStudent = [];
+        $issuedAtByStudent = [];
+        $subjectAlertsByStudent = [];
+        if ($studentIds !== []) {
+            $ph = implode(',', array_fill(0, count($studentIds), '?'));
+            try {
+                $esStmt = $db->prepare(
+                    "SELECT es.id, es.student_id, es.shelf_id, es.shelf_name_snapshot,
+                            eas.status AS answer_sheet_status,
+                            eas.updated_at AS sheet_updated_at
+                       FROM exam_sessions es
+                       LEFT JOIN exam_answer_sheets eas
+                         ON eas.exam_session_id = es.id AND eas.student_id = es.student_id
+                      WHERE es.exam_date = ?
+                        AND es.student_id IN ({$ph})
+                      ORDER BY es.id DESC"
+                );
+                $esStmt->execute(array_merge([$sessionDate], $studentIds));
+                $hasAppliedCol = false;
+                try {
+                    $driver = strtolower((string) $db->getAttribute(PDO::ATTR_DRIVER_NAME));
+                    if ($driver === 'sqlite') {
+                        $cRows = $db->query('PRAGMA table_info(exam_answer_sheets)')?->fetchAll(PDO::FETCH_ASSOC) ?? [];
+                        $hasAppliedCol = in_array('applied_at', array_column($cRows, 'name'), true);
+                    } else {
+                        $cStmt = $db->query("SHOW COLUMNS FROM exam_answer_sheets LIKE 'applied_at'");
+                        $hasAppliedCol = ($cStmt && $cStmt->fetch() !== false);
+                    }
+                } catch (\Throwable) {
+                    $hasAppliedCol = false;
+                }
+                $appliedBySession = [];
+                if ($hasAppliedCol) {
+                    $apStmt = $db->prepare(
+                        "SELECT exam_session_id, applied_at FROM exam_answer_sheets
+                          WHERE status = 'applied' AND student_id IN ({$ph})"
+                    );
+                    $apStmt->execute($studentIds);
+                    foreach ($apStmt->fetchAll(PDO::FETCH_ASSOC) as $ap) {
+                        $appliedBySession[(int) $ap['exam_session_id']] = $ap['applied_at'];
+                    }
+                }
+                foreach ($esStmt->fetchAll(PDO::FETCH_ASSOC) as $esRow) {
+                    $sid = (int) $esRow['student_id'];
+                    $esId = (int) $esRow['id'];
+                    $status = $esRow['answer_sheet_status'] !== null ? (string) $esRow['answer_sheet_status'] : null;
+                    $appliedAt = $status === 'applied'
+                        ? ($appliedBySession[$esId] ?? $esRow['sheet_updated_at'] ?? null)
+                        : null;
+                    $sessionsByStudent[$sid][] = [
+                        'id'                  => $esId,
+                        'shelf_id'            => (int) $esRow['shelf_id'],
+                        'shelf_name'          => (string) ($esRow['shelf_name_snapshot'] ?? ''),
+                        'answer_sheet_status' => $status,
+                        'applied_at'          => $appliedAt,
+                    ];
+                    if ($appliedAt !== null && (!isset($issuedAtByStudent[$sid]) || $appliedAt > $issuedAtByStudent[$sid])) {
+                        $issuedAtByStudent[$sid] = (string) $appliedAt;
+                    }
+                }
+            } catch (\Throwable) {
+                // Backward-compatible when exam_sessions/exam_answer_sheets are absent in minimal test schemas
+            }
+
+            try {
+                $erStmt = $db->prepare(
+                    "SELECT student_id, subject, total_q, correct, wrong, skipped, percentage
+                       FROM exam_results
+                      WHERE exam_date = ? AND student_id IN ({$ph})
+                      ORDER BY id ASC"
+                );
+                $erStmt->execute(array_merge([$sessionDate], $studentIds));
+                foreach ($erStmt->fetchAll(PDO::FETCH_ASSOC) as $er) {
+                    $sid = (int) $er['student_id'];
+                    $subjectAlertsByStudent[$sid][] = [
+                        'subject'    => (string) ($er['subject'] ?? ''),
+                        'total_q'    => (int) ($er['total_q'] ?? 0),
+                        'correct'    => (int) ($er['correct'] ?? 0),
+                        'wrong'      => (int) ($er['wrong'] ?? 0),
+                        'skipped'    => (int) ($er['skipped'] ?? 0),
+                        'percentage' => isset($er['percentage']) && $er['percentage'] !== null ? (float) $er['percentage'] : null,
+                    ];
+                }
+            } catch (\Throwable) {
+                // Ignore if exam_results missing
+            }
+        }
+
+        foreach ($students as &$stEntry) {
+            $sid = (int) $stEntry['student_id'];
+            $stEntry['report_card_issued_at'] = $issuedAtByStudent[$sid] ?? null;
+            $stEntry['exam_sessions_today'] = $sessionsByStudent[$sid] ?? [];
+            $stEntry['subject_alerts'] = $subjectAlertsByStudent[$sid] ?? [];
+        }
+        unset($stEntry);
 
         // Active classrooms in this daily session
         $clStmt = $db->prepare(
@@ -196,21 +296,62 @@ class DailySessionService
         ]);
 
         $classrooms = [];
+        $classroomIds = [];
         foreach ($clStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $cid = (int) $row['classroom_id'];
+            $classroomIds[] = $cid;
             $classrooms[] = [
                 'id'             => (int) $row['id'],
                 'field'          => (string) $row['field'],
-                'classroom_id'   => (int) $row['classroom_id'],
+                'classroom_id'   => $cid,
                 'sort_order'     => (int) $row['sort_order'],
                 'classroom_name' => $row['classroom_name'],
                 'instructor_id'  => $row['instructor_id'] !== null ? (int) $row['instructor_id'] : null,
                 'teacher_name'   => (string) ($row['teacher_name'] ?? ''),
                 'teacher_status' => $row['teacher_status'],
+                'lessons'        => [],
             ];
+        }
+        if ($classroomIds !== []) {
+            try {
+                $clPh = implode(',', array_fill(0, count($classroomIds), '?'));
+                $lesStmt = $db->prepare(
+                    "SELECT classroom_id, standard_lesson FROM classroom_lessons WHERE classroom_id IN ({$clPh}) ORDER BY standard_lesson ASC"
+                );
+                $lesStmt->execute(array_values(array_unique($classroomIds)));
+                $lessonsMap = [];
+                foreach ($lesStmt->fetchAll(PDO::FETCH_ASSOC) as $lr) {
+                    $lessonsMap[(int) $lr['classroom_id']][] = (string) $lr['standard_lesson'];
+                }
+                foreach ($classrooms as &$clItem) {
+                    $clItem['lessons'] = $lessonsMap[(int) $clItem['classroom_id']] ?? [];
+                }
+                unset($clItem);
+            } catch (\Throwable) {
+                // Backward-compatible if classroom_lessons table not present
+            }
         }
 
         // Referrals (incremental by updated_at when ?since= is provided — captures closed/cancelled/completed/no_show too)
-        $refSql = 'SELECT r.id, r.daily_session_id, r.student_id, r.classroom_id, r.status,
+        $hasRefLifecycleCols = false;
+        try {
+            $driver = strtolower((string) $db->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $rCols = $db->query('PRAGMA table_info(remedial_referrals)')?->fetchAll(PDO::FETCH_ASSOC) ?? [];
+                $rNames = array_column($rCols, 'name');
+                $hasRefLifecycleCols = in_array('exam_session_id', $rNames, true) && in_array('teacher_comment', $rNames, true);
+            } else {
+                $rStmt = $db->query("SHOW COLUMNS FROM remedial_referrals LIKE 'teacher_comment'");
+                $hasRefLifecycleCols = ($rStmt && $rStmt->fetch() !== false);
+            }
+        } catch (\Throwable) {
+            $hasRefLifecycleCols = false;
+        }
+        $refLifeSelect = $hasRefLifecycleCols
+            ? 'r.exam_session_id, r.teacher_comment, r.comment_updated_at,'
+            : 'NULL AS exam_session_id, NULL AS teacher_comment, NULL AS comment_updated_at,';
+        $refSql = "SELECT r.id, r.daily_session_id, r.student_id, r.classroom_id, r.status,
+                          {$refLifeSelect}
                           r.referred_by, r.referred_at, r.tutoring_session_id,
                           r.cancelled_by, r.cancelled_at, r.no_show_at, r.updated_at,
                           s.name AS student_name, s.grade AS student_grade, s.field AS student_field,
@@ -220,7 +361,7 @@ class DailySessionService
                      LEFT JOIN students s ON s.id = r.student_id
                      LEFT JOIN tutoring_classrooms c ON c.id = r.classroom_id
                      LEFT JOIN tutoring_sessions ts ON ts.id = r.tutoring_session_id
-                    WHERE r.daily_session_id = :dsid';
+                    WHERE r.daily_session_id = :dsid";
         $refParams = ['dsid' => $dailySessionId];
         if ($sinceUtc !== null) {
             $refSql .= ' AND r.updated_at >= :since';
@@ -230,29 +371,51 @@ class DailySessionService
 
         $refStmt = $db->prepare($refSql);
         $refStmt->execute($refParams);
+        $refRows = $refStmt->fetchAll(PDO::FETCH_ASSOC);
+        $markedCountByReferral = [];
+        if ($refRows !== []) {
+            try {
+                $rIds = array_map(static fn (array $r): int => (int) $r['id'], $refRows);
+                $rPh = implode(',', array_fill(0, count($rIds), '?'));
+                $mcStmt = $db->prepare(
+                    "SELECT referral_id, COUNT(*) AS cnt FROM teacher_question_marks WHERE referral_id IN ({$rPh}) GROUP BY referral_id"
+                );
+                $mcStmt->execute($rIds);
+                foreach ($mcStmt->fetchAll(PDO::FETCH_ASSOC) as $mr) {
+                    $markedCountByReferral[(int) $mr['referral_id']] = (int) $mr['cnt'];
+                }
+            } catch (\Throwable) {
+                $markedCountByReferral = [];
+            }
+        }
         $referrals = [];
-        foreach ($refStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        foreach ($refRows as $r) {
+            $rid = (int) $r['id'];
             $referrals[] = [
-                'id'                  => (int) $r['id'],
-                'daily_session_id'    => (int) $r['daily_session_id'],
-                'student_id'          => (int) $r['student_id'],
-                'student_name'        => $r['student_name'],
-                'student_grade'       => $r['student_grade'] !== null ? (int) $r['student_grade'] : null,
-                'student_field'       => $r['student_field'],
-                'classroom_id'        => (int) $r['classroom_id'],
-                'classroom_name'      => $r['classroom_name'],
-                'instructor_id'       => $r['instructor_id'] !== null ? (int) $r['instructor_id'] : null,
-                'status'              => (string) $r['status'],
-                'referred_by'         => $r['referred_by'] !== null ? (int) $r['referred_by'] : null,
-                'referred_at'         => $r['referred_at'],
-                'tutoring_session_id' => $r['tutoring_session_id'] !== null ? (int) $r['tutoring_session_id'] : null,
-                'entered_at'          => $r['entered_at'],
-                'ended_at'            => $r['ended_at'],
-                'needs_review'        => $r['needs_review'] !== null ? (bool) $r['needs_review'] : false,
-                'cancelled_by'        => $r['cancelled_by'] !== null ? (int) $r['cancelled_by'] : null,
-                'cancelled_at'        => $r['cancelled_at'],
-                'no_show_at'          => $r['no_show_at'],
-                'updated_at'          => $r['updated_at'],
+                'id'                    => $rid,
+                'daily_session_id'      => (int) $r['daily_session_id'],
+                'student_id'            => (int) $r['student_id'],
+                'student_name'          => $r['student_name'],
+                'student_grade'         => $r['student_grade'] !== null ? (int) $r['student_grade'] : null,
+                'student_field'         => $r['student_field'],
+                'classroom_id'          => (int) $r['classroom_id'],
+                'classroom_name'        => $r['classroom_name'],
+                'instructor_id'         => $r['instructor_id'] !== null ? (int) $r['instructor_id'] : null,
+                'exam_session_id'       => isset($r['exam_session_id']) && $r['exam_session_id'] !== null ? (int) $r['exam_session_id'] : null,
+                'status'                => (string) $r['status'],
+                'referred_by'           => $r['referred_by'] !== null ? (int) $r['referred_by'] : null,
+                'referred_at'           => $r['referred_at'],
+                'tutoring_session_id'   => $r['tutoring_session_id'] !== null ? (int) $r['tutoring_session_id'] : null,
+                'entered_at'            => $r['entered_at'],
+                'ended_at'              => $r['ended_at'],
+                'needs_review'          => $r['needs_review'] !== null ? (bool) $r['needs_review'] : false,
+                'cancelled_by'          => $r['cancelled_by'] !== null ? (int) $r['cancelled_by'] : null,
+                'cancelled_at'          => $r['cancelled_at'],
+                'no_show_at'            => $r['no_show_at'],
+                'teacher_comment'       => isset($r['teacher_comment']) && $r['teacher_comment'] !== null ? (string) $r['teacher_comment'] : null,
+                'comment_updated_at'    => $r['comment_updated_at'] ?? null,
+                'marked_question_count' => $markedCountByReferral[$rid] ?? 0,
+                'updated_at'            => $r['updated_at'],
             ];
         }
 

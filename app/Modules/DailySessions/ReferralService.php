@@ -8,12 +8,92 @@ use App\Core\ApiException;
 use App\Core\Database;
 use App\Modules\Auth\User;
 use App\Modules\Bot\IranDay;
+use App\Modules\Notifications\NotificationService;
 use App\Modules\Tutoring\Tutoring;
 use PDO;
 use App\Modules\Curriculum\PersianTextNormalizer;
 
 class ReferralService
 {
+    private ?bool $hasLifecycleColsCache = null;
+    private ?NotificationService $notificationService;
+
+    public function __construct(?NotificationService $notificationService = null)
+    {
+        $this->notificationService = $notificationService;
+    }
+
+    private function notifications(): NotificationService
+    {
+        return $this->notificationService ??= new NotificationService();
+    }
+
+    private function hasLifecycleColumns(PDO $db): bool
+    {
+        if ($this->hasLifecycleColsCache !== null) {
+            return $this->hasLifecycleColsCache;
+        }
+        try {
+            $driver = strtolower((string) $db->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $stmt = $db->query('PRAGMA table_info(remedial_referrals)');
+                $cols = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                $names = array_column($cols, 'name');
+                return $this->hasLifecycleColsCache = (in_array('exam_session_id', $names, true) && in_array('teacher_comment', $names, true));
+            }
+            $stmt = $db->query("SHOW COLUMNS FROM remedial_referrals LIKE 'teacher_comment'");
+            return $this->hasLifecycleColsCache = ($stmt && $stmt->fetch() !== false);
+        } catch (\Throwable) {
+            return $this->hasLifecycleColsCache = false;
+        }
+    }
+
+    private function resolveExamSessionIdForReferral(PDO $db, int $studentId, string $sessionDate, mixed $requested): ?int
+    {
+        if ($requested !== null && $requested !== '' && is_numeric($requested)) {
+            $id = (int) $requested;
+            if ($id > 0) {
+                $chk = $db->prepare('SELECT id FROM exam_sessions WHERE id = :id AND student_id = :student_id LIMIT 1');
+                $chk->execute([':id' => $id, ':student_id' => $studentId]);
+                if ($chk->fetchColumn() !== false) {
+                    return $id;
+                }
+                throw new ApiException('جلسه آزمون انتخاب‌شده برای این دانش‌آموز یافت نشد', 422, 'VALIDATION_ERROR');
+            }
+        }
+
+        try {
+            $stmt = $db->prepare(
+                "SELECT es.id
+                   FROM exam_sessions es
+                   INNER JOIN exam_answer_sheets eas
+                      ON eas.exam_session_id = es.id
+                     AND eas.student_id = es.student_id
+                     AND eas.status = 'applied'
+                  WHERE es.student_id = :student_id
+                    AND es.exam_date = :exam_date
+                  ORDER BY es.id DESC
+                  LIMIT 1"
+            );
+            $stmt->execute([':student_id' => $studentId, ':exam_date' => $sessionDate]);
+            $val = $stmt->fetchColumn();
+            return $val !== false ? (int) $val : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function sanitizeTeacherComment(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $clean = trim($raw);
+        if ($clean === '') {
+            return null;
+        }
+        return mb_substr($clean, 0, 4000, 'UTF-8');
+    }
     /**
      * Create a remedial referral from internal manager (or admin) to a classroom.
      * Student must be in active daily_session_students and classroom in active
@@ -68,14 +148,29 @@ class ReferralService
 
         $actorUserId = (int) ($actor->sub ?? $actor->id ?? 0);
         $now = IranDay::nowUtc();
+        $sessionDate = (string) $session['session_date'];
+        $hasLifecycleCols = $this->hasLifecycleColumns($db);
+        $examSessionId = $hasLifecycleCols
+            ? $this->resolveExamSessionIdForReferral($db, $studentId, $sessionDate, $data['exam_session_id'] ?? null)
+            : null;
 
         try {
-            $ins = $db->prepare(
-                "INSERT INTO remedial_referrals
-                    (daily_session_id, student_id, classroom_id, status, referred_by, referred_at, updated_at)
-                 VALUES
-                    (:dsid, :student_id, :classroom_id, 'referred', :referred_by, :referred_at, :updated_at)"
-            );
+            if ($hasLifecycleCols) {
+                $ins = $db->prepare(
+                    "INSERT INTO remedial_referrals
+                        (daily_session_id, student_id, classroom_id, exam_session_id, status, referred_by, referred_at, updated_at)
+                     VALUES
+                        (:dsid, :student_id, :classroom_id, :exam_session_id, 'referred', :referred_by, :referred_at, :updated_at)"
+                );
+                $ins->bindValue(':exam_session_id', $examSessionId, $examSessionId !== null ? PDO::PARAM_INT : PDO::PARAM_NULL);
+            } else {
+                $ins = $db->prepare(
+                    "INSERT INTO remedial_referrals
+                        (daily_session_id, student_id, classroom_id, status, referred_by, referred_at, updated_at)
+                     VALUES
+                        (:dsid, :student_id, :classroom_id, 'referred', :referred_by, :referred_at, :updated_at)"
+                );
+            }
             $ins->bindValue(':dsid', $dailySessionId, PDO::PARAM_INT);
             $ins->bindValue(':student_id', $studentId, PDO::PARAM_INT);
             $ins->bindValue(':classroom_id', $classroomId, PDO::PARAM_INT);
@@ -93,10 +188,12 @@ class ReferralService
         }
 
         // Compute and store referral topics from electronic exam results
-        $sessionDate = (string) $session['session_date'];
         $this->computeAndStoreReferralTopics($db, $referralId, $dailySessionId, $studentId, $classroomId, $sessionDate);
 
-        return $this->findDetailedById($db, $referralId);
+        $detailed = $this->findDetailedById($db, $referralId);
+        $this->notifications()->notifyReferralCreated($detailed);
+
+        return $detailed;
     }
 
     /**
@@ -464,7 +561,10 @@ class ReferralService
             throw $e;
         }
 
-        return $this->findDetailedById($db, $referralId);
+        $detailed = $this->findDetailedById($db, $referralId);
+        $this->notifications()->notifyReferralCancelled($detailed);
+
+        return $detailed;
     }
 
     /**
@@ -501,7 +601,11 @@ class ReferralService
             ];
         }
 
-        $sql = 'SELECT r.id, r.daily_session_id, r.student_id, r.classroom_id, r.status,
+        $lifecycleSelect = $this->hasLifecycleColumns($db)
+            ? 'r.exam_session_id, r.teacher_comment, r.comment_updated_at, r.comment_updated_by,'
+            : 'NULL AS exam_session_id, NULL AS teacher_comment, NULL AS comment_updated_at, NULL AS comment_updated_by,';
+        $sql = "SELECT r.id, r.daily_session_id, r.student_id, r.classroom_id, r.status,
+                       {$lifecycleSelect}
                        r.referred_by, r.referred_at, r.tutoring_session_id,
                        r.cancelled_by, r.cancelled_at, r.no_show_at, r.updated_at,
                        s.name AS student_name, s.grade AS student_grade, s.field AS student_field,
@@ -511,7 +615,7 @@ class ReferralService
                   INNER JOIN tutoring_classrooms c ON c.id = r.classroom_id
                   LEFT JOIN students s ON s.id = r.student_id
                   LEFT JOIN tutoring_sessions ts ON ts.id = r.tutoring_session_id
-                 WHERE r.daily_session_id = :dsid';
+                 WHERE r.daily_session_id = :dsid";
         $params = ['dsid' => (int) $dailySession['id']];
 
         if ($instructorId !== null) {
@@ -648,16 +752,24 @@ class ReferralService
     /**
      * End an in-progress remedial referral (teacher / admin):
      * - Sets tutoring_sessions.ended_at = now
+     * - Optionally stores teacher_comment (draft/final opinion) atomically
      * - Sets remedial_referrals.status = 'completed', updated_at = now
      *
+     * @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    public function end(int $referralId, object $user): array
+    public function end(int $referralId, object $user, array $data = []): array
     {
         $db = Database::getConnection();
         $isAdmin = strtolower((string) ($user->role ?? '')) === 'admin';
         $teacherInstructorId = $isAdmin ? null : $this->resolveTeacherInstructorId($user);
+        $actorUserId = (int) ($user->sub ?? $user->id ?? 0);
         $now = IranDay::nowUtc();
+        $hasCommentInput = array_key_exists('teacher_comment', $data);
+        $teacherComment = $hasCommentInput && is_string($data['teacher_comment'])
+            ? $this->sanitizeTeacherComment($data['teacher_comment'])
+            : null;
+        $hasLifecycleCols = $this->hasLifecycleColumns($db);
 
         $db->beginTransaction();
         try {
@@ -698,15 +810,33 @@ class ReferralService
                 ]);
             }
 
-            $upd = $db->prepare(
-                "UPDATE remedial_referrals
-                    SET status = 'completed', updated_at = :updated_at
-                  WHERE id = :id"
-            );
-            $upd->execute([
-                'updated_at' => $now,
-                'id'         => $referralId,
-            ]);
+            if ($hasLifecycleCols && $hasCommentInput) {
+                $upd = $db->prepare(
+                    "UPDATE remedial_referrals
+                        SET status = 'completed',
+                            teacher_comment = :teacher_comment,
+                            comment_updated_at = :comment_updated_at,
+                            comment_updated_by = :comment_updated_by,
+                            updated_at = :updated_at
+                      WHERE id = :id"
+                );
+                $upd->bindValue(':teacher_comment', $teacherComment, $teacherComment !== null ? PDO::PARAM_STR : PDO::PARAM_NULL);
+                $upd->bindValue(':comment_updated_at', $now);
+                $upd->bindValue(':comment_updated_by', $actorUserId > 0 ? $actorUserId : null, $actorUserId > 0 ? PDO::PARAM_INT : PDO::PARAM_NULL);
+                $upd->bindValue(':updated_at', $now);
+                $upd->bindValue(':id', $referralId, PDO::PARAM_INT);
+                $upd->execute();
+            } else {
+                $upd = $db->prepare(
+                    "UPDATE remedial_referrals
+                        SET status = 'completed', updated_at = :updated_at
+                      WHERE id = :id"
+                );
+                $upd->execute([
+                    'updated_at' => $now,
+                    'id'         => $referralId,
+                ]);
+            }
 
             $db->commit();
         } catch (\Throwable $e) {
@@ -715,6 +845,62 @@ class ReferralService
             }
             throw $e;
         }
+
+        return $this->findDetailedById($db, $referralId);
+    }
+
+    /**
+     * Save/update the teacher's remediation opinion on a referral without ending the session.
+     *
+     * @return array<string, mixed>
+     */
+    public function saveComment(int $referralId, object $user, ?string $rawComment): array
+    {
+        $db = Database::getConnection();
+        if (!$this->hasLifecycleColumns($db)) {
+            throw new ApiException('ستون‌های نظر استاد هنوز روی دیتابیس ایجاد نشده‌اند (migration 043).', 503, 'MIGRATION_REQUIRED');
+        }
+
+        $isAdmin = strtolower((string) ($user->role ?? '')) === 'admin';
+        $teacherInstructorId = $isAdmin ? null : $this->resolveTeacherInstructorId($user);
+        $actorUserId = (int) ($user->sub ?? $user->id ?? 0);
+        $now = IranDay::nowUtc();
+        $cleanComment = $this->sanitizeTeacherComment($rawComment);
+
+        $stmt = $db->prepare(
+            'SELECT r.id, r.status, c.instructor_id AS classroom_instructor_id
+               FROM remedial_referrals r
+               INNER JOIN tutoring_classrooms c ON c.id = r.classroom_id
+              WHERE r.id = :id
+              LIMIT 1'
+        );
+        $stmt->execute([':id' => $referralId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!is_array($row)) {
+            throw new ApiException('ارجاع یافت نشد', 404, 'NOT_FOUND');
+        }
+        if (!$isAdmin && (int) $row['classroom_instructor_id'] !== $teacherInstructorId) {
+            throw new ApiException('شما مجاز به ثبت نظر برای کلاس مدرس دیگری نیستید', 403, 'FORBIDDEN');
+        }
+        if (in_array((string) $row['status'], ['cancelled', 'no_show'], true)) {
+            throw new ApiException('امکان ثبت نظر برای ارجاع لغوشده یا غایب وجود ندارد', 409, 'INVALID_STATE');
+        }
+
+        $upd = $db->prepare(
+            'UPDATE remedial_referrals
+                SET teacher_comment = :teacher_comment,
+                    comment_updated_at = :comment_updated_at,
+                    comment_updated_by = :comment_updated_by,
+                    updated_at = :updated_at
+              WHERE id = :id'
+        );
+        $upd->bindValue(':teacher_comment', $cleanComment, $cleanComment !== null ? PDO::PARAM_STR : PDO::PARAM_NULL);
+        $upd->bindValue(':comment_updated_at', $now);
+        $upd->bindValue(':comment_updated_by', $actorUserId > 0 ? $actorUserId : null, $actorUserId > 0 ? PDO::PARAM_INT : PDO::PARAM_NULL);
+        $upd->bindValue(':updated_at', $now);
+        $upd->bindValue(':id', $referralId, PDO::PARAM_INT);
+        $upd->execute();
 
         return $this->findDetailedById($db, $referralId);
     }
@@ -742,8 +928,12 @@ class ReferralService
      */
     private function findDetailedById(PDO $db, int $referralId): array
     {
+        $lifecycleSelect = $this->hasLifecycleColumns($db)
+            ? 'r.exam_session_id, r.teacher_comment, r.comment_updated_at, r.comment_updated_by,'
+            : 'NULL AS exam_session_id, NULL AS teacher_comment, NULL AS comment_updated_at, NULL AS comment_updated_by,';
         $stmt = $db->prepare(
-            'SELECT r.id, r.daily_session_id, r.student_id, r.classroom_id, r.status,
+            "SELECT r.id, r.daily_session_id, r.student_id, r.classroom_id, r.status,
+                    {$lifecycleSelect}
                     r.referred_by, r.referred_at, r.tutoring_session_id,
                     r.cancelled_by, r.cancelled_at, r.no_show_at, r.updated_at,
                     s.name AS student_name, s.grade AS student_grade, s.field AS student_field,
@@ -754,7 +944,7 @@ class ReferralService
                LEFT JOIN tutoring_classrooms c ON c.id = r.classroom_id
                LEFT JOIN tutoring_sessions ts ON ts.id = r.tutoring_session_id
               WHERE r.id = :id
-              LIMIT 1'
+              LIMIT 1"
         );
         $stmt->execute(['id' => $referralId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -775,28 +965,41 @@ class ReferralService
         $db = Database::getConnection();
         $topics = $this->loadReferralTopics($db, (int) $r['id']);
 
+        $markedCount = 0;
+        try {
+            $mcStmt = $db->prepare('SELECT COUNT(*) FROM teacher_question_marks WHERE referral_id = :rid');
+            $mcStmt->execute([':rid' => (int) $r['id']]);
+            $markedCount = (int) $mcStmt->fetchColumn();
+        } catch (\Throwable) {
+            $markedCount = 0;
+        }
+
         return [
-            'id'                  => (int) $r['id'],
-            'daily_session_id'    => (int) $r['daily_session_id'],
-            'student_id'          => (int) $r['student_id'],
-            'student_name'        => $r['student_name'] ?? null,
-            'student_grade'       => isset($r['student_grade']) && $r['student_grade'] !== null ? (int) $r['student_grade'] : null,
-            'student_field'       => $r['student_field'] ?? null,
-            'classroom_id'        => (int) $r['classroom_id'],
-            'classroom_name'      => $r['classroom_name'] ?? null,
-            'instructor_id'       => isset($r['instructor_id']) && $r['instructor_id'] !== null ? (int) $r['instructor_id'] : null,
-            'status'              => (string) $r['status'],
-            'referred_by'         => $r['referred_by'] !== null ? (int) $r['referred_by'] : null,
-            'referred_at'         => $r['referred_at'],
-            'tutoring_session_id' => $r['tutoring_session_id'] !== null ? (int) $r['tutoring_session_id'] : null,
-            'entered_at'          => $r['entered_at'] ?? null,
-            'ended_at'            => $r['ended_at'] ?? null,
-            'needs_review'        => isset($r['needs_review']) && $r['needs_review'] !== null ? (bool) $r['needs_review'] : false,
-            'cancelled_by'        => $r['cancelled_by'] !== null ? (int) $r['cancelled_by'] : null,
-            'cancelled_at'        => $r['cancelled_at'],
-            'no_show_at'          => $r['no_show_at'],
-            'updated_at'          => $r['updated_at'],
-            'topics'              => $topics,
+            'id'                    => (int) $r['id'],
+            'daily_session_id'      => (int) $r['daily_session_id'],
+            'student_id'            => (int) $r['student_id'],
+            'student_name'          => $r['student_name'] ?? null,
+            'student_grade'         => isset($r['student_grade']) && $r['student_grade'] !== null ? (int) $r['student_grade'] : null,
+            'student_field'         => $r['student_field'] ?? null,
+            'classroom_id'          => (int) $r['classroom_id'],
+            'classroom_name'        => $r['classroom_name'] ?? null,
+            'instructor_id'         => isset($r['instructor_id']) && $r['instructor_id'] !== null ? (int) $r['instructor_id'] : null,
+            'exam_session_id'       => isset($r['exam_session_id']) && $r['exam_session_id'] !== null ? (int) $r['exam_session_id'] : null,
+            'status'                => (string) $r['status'],
+            'referred_by'           => $r['referred_by'] !== null ? (int) $r['referred_by'] : null,
+            'referred_at'           => $r['referred_at'],
+            'tutoring_session_id'   => $r['tutoring_session_id'] !== null ? (int) $r['tutoring_session_id'] : null,
+            'entered_at'            => $r['entered_at'] ?? null,
+            'ended_at'              => $r['ended_at'] ?? null,
+            'needs_review'          => isset($r['needs_review']) && $r['needs_review'] !== null ? (bool) $r['needs_review'] : false,
+            'cancelled_by'          => $r['cancelled_by'] !== null ? (int) $r['cancelled_by'] : null,
+            'cancelled_at'          => $r['cancelled_at'],
+            'no_show_at'            => $r['no_show_at'],
+            'teacher_comment'       => isset($r['teacher_comment']) && $r['teacher_comment'] !== null ? (string) $r['teacher_comment'] : null,
+            'comment_updated_at'    => $r['comment_updated_at'] ?? null,
+            'marked_question_count' => $markedCount,
+            'updated_at'            => $r['updated_at'],
+            'topics'                => $topics,
         ];
     }
 }

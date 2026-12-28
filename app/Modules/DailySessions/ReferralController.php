@@ -165,9 +165,33 @@ class ReferralController
     public function end(Request $request, Response $response, array $args): Response
     {
         $user = $request->getAttribute('user');
+        $body = $request->getParsedBody();
+        if (!is_array($body)) {
+            $body = [];
+        }
 
         try {
-            $result = $this->service->end((int) $args['id'], $user);
+            $result = $this->service->end((int) $args['id'], $user, $body);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $result);
+    }
+
+    public function saveComment(Request $request, Response $response, array $args): Response
+    {
+        $user = $request->getAttribute('user');
+        $body = $request->getParsedBody();
+        if (!is_array($body)) {
+            $body = [];
+        }
+        $comment = array_key_exists('teacher_comment', $body) && is_string($body['teacher_comment'])
+            ? $body['teacher_comment']
+            : null;
+
+        try {
+            $result = $this->service->saveComment((int) $args['id'], $user, $comment);
         } catch (ApiException $e) {
             return $this->error($response, $e);
         }

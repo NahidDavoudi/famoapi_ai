@@ -78,6 +78,8 @@ use App\Modules\DailySessions\SessionTemplateController;
 use App\Modules\DailySessions\SessionTemplateService;
 use App\Modules\DailySessions\DailySessionController;
 use App\Modules\DailySessions\DailySessionService;
+use App\Modules\Notifications\NotificationController;
+use App\Modules\Notifications\NotificationService;
 use App\Modules\DailySessions\ReferralController;
 use App\Modules\DailySessions\ReferralService;
 use App\Modules\DailySessions\CheckinController;
@@ -160,6 +162,7 @@ return function (App $app) {
     $referralController = new ReferralController(new ReferralService());
     $checkinController = new CheckinController(new CheckinService());
     $teacherQuestionController = new TeacherQuestionController(new TeacherQuestionService());
+    $notificationController = new NotificationController(new NotificationService());
     $requireContentAccess = new ContentAccessMiddleware();
 
     // Health
@@ -584,6 +587,12 @@ return function (App $app) {
     $app->get('/api/v1/teacher/referrals', [$referralController, 'teacherReferrals'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/referrals/{id:[0-9]+}/start', [$referralController, 'start'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/referrals/{id:[0-9]+}/end', [$referralController, 'end'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/referrals/{id:[0-9]+}/comment', [$referralController, 'saveComment'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
+
+    // In-app Notifications (user-scoped; teacher referral alerts, etc.)
+    $app->get('/api/v1/notifications', [$notificationController, 'list'])->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/notifications/{id:[0-9]+}/read', [$notificationController, 'markRead'])->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/notifications/read-all', [$notificationController, 'markAllRead'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/teacher/question-mark-tags', [$teacherQuestionController, 'listTags'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/teacher/students/{student_id:[0-9]+}/exams', [$teacherQuestionController, 'listStudentExams'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/teacher/exam-sessions/{exam_session_id:[0-9]+}/questions', [$teacherQuestionController, 'getExamQuestions'])->add($requireTeacher)->add($authRateLimit)->add($authMiddleware);
