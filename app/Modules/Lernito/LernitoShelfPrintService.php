@@ -78,10 +78,90 @@ final class LernitoShelfPrintService
         $this->generatedPdfRepo->updateShelfDisplayName($shelfId, $value);
         ExamSessionRepository::invalidateShelfCatalogCache();
 
+        if ($value !== null && $this->sessionRepo->countAssignedStudents($shelfId) === 1) {
+            $assigned = $this->sessionRepo->getAssignedStudentsForShelf($shelfId);
+            if ($assigned !== []) {
+                $this->sessionRepo->syncExamSessionSnapshotsForShelf($shelfId, (int) $assigned[0]['id'], $value);
+            }
+        }
+
         return [
-            'shelf_id'     => $shelfId,
-            'display_name' => $value,
-            'name'         => (string) $shelf['name'],
+            'shelf_id'      => $shelfId,
+            'display_name'  => $value,
+            'name'          => $value ?? (string) $shelf['name'],
+            'original_name' => (string) $shelf['name'],
+        ];
+    }
+
+    /**
+     * Directly assign student(s) to a shelf inside Lernito automation without regenerating PDFs.
+     * Single-student assignments automatically set canonical name `<student_name> - YYYY/MM/DD`.
+     *
+     * @param array<int, mixed> $rawStudentIds
+     * @return array<string, mixed>
+     */
+    public function assignStudents(
+        int $shelfId,
+        array $rawStudentIds,
+        ?int $actorUserId,
+        ?string $displayName = null,
+        ?string $examDate = null
+    ): array {
+        $shelf = $this->sessionRepo->findShelfById($shelfId);
+        if ($shelf === null) {
+            throw new ApiException('شلف لرنیتو یافت نشد.', 404, 'NOT_FOUND');
+        }
+
+        $studentIds = array_values(array_unique(array_filter(
+            array_map(static fn ($v): int => is_numeric($v) ? (int) $v : 0, $rawStudentIds),
+            static fn (int $v): bool => $v > 0
+        )));
+        $students = $this->loadStudentsByIds($studentIds);
+        if ($students === []) {
+            throw new ApiException('حداقل یک دانش‌آموز معتبر باید انتخاب شود.', 422, 'VALIDATION_ERROR');
+        }
+
+        $manualDisplay = $displayName !== null ? trim($displayName) : '';
+        $hasManualDisplay = $manualDisplay !== '';
+        $normalizedExamDate = ShelfDisplayNameHelper::normalizeJalaliDate($examDate);
+
+        if ($hasManualDisplay && $this->generatedPdfRepo->hasDisplayNameColumn()) {
+            $this->generatedPdfRepo->updateShelfDisplayName($shelfId, mb_substr($manualDisplay, 0, 255, 'UTF-8'));
+            ExamSessionRepository::invalidateShelfCatalogCache();
+        }
+
+        foreach ($students as $st) {
+            $this->sessionRepo->assignStudentShelf(
+                $st['id'],
+                $shelfId,
+                $actorUserId,
+                null,
+                $normalizedExamDate,
+                !$hasManualDisplay
+            );
+        }
+
+        $updatedShelf = $this->sessionRepo->findShelfById($shelfId) ?? $shelf;
+        $assignedStudents = $this->sessionRepo->getAssignedStudentsForShelf($shelfId);
+        if ($hasManualDisplay && count($assignedStudents) === 1) {
+            $this->sessionRepo->syncExamSessionSnapshotsForShelf(
+                $shelfId,
+                (int) $assignedStudents[0]['id'],
+                mb_substr($manualDisplay, 0, 255, 'UTF-8')
+            );
+        }
+
+        $effectiveDisplay = isset($updatedShelf['display_name']) && is_string($updatedShelf['display_name']) && trim($updatedShelf['display_name']) !== ''
+            ? trim($updatedShelf['display_name'])
+            : null;
+        $rawName = (string) ($updatedShelf['name'] ?? '');
+
+        return [
+            'shelf_id'          => $shelfId,
+            'name'              => $effectiveDisplay ?? $rawName,
+            'original_name'     => $rawName,
+            'display_name'      => $effectiveDisplay,
+            'assigned_students' => $assignedStudents,
         ];
     }
 
@@ -137,9 +217,20 @@ final class LernitoShelfPrintService
             )));
             $students = $this->loadStudentsByIds($studentIds);
 
+            $hasManualDisplay = $displayNameInput !== null && $displayNameInput !== '';
+            $normalizedExamDate = ShelfDisplayNameHelper::normalizeJalaliDate($examDate);
+
             if ($assignToStudents && $students !== []) {
+                $jalaliOverride = count($students) === 1 ? $normalizedExamDate : null;
                 foreach ($students as $st) {
-                    $this->sessionRepo->assignStudentShelf($st['id'], $shelfId, $actorUserId);
+                    $this->sessionRepo->assignStudentShelf(
+                        $st['id'],
+                        $shelfId,
+                        $actorUserId,
+                        null,
+                        $jalaliOverride,
+                        !$hasManualDisplay
+                    );
                 }
             }
 

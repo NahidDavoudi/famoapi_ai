@@ -55,6 +55,28 @@ final class LernitoShelfPrintController
         }
     }
 
+    public function assignStudents(Request $request, Response $response, array $args): Response
+    {
+        $shelfId = (int) ($args['id'] ?? 0);
+        $body = (array) ($request->getParsedBody() ?? []);
+        $studentIds = is_array($body['student_ids'] ?? null) ? $body['student_ids'] : [];
+        $displayName = array_key_exists('display_name', $body) && is_string($body['display_name'])
+            ? $body['display_name']
+            : null;
+        $examDate = isset($body['exam_date']) && is_string($body['exam_date'])
+            ? $body['exam_date']
+            : null;
+        $user = $request->getAttribute('user');
+        $actorUserId = is_object($user) && isset($user->sub) ? (int) $user->sub : (is_object($user) && isset($user->id) ? (int) $user->id : null);
+
+        try {
+            $data = $this->service()->assignStudents($shelfId, $studentIds, $actorUserId, $displayName, $examDate);
+            return ResponseHelper::json($response, $data);
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        }
+    }
+
     public function generatePdfs(Request $request, Response $response): Response
     {
         $body = (array) ($request->getParsedBody() ?? []);

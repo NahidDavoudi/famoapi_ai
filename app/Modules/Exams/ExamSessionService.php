@@ -151,6 +151,13 @@ final class ExamSessionService
         $existing = $this->sessionRepo->findSessionByUniqueKey($studentId, $shelfId, $examDate);
         if ($existing !== null) {
             $this->sessionRepo->assignStudentShelf($studentId, $shelfId, $actorUserId);
+            $effectiveName = $this->sessionRepo->resolveStudentShelfName($studentId, $shelfId);
+            $rawName = trim((string) ($shelf['name'] ?? ''));
+            if ($effectiveName !== '' && $rawName !== '' && $effectiveName !== $rawName
+                && trim((string) ($existing['shelf_name_snapshot'] ?? '')) === $rawName) {
+                $this->sessionRepo->syncExamSessionSnapshotsForShelf($shelfId, $studentId, $effectiveName, $rawName);
+                $existing['shelf_name_snapshot'] = $effectiveName;
+            }
             return $this->buildSessionResponse($existing, false);
         }
 
@@ -186,12 +193,13 @@ final class ExamSessionService
             $studentMeta['grade'] ?? null
         );
 
+        $effectiveShelfName = $this->sessionRepo->resolveStudentShelfName($studentId, $shelfId);
         $sessionId = $this->sessionRepo->createSessionWithSnapshot(
             sessionData: [
                 'student_id'              => $studentId,
                 'shelf_id'                => $shelfId,
                 'exam_date'               => $examDate,
-                'shelf_name_snapshot'     => (string) $shelf['name'],
+                'shelf_name_snapshot'     => $effectiveShelfName !== '' ? $effectiveShelfName : (string) $shelf['name'],
                 'shelf_account_snapshot'  => (string) $shelf['account'],
                 'total_questions'         => $computed['total_questions'],
                 'skipped_descriptive'     => $computed['skipped_descriptive'],

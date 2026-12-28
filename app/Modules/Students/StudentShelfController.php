@@ -128,6 +128,7 @@ final class StudentShelfController
 
             // Format response with allowlisted fields (no answer_key)
             $data = $this->formatShelfContentForStudent($content);
+            $data['name'] = (string) ($shelf['name'] ?? '');
 
             return ResponseHelper::json($response, $data);
         } catch (ApiException $e) {

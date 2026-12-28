@@ -637,6 +637,7 @@ return function (App $app) {
     $app->get('/api/v1/admin/lernito/accounts', [$shelfPrintController, 'accounts'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/shelves', [$examSessionController, 'listShelves'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->patch('/api/v1/admin/lernito/shelves/{id:[0-9]+}/display-name', [$shelfPrintController, 'updateDisplayName'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/admin/lernito/shelves/{id:[0-9]+}/assign-students', [$shelfPrintController, 'assignStudents'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content', [$lernitoController, 'shelfContent'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/shelves/{id:[0-9]+}/content/refresh', [$lernitoController, 'refreshShelfContent'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/admin/lernito/shelves/pdf', [$shelfPrintController, 'generatePdfs'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);

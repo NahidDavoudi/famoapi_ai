@@ -8,6 +8,7 @@ use App\Core\Database;
 use App\Core\RedisClient;
 use App\Modules\Curriculum\PersianTextNormalizer;
 use App\Modules\Lernito\QuestionNormalizer;
+use App\Modules\Lernito\ShelfDisplayNameHelper;
 use PDO;
 use Throwable;
 
@@ -378,7 +379,7 @@ final class ExamSessionRepository
         }
         $orderParts[] = match ($sortKey) {
             'created_asc' => 's.lernito_created_at IS NULL ASC, s.lernito_created_at ASC, s.id ASC',
-            'name_asc'    => 's.name ASC, s.lernito_created_at DESC, s.id DESC',
+            'name_asc'    => ($hasDisplayName ? "COALESCE(NULLIF(s.display_name, ''), s.name) ASC" : 's.name ASC') . ', s.lernito_created_at DESC, s.id DESC',
             default       => 's.lernito_created_at DESC, s.id DESC',
         };
         $orderSql = implode(', ', $orderParts);
@@ -579,12 +580,14 @@ final class ExamSessionRepository
         $displayName = isset($r['display_name']) && $r['display_name'] !== null && trim((string) $r['display_name']) !== ''
             ? trim((string) $r['display_name'])
             : null;
+        $rawName = (string) $r['name'];
         $hasRemoteChanges = $remoteHash !== null && $remoteHash !== '' && $remoteHash !== $recordsHash;
         return [
             'id'                       => (int) $r['id'],
             'lernito_id'               => (string) $r['lernito_id'],
             'account'                  => (string) $r['account'],
-            'name'                     => (string) $r['name'],
+            'name'                     => $displayName ?? $rawName,
+            'original_name'            => $rawName,
             'display_name'             => $displayName,
             'color'                    => $r['color'],
             'record_count'             => (int) $r['record_count'],
@@ -703,31 +706,57 @@ final class ExamSessionRepository
         $releaseSelect = $hasReleaseCols
             ? ', ss.question_release_at, ss.answer_release_at'
             : '';
+        $displaySelect = $this->hasShelfColumn('display_name')
+            ? 's.display_name'
+            : 'NULL AS display_name';
         $stmt = $this->db->prepare(
             "SELECT ss.id AS assignment_id, ss.student_id, ss.shelf_id, ss.notes, ss.assigned_at{$releaseSelect},
-                    s.lernito_id, s.account, s.name, s.color, s.record_count, s.is_active,
+                    st.name AS student_name,
+                    s.lernito_id, s.account, s.name, {$displaySelect}, s.color, s.record_count, s.is_active,
                     s.lernito_created_at, s.lernito_modified_at, s.last_synced_at,
                     COALESCE(c.question_count, 0) AS question_count,
                     c.effective_question_count AS effective_question_count
              FROM student_shelves ss
+             INNER JOIN students st ON st.id = ss.student_id
              INNER JOIN lernito_shelves s ON s.id = ss.shelf_id
              LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id
              WHERE ss.student_id = :student_id
              ORDER BY s.lernito_created_at IS NULL ASC, s.lernito_created_at DESC, ss.assigned_at DESC, ss.id DESC"
         );
         $stmt->execute([':student_id' => $studentId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($rows === []) {
+            return [];
+        }
 
-        return array_map(static function (array $r): array {
+        $shelfIds = array_values(array_unique(array_map(static fn (array $r): int => (int) $r['shelf_id'], $rows)));
+        $countsByShelf = $this->countAssignedStudentsByShelfIds($shelfIds);
+
+        return array_map(static function (array $r) use ($countsByShelf): array {
             $effectiveCount = $r['effective_question_count'] !== null ? (int) $r['effective_question_count'] : null;
             $assignedAt = (string) $r['assigned_at'];
             $defaultRelease = self::computeDefaultReleaseUtc($assignedAt);
+            $shelfId = (int) $r['shelf_id'];
+            $rawName = (string) $r['name'];
+            $displayName = isset($r['display_name']) && $r['display_name'] !== null && trim((string) $r['display_name']) !== ''
+                ? trim((string) $r['display_name'])
+                : null;
+            $assignedCount = $countsByShelf[$shelfId] ?? 1;
+            $effectiveName = ShelfDisplayNameHelper::resolveEffectiveName(
+                ['name' => $rawName, 'display_name' => $displayName],
+                isset($r['student_name']) ? (string) $r['student_name'] : null,
+                $assignedAt,
+                $assignedCount
+            );
             return [
                 'assignment_id'            => (int) $r['assignment_id'],
                 'student_id'               => (int) $r['student_id'],
-                'shelf_id'                 => (int) $r['shelf_id'],
+                'shelf_id'                 => $shelfId,
                 'lernito_id'               => (string) $r['lernito_id'],
                 'account'                  => (string) $r['account'],
-                'name'                     => (string) $r['name'],
+                'name'                     => $effectiveName,
+                'original_name'            => $rawName,
+                'display_name'             => $assignedCount === 1 ? ($displayName ?? $effectiveName) : $effectiveName,
                 'color'                    => $r['color'],
                 'record_count'             => (int) $r['record_count'],
                 'question_count'           => (int) ($r['question_count'] ?? 0),
@@ -741,48 +770,248 @@ final class ExamSessionRepository
                 'lernito_modified_at'      => $r['lernito_modified_at'],
                 'last_synced_at'           => $r['last_synced_at'],
             ];
-        }, $stmt->fetchAll(PDO::FETCH_ASSOC));
+        }, $rows);
     }
 
-    public function assignStudentShelf(int $studentId, int $shelfId, ?int $assignedByUserId, ?string $notes = null): void
+    /**
+     * Batch-count assigned students per shelf ID (zero N+1).
+     *
+     * @param array<int, int> $shelfIds
+     * @return array<int, int>
+     */
+    public function countAssignedStudentsByShelfIds(array $shelfIds): array
     {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $shelfIds), static fn (int $v): bool => $v > 0)));
+        if ($clean === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $stmt = $this->db->prepare(
+            "SELECT shelf_id, COUNT(DISTINCT student_id) AS cnt
+             FROM student_shelves
+             WHERE shelf_id IN ({$placeholders})
+             GROUP BY shelf_id"
+        );
+        $stmt->execute($clean);
+        $map = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $map[(int) $row['shelf_id']] = (int) $row['cnt'];
+        }
+        return $map;
+    }
+
+    public function countAssignedStudents(int $shelfId): int
+    {
+        $map = $this->countAssignedStudentsByShelfIds([$shelfId]);
+        return $map[$shelfId] ?? 0;
+    }
+
+    /**
+     * @return array<int, array{id: int, name: string, grade: ?int, field: ?string}>
+     */
+    public function getAssignedStudentsForShelf(int $shelfId): array
+    {
+        $map = $this->loadAssignedStudentsByShelfIds([$shelfId]);
+        return $map[$shelfId] ?? [];
+    }
+
+    /**
+     * Resolve the canonical shelf display name for a specific student (or fallback to shelf display/raw name).
+     */
+    public function resolveStudentShelfName(int $studentId, int $shelfId, ?string $jalaliDateOverride = null): string
+    {
+        $shelf = $this->findShelfById($shelfId);
+        if ($shelf === null) {
+            return '';
+        }
+        $stStmt = $this->db->prepare('SELECT name FROM students WHERE id = :id LIMIT 1');
+        $stStmt->execute([':id' => $studentId]);
+        $studentName = trim((string) ($stStmt->fetchColumn() ?: ''));
+
+        $asStmt = $this->db->prepare(
+            'SELECT assigned_at FROM student_shelves WHERE student_id = :student_id AND shelf_id = :shelf_id LIMIT 1'
+        );
+        $asStmt->execute([':student_id' => $studentId, ':shelf_id' => $shelfId]);
+        $assignedAt = $asStmt->fetchColumn();
+        $assignedAtStr = is_string($assignedAt) && trim($assignedAt) !== '' ? trim($assignedAt) : null;
+
+        $assignedCount = $this->countAssignedStudents($shelfId);
+        $rawName = trim((string) ($shelf['name'] ?? ''));
+        $displayName = isset($shelf['display_name']) && is_string($shelf['display_name'])
+            ? trim($shelf['display_name'])
+            : '';
+
+        if ($studentName !== '') {
+            if ($assignedCount === 1 && $displayName !== '' && $displayName !== $rawName) {
+                return $displayName;
+            }
+            return ShelfDisplayNameHelper::formatForAssignment($studentName, $assignedAtStr, $jalaliDateOverride);
+        }
+
+        return $displayName !== '' ? $displayName : $rawName;
+    }
+
+    /**
+     * Update `exam_sessions.shelf_name_snapshot` for a shelf (optionally scoped to one student
+     * and/or only when the snapshot still matches `$onlyIfEquals`).
+     */
+    public function syncExamSessionSnapshotsForShelf(
+        int $shelfId,
+        ?int $studentId,
+        string $newName,
+        ?string $onlyIfEquals = null
+    ): int {
+        $cleanName = mb_substr(trim($newName), 0, 255, 'UTF-8');
+        if ($shelfId <= 0 || $cleanName === '') {
+            return 0;
+        }
+        $where = ['shelf_id = :shelf_id'];
+        $binds = [
+            ':new_name' => $cleanName,
+            ':shelf_id' => $shelfId,
+        ];
+        if ($studentId !== null && $studentId > 0) {
+            $where[] = 'student_id = :student_id';
+            $binds[':student_id'] = $studentId;
+        }
+        if ($onlyIfEquals !== null && trim($onlyIfEquals) !== '') {
+            $where[] = 'shelf_name_snapshot = :old_name';
+            $binds[':old_name'] = trim($onlyIfEquals);
+        }
+        $stmt = $this->db->prepare(
+            'UPDATE exam_sessions SET shelf_name_snapshot = :new_name WHERE ' . implode(' AND ', $where)
+        );
+        $stmt->execute($binds);
+        return $stmt->rowCount();
+    }
+
+    public function assignStudentShelf(
+        int $studentId,
+        int $shelfId,
+        ?int $assignedByUserId,
+        ?string $notes = null,
+        ?string $jalaliDateOverride = null,
+        bool $autoRename = true
+    ): void {
         $cleanNotes = $notes !== null && trim($notes) !== '' ? mb_substr(trim($notes), 0, 255, 'UTF-8') : null;
+
+        $existingStmt = $this->db->prepare(
+            'SELECT id, assigned_at FROM student_shelves WHERE student_id = :student_id AND shelf_id = :shelf_id LIMIT 1'
+        );
+        $existingStmt->execute([':student_id' => $studentId, ':shelf_id' => $shelfId]);
+        $existingRow = $existingStmt->fetch(PDO::FETCH_ASSOC);
+        $wasInserted = !is_array($existingRow);
+        $existingAssignedAt = is_array($existingRow) ? (string) ($existingRow['assigned_at'] ?? '') : '';
+
+        $driver = strtolower((string) $this->db->getAttribute(PDO::ATTR_DRIVER_NAME));
+        $assignedAt = gmdate('Y-m-d H:i:s');
         if (!$this->hasReleaseColumns()) {
-            $stmt = $this->db->prepare(
-                'INSERT INTO student_shelves (student_id, shelf_id, assigned_by_user_id, notes)
-                 VALUES (:student_id, :shelf_id, :assigned_by, :notes)
-                 ON DUPLICATE KEY UPDATE
-                    notes = COALESCE(VALUES(notes), notes)'
-            );
+            if ($driver === 'sqlite') {
+                $stmt = $this->db->prepare(
+                    'INSERT INTO student_shelves (student_id, shelf_id, assigned_by_user_id, notes, assigned_at)
+                     VALUES (:student_id, :shelf_id, :assigned_by, :notes, :assigned_at)
+                     ON CONFLICT(student_id, shelf_id) DO UPDATE SET
+                        notes = COALESCE(excluded.notes, student_shelves.notes)'
+                );
+                $stmt->execute([
+                    ':student_id'  => $studentId,
+                    ':shelf_id'    => $shelfId,
+                    ':assigned_by' => $assignedByUserId,
+                    ':notes'       => $cleanNotes,
+                    ':assigned_at' => $assignedAt,
+                ]);
+            } else {
+                $stmt = $this->db->prepare(
+                    'INSERT INTO student_shelves (student_id, shelf_id, assigned_by_user_id, notes)
+                     VALUES (:student_id, :shelf_id, :assigned_by, :notes)
+                     ON DUPLICATE KEY UPDATE
+                        notes = COALESCE(VALUES(notes), notes)'
+                );
+                $stmt->execute([
+                    ':student_id'  => $studentId,
+                    ':shelf_id'    => $shelfId,
+                    ':assigned_by' => $assignedByUserId,
+                    ':notes'       => $cleanNotes,
+                ]);
+            }
+            $effectiveAssignedAt = $existingAssignedAt !== '' ? $existingAssignedAt : $assignedAt;
+        } else {
+            $defaultRelease = self::computeDefaultReleaseUtc($assignedAt);
+            if ($driver === 'sqlite') {
+                $stmt = $this->db->prepare(
+                    'INSERT INTO student_shelves
+                        (student_id, shelf_id, assigned_by_user_id, notes, assigned_at, question_release_at, answer_release_at)
+                     VALUES
+                        (:student_id, :shelf_id, :assigned_by, :notes, :assigned_at, :question_release_at, :answer_release_at)
+                     ON CONFLICT(student_id, shelf_id) DO UPDATE SET
+                        notes = COALESCE(excluded.notes, student_shelves.notes)'
+                );
+            } else {
+                $stmt = $this->db->prepare(
+                    'INSERT INTO student_shelves
+                        (student_id, shelf_id, assigned_by_user_id, notes, assigned_at, question_release_at, answer_release_at)
+                     VALUES
+                        (:student_id, :shelf_id, :assigned_by, :notes, :assigned_at, :question_release_at, :answer_release_at)
+                     ON DUPLICATE KEY UPDATE
+                        notes = COALESCE(VALUES(notes), notes)'
+                );
+            }
             $stmt->execute([
-                ':student_id'  => $studentId,
-                ':shelf_id'    => $shelfId,
-                ':assigned_by' => $assignedByUserId,
-                ':notes'       => $cleanNotes,
+                ':student_id'          => $studentId,
+                ':shelf_id'            => $shelfId,
+                ':assigned_by'         => $assignedByUserId,
+                ':notes'               => $cleanNotes,
+                ':assigned_at'         => $assignedAt,
+                ':question_release_at' => $defaultRelease,
+                ':answer_release_at'   => $defaultRelease,
             ]);
+            $effectiveAssignedAt = $existingAssignedAt !== '' ? $existingAssignedAt : $assignedAt;
+        }
+
+        // Canonical naming: auto-update single-student shelf display_name & sync session snapshots
+        $shelf = $this->findShelfById($shelfId);
+        if ($shelf === null) {
+            return;
+        }
+        $rawShelfName = trim((string) ($shelf['name'] ?? ''));
+        $existingDisplayName = isset($shelf['display_name']) && is_string($shelf['display_name'])
+            ? trim($shelf['display_name'])
+            : '';
+
+        $stStmt = $this->db->prepare('SELECT name FROM students WHERE id = :id LIMIT 1');
+        $stStmt->execute([':id' => $studentId]);
+        $studentName = trim((string) ($stStmt->fetchColumn() ?: ''));
+        if ($studentName === '') {
             return;
         }
 
-        $assignedAt = gmdate('Y-m-d H:i:s');
-        $defaultRelease = self::computeDefaultReleaseUtc($assignedAt);
+        $canonicalName = ShelfDisplayNameHelper::formatForAssignment($studentName, $effectiveAssignedAt, $jalaliDateOverride);
+        if ($canonicalName === '') {
+            return;
+        }
 
-        $stmt = $this->db->prepare(
-            'INSERT INTO student_shelves
-                (student_id, shelf_id, assigned_by_user_id, notes, assigned_at, question_release_at, answer_release_at)
-             VALUES
-                (:student_id, :shelf_id, :assigned_by, :notes, :assigned_at, :question_release_at, :answer_release_at)
-             ON DUPLICATE KEY UPDATE
-                notes = COALESCE(VALUES(notes), notes)'
-        );
-        $stmt->execute([
-            ':student_id'          => $studentId,
-            ':shelf_id'            => $shelfId,
-            ':assigned_by'         => $assignedByUserId,
-            ':notes'               => $cleanNotes,
-            ':assigned_at'         => $assignedAt,
-            ':question_release_at' => $defaultRelease,
-            ':answer_release_at'   => $defaultRelease,
-        ]);
+        $assignedCount = $this->countAssignedStudents($shelfId);
+        $snapshotTarget = $canonicalName;
+
+        if ($assignedCount === 1 && $this->hasShelfColumn('display_name')) {
+            if ($autoRename && ($wasInserted || $existingDisplayName === '' || $existingDisplayName === $rawShelfName)) {
+                $upd = $this->db->prepare('UPDATE lernito_shelves SET display_name = :display_name WHERE id = :id');
+                $upd->execute([
+                    ':display_name' => $canonicalName,
+                    ':id'           => $shelfId,
+                ]);
+                self::invalidateShelfCatalogCache();
+            } elseif (!$autoRename && $existingDisplayName !== '' && $existingDisplayName !== $rawShelfName) {
+                $snapshotTarget = $existingDisplayName;
+            } elseif ($existingDisplayName !== '' && $existingDisplayName !== $rawShelfName) {
+                $snapshotTarget = $existingDisplayName;
+            }
+        }
+
+        // Keep existing exam_sessions for this (student, shelf) off the old raw Lernito name
+        if ($rawShelfName !== '' && $snapshotTarget !== $rawShelfName) {
+            $this->syncExamSessionSnapshotsForShelf($shelfId, $studentId, $snapshotTarget, $rawShelfName);
+        }
     }
 
     /**

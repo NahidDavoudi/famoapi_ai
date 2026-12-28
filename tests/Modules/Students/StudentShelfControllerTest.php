@@ -30,6 +30,8 @@ class StudentShelfControllerTest extends TestCase
         $this->db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
         Database::setConnection($this->db);
 
+        $this->db->exec('CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL, grade INTEGER NULL, field TEXT NULL)');
+        $this->db->exec("INSERT INTO students (id, name, grade, field) VALUES (10, 'شاگرد آزمایشی', 12, 'تجربی'), (99, 'شاگرد دیگر', 11, 'ریاضی')");
         $this->db->exec('CREATE TABLE student_shelves (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL, shelf_id INTEGER NOT NULL, notes TEXT NULL, assigned_at TEXT NOT NULL)');
         $this->db->exec('CREATE TABLE lernito_shelves (id INTEGER PRIMARY KEY, lernito_id TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL, color TEXT NULL, record_count INTEGER NOT NULL DEFAULT 0, records_hash TEXT NULL, is_active INTEGER NOT NULL DEFAULT 1, lernito_created_at TEXT NULL, lernito_modified_at TEXT NULL, last_synced_at TEXT NULL)');
         $this->db->exec('CREATE TABLE lernito_shelf_content (shelf_id INTEGER PRIMARY KEY, records_hash TEXT NULL, questions_ready_at TEXT NULL, answers_synced_at TEXT NULL, question_count INTEGER NOT NULL DEFAULT 0, effective_question_count INTEGER NULL, answer_key_count INTEGER NOT NULL DEFAULT 0, missing_question_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NULL)');
