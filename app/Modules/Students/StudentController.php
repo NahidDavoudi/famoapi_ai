@@ -711,11 +711,14 @@ class StudentController
     #[OA\Get(
         path: '/api/v1/students/{id}/analytics/exam-trend',
         tags: ['Students'],
-        summary: 'Student analytics exam trend',
+        summary: 'Student analytics exam trend (overall and canonical per-subject series)',
         operationId: 'studentsAnalyticsExamTrend',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
         parameters: [
             new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'subject', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'date_from', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'date_to', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
         ],
         responses: [
             new OA\Response(response: 200, description: 'Exam trend analytics', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
@@ -727,8 +730,18 @@ class StudentController
     )]
     public function analyticsExamTrend(Request $request, Response $response, array $args): Response
     {
+        $params = $request->getQueryParams();
+        $subject = isset($params['subject']) && is_string($params['subject']) ? $params['subject'] : null;
+        $dateFrom = isset($params['date_from']) && is_string($params['date_from']) ? $params['date_from'] : null;
+        $dateTo = isset($params['date_to']) && is_string($params['date_to']) ? $params['date_to'] : null;
+
         try {
-            $result = $this->service->getAnalyticsExamTrend($this->resolveStudentId($request, $args));
+            $result = $this->service->getAnalyticsExamTrend(
+                $this->resolveStudentId($request, $args),
+                $subject,
+                $dateFrom,
+                $dateTo
+            );
         } catch (\App\Core\ApiException $e) {
             $response->getBody()->write(json_encode([
                 'success'    => false,

@@ -10,6 +10,7 @@ use App\Core\PasswordGenerator;
 use App\Core\PhoneNumber;
 use App\Core\Sorting;
 use App\Modules\ActivityLogs\ActivityLog;
+use App\Modules\Exams\StandardLessonCatalog;
 use App\Modules\ParentContacts\ParentContact;
 use App\Modules\Supporters\Supporter;
 
@@ -515,27 +516,248 @@ class StudentService
         ];
     }
 
-    public function getAnalyticsExamTrend(int $studentId): array
-    {
+    public function getAnalyticsExamTrend(
+        int $studentId,
+        ?string $subjectFilter = null,
+        ?string $dateFrom = null,
+        ?string $dateTo = null
+    ): array {
         $student = Student::findById($studentId);
         if (!$student) {
             throw new ApiException('دانش‌آموز یافت نشد', 404, 'NOT_FOUND');
         }
 
         $db = Database::getConnection();
+        $where = ['student_id = ?'];
+        $params = [$studentId];
+
+        if ($dateFrom !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+            $where[] = 'exam_date >= ?';
+            $params[] = $dateFrom;
+        }
+        if ($dateTo !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            $where[] = 'exam_date <= ?';
+            $params[] = $dateTo;
+        }
+
+        $whereSql = implode(' AND ', $where);
         $stmt = $db->prepare(
-            'SELECT exam_date, ROUND(AVG(percentage), 1) AS avg_percentage
-             FROM exam_results
-             WHERE student_id = ?
-             GROUP BY exam_date
-             ORDER BY exam_date ASC'
+            "SELECT exam_date, subject, chapter, total_q, correct, wrong, skipped, percentage
+               FROM exam_results
+              WHERE {$whereSql}
+              ORDER BY exam_date ASC, id ASC"
         );
-        $stmt->execute([$studentId]);
-        $trend = $stmt->fetchAll();
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $catalog = new StandardLessonCatalog();
+        $studentField = isset($student['field']) && $student['field'] !== null ? (string) $student['field'] : null;
+
+        // Aggregate per (exam_date, canonical_lesson) and overall per exam_date
+        $perSubjectDate = [];
+        $overallByDate = [];
+
+        foreach ($rows as $row) {
+            $date = (string) ($row['exam_date'] ?? '');
+            if ($date === '') {
+                continue;
+            }
+            $rawSubject = trim((string) ($row['subject'] ?? ''));
+            $resolved = $catalog->resolveQuestionLesson(
+                ['lesson' => $rawSubject],
+                null,
+                $rawSubject,
+                $studentField
+            );
+            $canonical = $resolved['canonical_lesson'] ?? ($rawSubject !== '' ? $rawSubject : 'سایر');
+
+            $totalQ = max(0, (int) ($row['total_q'] ?? 0));
+            $correct = max(0, (int) ($row['correct'] ?? 0));
+            $wrong = max(0, (int) ($row['wrong'] ?? 0));
+            $skipped = max(0, (int) ($row['skipped'] ?? 0));
+            $pct = (float) ($row['percentage'] ?? 0);
+            $chapter = trim((string) ($row['chapter'] ?? ''));
+
+            if (!isset($perSubjectDate[$canonical][$date])) {
+                $perSubjectDate[$canonical][$date] = [
+                    'exam_date'  => $date,
+                    'total_q'    => 0,
+                    'correct'    => 0,
+                    'wrong'      => 0,
+                    'skipped'    => 0,
+                    'weight_sum' => 0,
+                    'pct_w_sum'  => 0.0,
+                    'pct_sum'    => 0.0,
+                    'row_count'  => 0,
+                    'chapters'   => [],
+                ];
+            }
+            $sb =& $perSubjectDate[$canonical][$date];
+            $sb['total_q'] += $totalQ;
+            $sb['correct'] += $correct;
+            $sb['wrong'] += $wrong;
+            $sb['skipped'] += $skipped;
+            $sb['row_count']++;
+            $sb['pct_sum'] += $pct;
+            if ($totalQ > 0) {
+                $sb['weight_sum'] += $totalQ;
+                $sb['pct_w_sum'] += $pct * $totalQ;
+            }
+            if ($chapter !== '' && !in_array($chapter, $sb['chapters'], true)) {
+                $sb['chapters'][] = $chapter;
+            }
+            unset($sb);
+
+            if (!isset($overallByDate[$date])) {
+                $overallByDate[$date] = [
+                    'exam_date' => $date,
+                    'total_q'   => 0,
+                    'correct'   => 0,
+                    'wrong'     => 0,
+                    'skipped'   => 0,
+                    'pct_sum'   => 0.0,
+                    'row_count' => 0,
+                    'subjects'  => [],
+                ];
+            }
+            $ob =& $overallByDate[$date];
+            $ob['total_q'] += $totalQ;
+            $ob['correct'] += $correct;
+            $ob['wrong'] += $wrong;
+            $ob['skipped'] += $skipped;
+            $ob['pct_sum'] += $pct;
+            $ob['row_count']++;
+            $ob['subjects'][$canonical] = true;
+            unset($ob);
+        }
+
+        $computeRates = static function (int $correct, int $wrong, int $skipped, int $totalQ): array {
+            $effectiveTotal = $totalQ > 0 ? $totalQ : ($correct + $wrong + $skipped);
+            $attempted = $correct + $wrong;
+            return [
+                'accuracy'         => $attempted > 0 ? round(($correct / $attempted) * 100, 1) : null,
+                'attempt_rate'     => $effectiveTotal > 0 ? round(($attempted / $effectiveTotal) * 100, 1) : null,
+                'negative_penalty' => $effectiveTotal > 0 ? round(($wrong / ($effectiveTotal * 3)) * 100, 1) : null,
+            ];
+        };
+
+        $subjectTrends = [];
+        $subjectsSummary = [];
+
+        foreach ($perSubjectDate as $canonical => $datesMap) {
+            ksort($datesMap);
+            $series = [];
+            $totalQAll = 0;
+            $correctAll = 0;
+            $wrongAll = 0;
+            $skippedAll = 0;
+            $pctList = [];
+
+            foreach ($datesMap as $bucket) {
+                $pct = $bucket['weight_sum'] > 0
+                    ? round($bucket['pct_w_sum'] / $bucket['weight_sum'], 1)
+                    : round($bucket['pct_sum'] / max(1, $bucket['row_count']), 1);
+                $rates = $computeRates($bucket['correct'], $bucket['wrong'], $bucket['skipped'], $bucket['total_q']);
+                $series[] = [
+                    'exam_date'        => $bucket['exam_date'],
+                    'percentage'       => $pct,
+                    'total_q'          => $bucket['total_q'],
+                    'correct'          => $bucket['correct'],
+                    'wrong'            => $bucket['wrong'],
+                    'skipped'          => $bucket['skipped'],
+                    'accuracy'         => $rates['accuracy'],
+                    'attempt_rate'     => $rates['attempt_rate'],
+                    'negative_penalty' => $rates['negative_penalty'],
+                    'chapters'         => $bucket['chapters'],
+                ];
+                $totalQAll += $bucket['total_q'];
+                $correctAll += $bucket['correct'];
+                $wrongAll += $bucket['wrong'];
+                $skippedAll += $bucket['skipped'];
+                $pctList[] = $pct;
+            }
+
+            $subjectTrends[$canonical] = $series;
+            $count = count($series);
+            $latest = $count > 0 ? $series[$count - 1]['percentage'] : 0.0;
+            $prev = $count > 1 ? $series[$count - 2]['percentage'] : null;
+            $avgPct = $count > 0 ? round(array_sum($pctList) / $count, 1) : 0.0;
+            $ratesAll = $computeRates($correctAll, $wrongAll, $skippedAll, $totalQAll);
+
+            $subjectsSummary[] = [
+                'subject'             => $canonical,
+                'exam_count'          => $count,
+                'avg_percentage'      => $avgPct,
+                'latest_percentage'   => $latest,
+                'previous_percentage' => $prev,
+                'delta'               => $prev !== null ? round($latest - $prev, 1) : null,
+                'best_percentage'     => $pctList !== [] ? max($pctList) : null,
+                'worst_percentage'    => $pctList !== [] ? min($pctList) : null,
+                'total_q'             => $totalQAll,
+                'correct'             => $correctAll,
+                'wrong'               => $wrongAll,
+                'skipped'             => $skippedAll,
+                'accuracy'            => $ratesAll['accuracy'],
+                'attempt_rate'        => $ratesAll['attempt_rate'],
+                'negative_penalty'    => $ratesAll['negative_penalty'],
+            ];
+        }
+
+        usort($subjectsSummary, static fn (array $a, array $b): int => $b['avg_percentage'] <=> $a['avg_percentage'] ?: strcmp($a['subject'], $b['subject']));
+
+        ksort($overallByDate);
+        $overallTrend = [];
+        foreach ($overallByDate as $ob) {
+            $rates = $computeRates($ob['correct'], $ob['wrong'], $ob['skipped'], $ob['total_q']);
+            $overallTrend[] = [
+                'exam_date'        => $ob['exam_date'],
+                'avg_percentage'   => round($ob['pct_sum'] / max(1, $ob['row_count']), 1),
+                'subject_count'    => count($ob['subjects']),
+                'total_q'          => $ob['total_q'],
+                'correct'          => $ob['correct'],
+                'wrong'            => $ob['wrong'],
+                'skipped'          => $ob['skipped'],
+                'accuracy'         => $rates['accuracy'],
+                'attempt_rate'     => $rates['attempt_rate'],
+                'negative_penalty' => $rates['negative_penalty'],
+            ];
+        }
+
+        $activeSubject = null;
+        $trimmedFilter = trim((string) ($subjectFilter ?? ''));
+        $trend = $overallTrend;
+        if ($trimmedFilter !== '') {
+            $canonicalFilter = $catalog->canonicalize($trimmedFilter) ?? $trimmedFilter;
+            $activeSubject = $canonicalFilter;
+            $trend = array_map(
+                static fn (array $pt): array => [
+                    'exam_date'        => $pt['exam_date'],
+                    'avg_percentage'   => $pt['percentage'],
+                    'total_q'          => $pt['total_q'],
+                    'correct'          => $pt['correct'],
+                    'wrong'            => $pt['wrong'],
+                    'skipped'          => $pt['skipped'],
+                    'accuracy'         => $pt['accuracy'],
+                    'attempt_rate'     => $pt['attempt_rate'],
+                    'negative_penalty' => $pt['negative_penalty'],
+                    'chapters'         => $pt['chapters'],
+                ],
+                $subjectTrends[$canonicalFilter] ?? []
+            );
+        }
 
         return [
-            'student' => ['id' => $student['id'], 'name' => $student['name']],
-            'trend'   => $trend,
+            'student' => [
+                'id'    => $student['id'],
+                'name'  => $student['name'],
+                'grade' => $student['grade'] ?? null,
+                'field' => $student['field'] ?? null,
+            ],
+            'active_subject'   => $activeSubject,
+            'trend'            => $trend,
+            'overall_trend'    => $overallTrend,
+            'subjects_summary' => $subjectsSummary,
+            'subject_trends'   => $subjectTrends,
         ];
     }
 }
