@@ -169,6 +169,10 @@ final class TeacherQuestionService
             ],
             'unmapped_count' => 0,
             'tags_catalog' => $tagsCatalog,
+            'subject_report_card' => [
+                'lessons' => [],
+            ],
+            'referral' => $this->loadReferralSummary($referralId, $instructorId),
             'questions' => [],
         ];
 
@@ -280,6 +284,7 @@ final class TeacherQuestionService
                 'student_answer' => $studentChoice !== null ? ($choices[$studentChoice] ?? null) : null,
                 'correct_choice' => $correctChoice,
                 'correct_answer' => $correctChoice !== null ? ($choices[$correctChoice] ?? null) : null,
+                'answer_html' => $unitContent['answer_html'],
                 'content_available' => $unitContent['available'],
                 'is_marked' => $mark !== null,
                 'mark' => $mark,
@@ -294,6 +299,14 @@ final class TeacherQuestionService
 
         $baseResponse['counts'] = $counts;
         $baseResponse['unmapped_count'] = $unmappedCount;
+        $baseResponse['subject_report_card'] = $this->buildSubjectReportCard(
+            $studentId,
+            $examSessionId,
+            (string) $session['exam_date'],
+            $allowedLessons,
+            $student['field'],
+            $visibleQuestions
+        );
         $baseResponse['questions'] = $visibleQuestions;
 
         if ($visibleQuestions === []) {
@@ -972,7 +985,7 @@ final class TeacherQuestionService
         $idList = array_keys($ids);
         $placeholders = implode(',', array_fill(0, count($idList), '?'));
         $stmt = $this->db()->prepare(
-            "SELECT id, lernito_id, question_html, choices_json, sub_questions_json, primary_lesson
+            "SELECT id, lernito_id, question_html, choices_json, sub_questions_json, primary_lesson, answer_html, answer_key_json
                FROM lernito_questions
               WHERE lernito_id IN ({$placeholders})"
         );
@@ -1006,7 +1019,7 @@ final class TeacherQuestionService
 
     /**
      * @param array<string, mixed>|null $question
-     * @return array{available: bool, parent_question_html: string, question_html: string, choices: array<int, string>}
+     * @return array{available: bool, parent_question_html: string, question_html: string, choices: array<int, string>, answer_html: ?string}
      */
     private function resolveUnitContent(?array $question, ?int $subPartIndex): array
     {
@@ -1016,12 +1029,14 @@ final class TeacherQuestionService
                 'parent_question_html' => '',
                 'question_html' => '',
                 'choices' => [],
+                'answer_html' => null,
             ];
         }
 
         $parentHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($question['question_html'] ?? ''));
         $choices = $this->decodeJsonArray($question['choices_json'] ?? null) ?? [];
         $questionHtml = $parentHtml;
+        $answerHtmlRaw = is_string($question['answer_html'] ?? null) ? trim((string) $question['answer_html']) : '';
 
         if ($subPartIndex !== null) {
             $subParts = $this->decodeJsonArray($question['sub_questions_json'] ?? null) ?? [];
@@ -1032,20 +1047,183 @@ final class TeacherQuestionService
                     'parent_question_html' => $parentHtml,
                     'question_html' => '',
                     'choices' => [],
+                    'answer_html' => null,
                 ];
             }
             $questionHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($part['question'] ?? ''));
             $choices = is_array($part['choices'] ?? null) ? $part['choices'] : [];
+
+            $answerKeyData = $this->decodeJsonArray($question['answer_key_json'] ?? null) ?? [];
+            $subAnswers = is_array($answerKeyData['sub_questions'] ?? null) ? $answerKeyData['sub_questions'] : [];
+            $subAns = is_array($subAnswers[$subPartIndex] ?? null) ? $subAnswers[$subPartIndex] : [];
+            $answerHtmlRaw = isset($subAns['answer_html']) && is_string($subAns['answer_html'])
+                ? trim($subAns['answer_html'])
+                : (isset($part['answer']) && is_string($part['answer']) ? trim($part['answer']) : '');
         }
 
         $sanitized = QuestionHtmlSanitizer::sanitizeChoices($choices) ?? [];
+        $answerHtml = $answerHtmlRaw !== ''
+            ? QuestionHtmlSanitizer::sanitizeHtml($answerHtmlRaw)
+            : null;
+        if ($answerHtml !== null && trim($answerHtml) === '') {
+            $answerHtml = null;
+        }
 
         return [
             'available' => true,
             'parent_question_html' => $parentHtml,
             'question_html' => $questionHtml,
             'choices' => array_values(array_map('strval', $sanitized)),
+            'answer_html' => $answerHtml,
         ];
+    }
+
+    /**
+     * Build the teacher-scoped subject report card (strictly limited to `$allowedLessons`).
+     *
+     * @param array<int, string> $allowedLessons
+     * @param array<int, array<string, mixed>> $visibleQuestions
+     * @return array{lessons: array<int, array<string, mixed>>}
+     */
+    private function buildSubjectReportCard(
+        int $studentId,
+        int $examSessionId,
+        string $examDate,
+        array $allowedLessons,
+        ?string $studentField,
+        array $visibleQuestions
+    ): array {
+        $lessons = [];
+        try {
+            $stmt = $this->db()->prepare(
+                'SELECT subject, chapter, total_q, correct, wrong, skipped, percentage
+                   FROM exam_results
+                  WHERE student_id = :sid
+                    AND (exam_session_id = :esid OR (exam_session_id IS NULL AND exam_date = :exam_date))
+                  ORDER BY id ASC'
+            );
+            $stmt->execute([
+                ':sid'       => $studentId,
+                ':esid'      => $examSessionId,
+                ':exam_date' => $examDate,
+            ]);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $rawSubject = trim((string) ($row['subject'] ?? ''));
+                if ($rawSubject === '') {
+                    continue;
+                }
+                $resolved = $this->catalog->resolveQuestionLesson(['lesson' => $rawSubject], null, $rawSubject, $studentField);
+                $canonical = $resolved['canonical_lesson'];
+                if ($canonical === null || !$this->catalog->isLessonAllowed($canonical, $allowedLessons)) {
+                    continue;
+                }
+                $lessons[] = [
+                    'subject'         => $rawSubject,
+                    'standard_lesson' => $canonical,
+                    'chapter'         => $row['chapter'] !== null ? (string) $row['chapter'] : null,
+                    'total_q'         => (int) ($row['total_q'] ?? 0),
+                    'correct'         => (int) ($row['correct'] ?? 0),
+                    'wrong'           => (int) ($row['wrong'] ?? 0),
+                    'skipped'         => (int) ($row['skipped'] ?? 0),
+                    'percentage'      => isset($row['percentage']) && $row['percentage'] !== null ? (float) $row['percentage'] : null,
+                ];
+            }
+        } catch (\Throwable) {
+            $lessons = [];
+        }
+
+        // If exam_results rows aren't matched by normalizeLesson, aggregate straight from the teacher's graded questions
+        if ($lessons === [] && $visibleQuestions !== []) {
+            $buckets = [];
+            foreach ($visibleQuestions as $q) {
+                $lesson = (string) ($q['standard_lesson'] ?? '');
+                if ($lesson === '') {
+                    continue;
+                }
+                if (!isset($buckets[$lesson])) {
+                    $buckets[$lesson] = [
+                        'subject'         => $lesson,
+                        'standard_lesson' => $lesson,
+                        'chapter'         => null,
+                        'total_q'         => 0,
+                        'correct'         => 0,
+                        'wrong'           => 0,
+                        'skipped'         => 0,
+                        'percentage'      => null,
+                    ];
+                }
+                $buckets[$lesson]['total_q']++;
+                if ($q['outcome'] === 'correct') {
+                    $buckets[$lesson]['correct']++;
+                } elseif ($q['outcome'] === 'wrong') {
+                    $buckets[$lesson]['wrong']++;
+                } elseif ($q['outcome'] === 'blank') {
+                    $buckets[$lesson]['skipped']++;
+                }
+            }
+            foreach ($buckets as &$b) {
+                $b['percentage'] = $b['total_q'] > 0
+                    ? round((($b['correct'] * 3) - $b['wrong']) * 100 / ($b['total_q'] * 3), 2)
+                    : 0.0;
+            }
+            unset($b);
+            $lessons = array_values($buckets);
+        }
+
+        return ['lessons' => $lessons];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function loadReferralSummary(?int $referralId, int $instructorId): ?array
+    {
+        if ($referralId === null || $referralId <= 0) {
+            return null;
+        }
+        try {
+            $hasCols = false;
+            $driver = strtolower((string) $this->db()->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $cols = $this->db()->query('PRAGMA table_info(remedial_referrals)')?->fetchAll(PDO::FETCH_ASSOC) ?? [];
+                $hasCols = in_array('teacher_comment', array_column($cols, 'name'), true);
+            } else {
+                $cStmt = $this->db()->query("SHOW COLUMNS FROM remedial_referrals LIKE 'teacher_comment'");
+                $hasCols = ($cStmt && $cStmt->fetch() !== false);
+            }
+            $extra = $hasCols
+                ? 'r.exam_session_id, r.teacher_comment, r.comment_updated_at,'
+                : 'NULL AS exam_session_id, NULL AS teacher_comment, NULL AS comment_updated_at,';
+            $stmt = $this->db()->prepare(
+                "SELECT r.id, r.status, r.student_id, r.classroom_id, {$extra} c.name AS classroom_name
+                   FROM remedial_referrals r
+                   INNER JOIN tutoring_classrooms c ON c.id = r.classroom_id
+                  WHERE r.id = :id AND c.instructor_id = :instructor_id
+                  LIMIT 1"
+            );
+            $stmt->execute([':id' => $referralId, ':instructor_id' => $instructorId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row)) {
+                return null;
+            }
+            $mcStmt = $this->db()->prepare('SELECT COUNT(*) FROM teacher_question_marks WHERE referral_id = :rid');
+            $mcStmt->execute([':rid' => $referralId]);
+            $markedCount = (int) $mcStmt->fetchColumn();
+
+            return [
+                'id'                 => (int) $row['id'],
+                'status'             => (string) $row['status'],
+                'student_id'         => (int) $row['student_id'],
+                'classroom_id'       => (int) $row['classroom_id'],
+                'classroom_name'     => (string) ($row['classroom_name'] ?? ''),
+                'exam_session_id'    => $row['exam_session_id'] !== null ? (int) $row['exam_session_id'] : null,
+                'teacher_comment'    => $row['teacher_comment'] !== null ? (string) $row['teacher_comment'] : null,
+                'comment_updated_at' => $row['comment_updated_at'] ?? null,
+                'marked_count'       => $markedCount,
+            ];
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

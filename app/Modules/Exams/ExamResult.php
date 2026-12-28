@@ -166,13 +166,193 @@ class ExamResult
             $sessions = [];
         }
 
+        $remedialFeedbacks = self::findRemedialFeedbacks($db, $examDate, $studentId, $examSessionId);
+        $hasAppliedSheet = false;
+        try {
+            $asStmt = $db->prepare(
+                "SELECT 1 FROM exam_answer_sheets eas
+                 INNER JOIN exam_sessions es ON es.id = eas.exam_session_id
+                 WHERE eas.student_id = ? AND es.exam_date = ? AND eas.status = 'applied'
+                 LIMIT 1"
+            );
+            $asStmt->execute([$studentId, $examDate]);
+            $hasAppliedSheet = $asStmt->fetchColumn() !== false;
+        } catch (\Throwable) {
+            $hasAppliedSheet = false;
+        }
+        $hasAnyTeacherComment = false;
+        foreach ($remedialFeedbacks as $fb) {
+            if (trim((string) ($fb['teacher_comment'] ?? '')) !== '') {
+                $hasAnyTeacherComment = true;
+                break;
+            }
+        }
+        if ($hasAnyTeacherComment || $comments !== []) {
+            $reportCardStage = 'final';
+        } elseif ($hasAppliedSheet || $subjects !== []) {
+            $reportCardStage = 'preliminary';
+        } else {
+            $reportCardStage = 'draft';
+        }
+
         return [
-            'student'        => $student,
-            'subjects'       => $subjects,
-            'avg_percentage' => $avg ?: 0,
-            'comments'       => $comments,
-            'exam_sessions'  => $sessions,
+            'student'            => $student,
+            'subjects'           => $subjects,
+            'avg_percentage'     => $avg ?: 0,
+            'comments'           => $comments,
+            'exam_sessions'      => $sessions,
+            'remedial_feedbacks' => $remedialFeedbacks,
+            'report_card_stage'  => $reportCardStage,
         ];
+    }
+
+    /**
+     * Load remedial teacher opinions & marked questions for a student's exam date.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private static function findRemedialFeedbacks(\PDO $db, string $examDate, int $studentId, ?int $examSessionId = null): array
+    {
+        try {
+            $hasLifecycleCols = false;
+            $driver = strtolower((string) $db->getAttribute(\PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $cols = $db->query('PRAGMA table_info(remedial_referrals)')?->fetchAll(\PDO::FETCH_ASSOC) ?? [];
+                $hasLifecycleCols = in_array('teacher_comment', array_column($cols, 'name'), true);
+            } else {
+                $cStmt = $db->query("SHOW COLUMNS FROM remedial_referrals LIKE 'teacher_comment'");
+                $hasLifecycleCols = ($cStmt && $cStmt->fetch() !== false);
+            }
+            if (!$hasLifecycleCols) {
+                return [];
+            }
+
+            $params = [$studentId, $examDate];
+            $sessionFilter = '';
+            if ($examSessionId !== null && $examSessionId > 0) {
+                $sessionFilter = ' AND (r.exam_session_id = ? OR r.exam_session_id IS NULL)';
+                $params[] = $examSessionId;
+            }
+
+            $stmt = $db->prepare(
+                "SELECT r.id, r.exam_session_id, r.classroom_id, r.status,
+                        r.teacher_comment, r.comment_updated_at,
+                        c.name AS classroom_name,
+                        COALESCE(i.name, '') AS instructor_name
+                   FROM remedial_referrals r
+                   INNER JOIN daily_sessions ds ON ds.id = r.daily_session_id
+                   LEFT JOIN tutoring_classrooms c ON c.id = r.classroom_id
+                   LEFT JOIN instructors i ON i.id = c.instructor_id
+                  WHERE r.student_id = ?
+                    AND ds.session_date = ?
+                    AND r.status IN ('referred', 'in_progress', 'completed')
+                    {$sessionFilter}
+                  ORDER BY r.id ASC"
+            );
+            $stmt->execute($params);
+            $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
+            if ($rows === []) {
+                return [];
+            }
+
+            $classroomIds = array_values(array_unique(array_filter(array_map(static fn (array $r): int => (int) ($r['classroom_id'] ?? 0), $rows))));
+            $lessonsByClassroom = [];
+            if ($classroomIds !== []) {
+                $clPh = implode(',', array_fill(0, count($classroomIds), '?'));
+                $lStmt = $db->prepare(
+                    "SELECT classroom_id, standard_lesson FROM classroom_lessons WHERE classroom_id IN ({$clPh}) ORDER BY standard_lesson ASC"
+                );
+                $lStmt->execute($classroomIds);
+                foreach ($lStmt->fetchAll(\PDO::FETCH_ASSOC) as $lr) {
+                    $lessonsByClassroom[(int) $lr['classroom_id']][] = (string) $lr['standard_lesson'];
+                }
+            }
+
+            $referralIds = array_map(static fn (array $r): int => (int) $r['id'], $rows);
+            $marksByReferral = [];
+            if ($referralIds !== []) {
+                $rPh = implode(',', array_fill(0, count($referralIds), '?'));
+                $mStmt = $db->prepare(
+                    "SELECT m.id, m.referral_id, m.exam_session_id, m.lernito_question_id,
+                            m.sub_part_index, m.standard_lesson_snapshot,
+                            eas.grading_json
+                       FROM teacher_question_marks m
+                       LEFT JOIN exam_answer_sheets eas
+                         ON eas.exam_session_id = m.exam_session_id AND eas.student_id = m.student_id
+                      WHERE m.referral_id IN ({$rPh})
+                      ORDER BY m.id ASC"
+                );
+                $mStmt->execute($referralIds);
+                $markRows = $mStmt->fetchAll(\PDO::FETCH_ASSOC);
+                $markIds = array_map(static fn (array $mr): int => (int) $mr['id'], $markRows);
+                $tagsByMark = [];
+                if ($markIds !== []) {
+                    $mPh = implode(',', array_fill(0, count($markIds), '?'));
+                    $tStmt = $db->prepare(
+                        "SELECT mt.mark_id, t.label
+                           FROM teacher_question_mark_tags mt
+                           INNER JOIN question_mark_tags t ON t.id = mt.tag_id
+                          WHERE mt.mark_id IN ({$mPh})
+                          ORDER BY t.sort_order ASC, t.id ASC"
+                    );
+                    $tStmt->execute($markIds);
+                    foreach ($tStmt->fetchAll(\PDO::FETCH_ASSOC) as $tr) {
+                        $tagsByMark[(int) $tr['mark_id']][] = (string) $tr['label'];
+                    }
+                }
+                foreach ($markRows as $mr) {
+                    $rid = (int) $mr['referral_id'];
+                    $pos = null;
+                    $chapter = null;
+                    $grading = is_string($mr['grading_json'] ?? null) ? json_decode($mr['grading_json'], true) : null;
+                    $perQ = is_array($grading['per_question'] ?? null) ? $grading['per_question'] : [];
+                    foreach ($perQ as $pq) {
+                        if (!is_array($pq)) {
+                            continue;
+                        }
+                        $sameQ = (string) ($pq['question_id'] ?? '') === (string) $mr['lernito_question_id'];
+                        $pqSub = array_key_exists('sub_part_index', $pq) && $pq['sub_part_index'] !== null ? (int) $pq['sub_part_index'] : null;
+                        $mrSub = $mr['sub_part_index'] !== null ? (int) $mr['sub_part_index'] : null;
+                        if ($sameQ && $pqSub === $mrSub) {
+                            $pos = isset($pq['position']) ? (int) $pq['position'] : null;
+                            $chapter = isset($pq['chapter']) && $pq['chapter'] !== null ? (string) $pq['chapter'] : null;
+                            break;
+                        }
+                    }
+                    $marksByReferral[$rid][] = [
+                        'position'        => $pos,
+                        'standard_lesson' => $mr['standard_lesson_snapshot'] !== null ? (string) $mr['standard_lesson_snapshot'] : null,
+                        'chapter'         => $chapter,
+                        'tags'            => $tagsByMark[(int) $mr['id']] ?? [],
+                    ];
+                }
+            }
+
+            $out = [];
+            foreach ($rows as $row) {
+                $rid = (int) $row['id'];
+                $marked = $marksByReferral[$rid] ?? [];
+                $comment = isset($row['teacher_comment']) && $row['teacher_comment'] !== null ? trim((string) $row['teacher_comment']) : '';
+                if ($comment === '' && $marked === [] && $row['status'] !== 'completed') {
+                    continue;
+                }
+                $out[] = [
+                    'referral_id'        => $rid,
+                    'exam_session_id'    => $row['exam_session_id'] !== null ? (int) $row['exam_session_id'] : null,
+                    'classroom_id'       => (int) $row['classroom_id'],
+                    'classroom_name'     => (string) ($row['classroom_name'] ?? ''),
+                    'instructor_name'    => (string) ($row['instructor_name'] ?? ''),
+                    'lessons'            => $lessonsByClassroom[(int) $row['classroom_id']] ?? [],
+                    'status'             => (string) $row['status'],
+                    'teacher_comment'    => $comment !== '' ? $comment : null,
+                    'comment_updated_at' => $row['comment_updated_at'] ?? null,
+                    'marked_questions'   => $marked,
+                ];
+            }
+            return $out;
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     /**
