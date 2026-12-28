@@ -253,6 +253,11 @@ return function (App $app) {
     $app->get('/api/v1/public/exam-results/{token}', [$examController, 'getPublicSharedResult'])
         ->add($publicExamLimit);
 
+    // Public shared practice-quiz summary link (exempt from PublicCacheMiddleware; stricter 20/min rate limit)
+    $studentNotebookController = new \App\Modules\Notebook\StudentNotebookController();
+    $app->get('/api/v1/public/practice-quizzes/{token}', [$studentNotebookController, 'getPublicSharedQuiz'])
+        ->add($publicExamLimit);
+
     // Dashboard (protected)
     $app->get('/api/v1/dashboard/stats', [$dashboardController, 'stats'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
@@ -298,6 +303,19 @@ return function (App $app) {
     $studentAnswerSheetController = new StudentAnswerSheetController();
     $app->get('/api/v1/student/answer-sheets', [$studentAnswerSheetController, 'list'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/student/answer-sheets/{id:[0-9]+}', [$studentAnswerSheetController, 'get'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+
+    // Student mistake notebook, PDF download, self-quiz, and share links
+    $app->get('/api/v1/student/notebook/summary', [$studentNotebookController, 'summary'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/notebook', [$studentNotebookController, 'listItems'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/student/notebook/progress', [$studentNotebookController, 'setProgress'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/pdf', [$studentNotebookController, 'generatePdf'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/notebook/quizzes', [$studentNotebookController, 'listQuizzes'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes', [$studentNotebookController, 'createQuiz'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/notebook/quizzes/{id:[0-9]+}', [$studentNotebookController, 'getQuiz'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/submit', [$studentNotebookController, 'submitQuiz'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/mark-mastered', [$studentNotebookController, 'markQuizMastered'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'createShareLink'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'revokeShareLink'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
 
     // Courses (protected)
     $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
