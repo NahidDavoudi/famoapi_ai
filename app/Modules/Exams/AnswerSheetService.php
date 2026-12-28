@@ -158,6 +158,7 @@ final class AnswerSheetService
                 'blank_count'     => $grading['blank_count'],
                 'no_key_count'    => $grading['no_key_count'],
                 'status'          => $apply ? 'applied' : 'draft',
+                'applied_at'      => $apply ? gmdate('Y-m-d H:i:s') : null,
             ]);
 
             $appliedResult = null;
@@ -973,6 +974,7 @@ final class AnswerSheetService
                 ? (int) $projectedDraft['total_unit_count']
                 : (int) $sheet['question_count'] + (is_array($sheet['excluded_units'] ?? null) ? count($sheet['excluded_units']) : 0),
             'status' => (string) $sheet['status'],
+            'applied_at' => $sheet['applied_at'] ?? null,
             'created_at' => (string) $sheet['created_at'],
             'updated_at' => (string) $sheet['updated_at'],
         ];

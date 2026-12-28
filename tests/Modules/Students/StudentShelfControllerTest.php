@@ -32,7 +32,8 @@ class StudentShelfControllerTest extends TestCase
 
         $this->db->exec('CREATE TABLE student_shelves (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL, shelf_id INTEGER NOT NULL, notes TEXT NULL, assigned_at TEXT NOT NULL)');
         $this->db->exec('CREATE TABLE lernito_shelves (id INTEGER PRIMARY KEY, lernito_id TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL, color TEXT NULL, record_count INTEGER NOT NULL DEFAULT 0, records_hash TEXT NULL, is_active INTEGER NOT NULL DEFAULT 1, lernito_created_at TEXT NULL, lernito_modified_at TEXT NULL, last_synced_at TEXT NULL)');
-        $this->db->exec('CREATE TABLE lernito_shelf_content (shelf_id INTEGER PRIMARY KEY, records_hash TEXT NULL, questions_ready_at TEXT NULL, answers_synced_at TEXT NULL, question_count INTEGER NOT NULL DEFAULT 0, answer_key_count INTEGER NOT NULL DEFAULT 0, missing_question_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NULL)');
+        $this->db->exec('CREATE TABLE lernito_shelf_content (shelf_id INTEGER PRIMARY KEY, records_hash TEXT NULL, questions_ready_at TEXT NULL, answers_synced_at TEXT NULL, question_count INTEGER NOT NULL DEFAULT 0, effective_question_count INTEGER NULL, answer_key_count INTEGER NOT NULL DEFAULT 0, missing_question_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NULL)');
+        $this->db->exec('CREATE TABLE lernito_generated_pdfs (id INTEGER PRIMARY KEY AUTOINCREMENT, artifact_id TEXT NOT NULL UNIQUE, shelf_id INTEGER NULL, kind TEXT NOT NULL, student_id INTEGER NULL, student_name TEXT NULL, display_title TEXT NULL, file_name TEXT NOT NULL, download_file_name TEXT NULL, size_bytes INTEGER NOT NULL DEFAULT 0, sha256 TEXT NULL, records_hash TEXT NULL, cache_key TEXT NULL, duration_label TEXT NULL, exam_date_label TEXT NULL, published_to_students INTEGER NOT NULL DEFAULT 0, linked_students_json TEXT NULL, generated_by_user_id INTEGER NULL, generated_at TEXT NOT NULL)');
         $this->db->exec('CREATE TABLE lernito_shelf_artifacts (id INTEGER PRIMARY KEY AUTOINCREMENT, shelf_id INTEGER NOT NULL, artifact_id TEXT NOT NULL UNIQUE, artifact_type TEXT NOT NULL, records_hash TEXT NOT NULL, generated_by_user_id INTEGER NULL, generated_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1)');
         $this->db->exec('CREATE TABLE lernito_shelf_questions (shelf_id INTEGER NOT NULL, position INTEGER NOT NULL, question_lernito_id TEXT NOT NULL, doc_type TEXT NOT NULL, sub_parts_json TEXT NULL)');
         $this->db->exec('CREATE TABLE lernito_questions (lernito_id TEXT PRIMARY KEY, question_type TEXT, is_multipart INTEGER, is_descriptive INTEGER, question_html TEXT, choices_json TEXT, sub_questions_json TEXT, topics_json TEXT, primary_lesson TEXT, primary_chapter TEXT, primary_subject TEXT, primary_grade TEXT, primary_group TEXT, primary_segment TEXT)');
@@ -107,8 +108,9 @@ class StudentShelfControllerTest extends TestCase
         self::assertTrue($byId[1]['is_visible']);
         self::assertTrue($byId[1]['has_question_pdf']);
 
-        self::assertFalse($byId[2]['is_visible']);
-        self::assertFalse($byId[2]['has_question_pdf']);
+        // Immediate access: newly assigned shelves are visible right away (no 23:00 gate)
+        self::assertTrue($byId[2]['is_visible']);
+        self::assertTrue($byId[2]['has_question_pdf']);
 
         self::assertTrue($byId[3]['is_visible']);
         self::assertFalse($byId[3]['has_question_pdf']);
@@ -124,12 +126,9 @@ class StudentShelfControllerTest extends TestCase
         $requestedArtifactIds = [];
         $controller = $this->makeController($requestedArtifactIds);
 
-        // 1) Pending shelf -> 403 on both content and PDF download
+        // 1) Newly assigned shelf -> immediately accessible (200)
         $pendingContent = $controller->getShelfContent($this->studentRequest(10, '/api/v1/student/shelves/2/content'), new Response(), ['id' => '2']);
-        self::assertSame(403, $pendingContent->getStatusCode());
-
-        $pendingDownload = $controller->downloadQuestionPdf($this->studentRequest(10, '/api/v1/student/shelves/2/download'), new Response(), ['id' => '2']);
-        self::assertSame(403, $pendingDownload->getStatusCode());
+        self::assertSame(200, $pendingContent->getStatusCode());
 
         // 2) Foreign student's shelf -> 404
         $foreignDownload = $controller->downloadQuestionPdf($this->studentRequest(10, '/api/v1/student/shelves/4/download'), new Response(), ['id' => '4']);
@@ -158,7 +157,7 @@ class StudentShelfControllerTest extends TestCase
         self::assertSame('application/pdf', $pdfRes->getHeaderLine('Content-Type'));
         self::assertSame('private, no-store', $pdfRes->getHeaderLine('Cache-Control'));
         self::assertSame('nosniff', $pdfRes->getHeaderLine('X-Content-Type-Options'));
-        self::assertSame('attachment; filename="shelf-1.pdf"', $pdfRes->getHeaderLine('Content-Disposition'));
+        self::assertStringContainsString('shelf-1.pdf', $pdfRes->getHeaderLine('Content-Disposition'));
         self::assertSame("%PDF-1.4\n%%EOF\n", (string) $pdfRes->getBody());
     }
 

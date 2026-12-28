@@ -18,10 +18,39 @@ use Psr\Http\Message\ServerRequestInterface as Request;
 final class StudentAnswerSheetController
 {
     private ?PDO $db;
+    private ?string $appliedSelectCache = null;
 
     public function __construct(?PDO $db = null)
     {
         $this->db = $db;
+    }
+
+    private function appliedAtSelectSql(): string
+    {
+        if ($this->appliedSelectCache !== null) {
+            return $this->appliedSelectCache;
+        }
+        try {
+            $driver = strtolower((string) $this->db()->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $cols = $this->db()->query('PRAGMA table_info(exam_answer_sheets)')?->fetchAll(PDO::FETCH_ASSOC) ?? [];
+                $names = array_column($cols, 'name');
+                if (in_array('applied_at', $names, true)) {
+                    return $this->appliedSelectCache = 'eas.applied_at,';
+                }
+                if (in_array('updated_at', $names, true)) {
+                    return $this->appliedSelectCache = 'eas.updated_at AS applied_at,';
+                }
+                return $this->appliedSelectCache = 'es.created_at AS applied_at,';
+            }
+            $stmt = $this->db()->query("SHOW COLUMNS FROM exam_answer_sheets LIKE 'applied_at'");
+            if ($stmt && $stmt->fetch() !== false) {
+                return $this->appliedSelectCache = 'eas.applied_at,';
+            }
+            return $this->appliedSelectCache = 'eas.updated_at AS applied_at,';
+        } catch (\Throwable) {
+            return $this->appliedSelectCache = 'es.created_at AS applied_at,';
+        }
     }
 
     /**
@@ -45,8 +74,10 @@ final class StudentAnswerSheetController
     {
         try {
             $studentId = (int) StudentScope::studentId($request, null, true);
+            $appliedSelect = $this->appliedAtSelectSql();
             $stmt = $this->db()->prepare(
                 "SELECT es.id, es.exam_date, es.shelf_name_snapshot, es.created_at,
+                        {$appliedSelect}
                         COALESCE(ss.assigned_at, es.created_at) AS assigned_at
                  FROM exam_sessions es
                  INNER JOIN exam_answer_sheets eas
@@ -62,13 +93,14 @@ final class StudentAnswerSheetController
 
             $items = [];
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                $availableAt = $this->availableAt((string) ($row['assigned_at'] ?? $row['created_at'] ?? ''));
+                $appliedAt = $row['applied_at'] !== null ? (string) $row['applied_at'] : null;
                 $items[] = [
                     'exam_session_id' => (int) $row['id'],
                     'exam_date' => (string) $row['exam_date'],
                     'shelf_name' => (string) $row['shelf_name_snapshot'],
-                    'available_at' => $availableAt->format('Y-m-d H:i:s'),
-                    'is_available' => new \DateTimeImmutable('now', new \DateTimeZone('Asia/Tehran')) >= $availableAt,
+                    'applied_at' => $appliedAt,
+                    'available_at' => $appliedAt ?? (string) ($row['created_at'] ?? ''),
+                    'is_available' => true,
                 ];
             }
 
@@ -117,12 +149,6 @@ final class StudentAnswerSheetController
                 throw new ApiException('پاسخ‌برگ نهایی برای این آزمون پیدا نشد.', 404, 'NOT_FOUND');
             }
 
-            $availableAt = $this->availableAt((string) ($sheet['assigned_at'] ?? $sheet['created_at'] ?? ''));
-            $now = new \DateTimeImmutable('now', new \DateTimeZone('Asia/Tehran'));
-            if ($now < $availableAt) {
-                throw new ApiException('گزارش پاسخ‌ها هنوز قابل مشاهده نیست.', 403, 'ANSWER_REPORT_NOT_VISIBLE_YET');
-            }
-
             $grading = $this->decodeJsonArray($sheet['grading_json'] ?? null);
             $perQuestion = is_array($grading['per_question'] ?? null) ? $grading['per_question'] : [];
             $questions = $this->loadQuestionContent($perQuestion);
@@ -162,6 +188,7 @@ final class StudentAnswerSheetController
                     'student_answer' => $studentChoice !== null ? ($choices[$studentChoice] ?? null) : null,
                     'correct_choice' => $correctChoice,
                     'correct_answer' => $correctChoice !== null ? ($choices[$correctChoice] ?? null) : null,
+                    'answer_html' => $unit['answer_html'],
                     'lesson' => isset($graded['lesson']) ? (string) $graded['lesson'] : null,
                     'chapter' => isset($graded['chapter']) ? (string) $graded['chapter'] : null,
                 ];
@@ -172,6 +199,7 @@ final class StudentAnswerSheetController
                 'exam_session_id' => $sessionId,
                 'exam_date' => (string) $sheet['exam_date'],
                 'shelf_name' => (string) $sheet['shelf_name_snapshot'],
+                'applied_at' => $sheet['applied_at'] !== null ? (string) $sheet['applied_at'] : null,
                 'status' => 'applied',
                 'counts' => $counts,
                 'questions' => $items,
@@ -186,10 +214,11 @@ final class StudentAnswerSheetController
 
     private function findFinalizedSheet(int $studentId, int $sessionId): ?array
     {
+        $appliedSelect = $this->appliedAtSelectSql();
         $stmt = $this->db()->prepare(
             "SELECT es.id, es.student_id, es.shelf_id, es.exam_date, es.shelf_name_snapshot,
                     es.created_at, COALESCE(ss.assigned_at, es.created_at) AS assigned_at,
-                    eas.grading_json, eas.answer_key_snapshot_json, eas.status
+                    eas.grading_json, eas.answer_key_snapshot_json, eas.status, {$appliedSelect} es.created_at AS fallback_ts
              FROM exam_sessions es
              INNER JOIN exam_answer_sheets eas
                 ON eas.exam_session_id = es.id
@@ -224,7 +253,7 @@ final class StudentAnswerSheetController
         $ids = array_keys($ids);
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $stmt = $this->db()->prepare(
-            "SELECT lernito_id, question_html, choices_json, sub_questions_json
+            "SELECT lernito_id, question_html, choices_json, sub_questions_json, answer_html, answer_key_json
              FROM lernito_questions WHERE lernito_id IN ({$placeholders})"
         );
         $stmt->execute($ids);
@@ -235,7 +264,7 @@ final class StudentAnswerSheetController
         return $map;
     }
 
-    /** @return ?array{parent_question_html: string, question_html: string, choices: array<int, mixed>} */
+    /** @return ?array{parent_question_html: string, question_html: string, choices: array<int, mixed>, answer_html: ?string} */
     private function resolveUnitContent(?array $question, ?int $subPartIndex): ?array
     {
         if (!is_array($question)) {
@@ -244,6 +273,7 @@ final class StudentAnswerSheetController
         $parentHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($question['question_html'] ?? ''));
         $choices = $this->decodeJsonArray($question['choices_json'] ?? null) ?? [];
         $questionHtml = $parentHtml;
+        $answerHtmlRaw = is_string($question['answer_html'] ?? null) ? trim((string) $question['answer_html']) : '';
 
         if ($subPartIndex !== null) {
             $parts = $this->decodeJsonArray($question['sub_questions_json'] ?? null) ?? [];
@@ -253,12 +283,28 @@ final class StudentAnswerSheetController
             }
             $questionHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($part['question'] ?? ''));
             $choices = is_array($part['choices'] ?? null) ? $part['choices'] : [];
+
+            $answerKeyData = $this->decodeJsonArray($question['answer_key_json'] ?? null) ?? [];
+            $subAnswers = is_array($answerKeyData['sub_questions'] ?? null) ? $answerKeyData['sub_questions'] : [];
+            $subAns = is_array($subAnswers[$subPartIndex] ?? null) ? $subAnswers[$subPartIndex] : [];
+            $subHtml = isset($subAns['answer_html']) && is_string($subAns['answer_html'])
+                ? trim($subAns['answer_html'])
+                : (isset($part['answer']) && is_string($part['answer']) ? trim($part['answer']) : '');
+            $answerHtmlRaw = $subHtml;
+        }
+
+        $answerHtml = $answerHtmlRaw !== ''
+            ? QuestionHtmlSanitizer::sanitizeHtml($answerHtmlRaw)
+            : null;
+        if ($answerHtml !== null && trim($answerHtml) === '') {
+            $answerHtml = null;
         }
 
         return [
             'parent_question_html' => $parentHtml,
             'question_html' => $questionHtml,
             'choices' => array_values(QuestionHtmlSanitizer::sanitizeChoices($choices) ?? []),
+            'answer_html' => $answerHtml,
         ];
     }
 

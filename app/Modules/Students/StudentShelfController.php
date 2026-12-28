@@ -8,6 +8,8 @@ use App\Core\ApiException;
 use App\Core\ResponseHelper;
 use App\Core\StudentScope;
 use App\Modules\Exams\ExamSessionRepository;
+use App\Modules\Lernito\LernitoGeneratedPdfRepository;
+use App\Modules\Lernito\LernitoNodePrintClient;
 use App\Modules\Lernito\LernitoPdfArtifactClient;
 use App\Modules\Lernito\LernitoShelfArtifactRepository;
 use App\Modules\Lernito\QuestionHtmlSanitizer;
@@ -25,15 +27,21 @@ final class StudentShelfController
     private ?ExamSessionRepository $sessionRepo;
     private ?LernitoShelfArtifactRepository $artifactRepo;
     private ?LernitoPdfArtifactClient $pdfClient;
+    private ?LernitoGeneratedPdfRepository $generatedRepo;
+    private ?LernitoNodePrintClient $nodeClient;
 
     public function __construct(
         ?ExamSessionRepository $sessionRepo = null,
         ?LernitoShelfArtifactRepository $artifactRepo = null,
-        ?LernitoPdfArtifactClient $pdfClient = null
+        ?LernitoPdfArtifactClient $pdfClient = null,
+        ?LernitoGeneratedPdfRepository $generatedRepo = null,
+        ?LernitoNodePrintClient $nodeClient = null
     ) {
         $this->sessionRepo = $sessionRepo;
         $this->artifactRepo = $artifactRepo;
         $this->pdfClient = $pdfClient;
+        $this->generatedRepo = $generatedRepo;
+        $this->nodeClient = $nodeClient;
     }
 
     /**
@@ -166,9 +174,24 @@ final class StudentShelfController
                 throw new ApiException('دانلود این شلف هنوز قابل دسترسی نیست.', 403, 'SHELF_NOT_VISIBLE_YET');
             }
 
+            $studentPdf = $this->generatedRepo()->findStudentQuestionPdf($shelfId, $studentId);
+            if ($studentPdf !== null && $studentPdf['artifact_id'] !== '') {
+                $file = $this->nodeClient()->downloadFile($studentPdf['artifact_id']);
+                $downloadName = $studentPdf['download_file_name'] !== ''
+                    ? $studentPdf['download_file_name']
+                    : ('shelf-' . $shelfId . '.pdf');
+                $response->getBody()->write($file['bytes']);
+                return $response
+                    ->withHeader('Content-Type', 'application/pdf')
+                    ->withHeader('Content-Length', (string) strlen($file['bytes']))
+                    ->withHeader('Content-Disposition', $this->buildContentDisposition($downloadName, 'shelf-' . $shelfId . '.pdf'))
+                    ->withHeader('X-Content-Type-Options', 'nosniff')
+                    ->withHeader('Cache-Control', 'private, no-store');
+            }
+
             $artifact = $this->artifactRepo()->findCurrentQuestionPdf($shelfId);
             if ($artifact === null) {
-                throw new ApiException('PDF فعلی این شلف هنوز توسط ادمین منتشر نشده است.', 404, 'SHELF_PDF_NOT_FOUND');
+                throw new ApiException('PDF فعلی این شلف هنوز منتشر نشده است.', 404, 'SHELF_PDF_NOT_FOUND');
             }
 
             $pdf = $this->pdfClient()->download($artifact['artifact_id']);
@@ -176,7 +199,7 @@ final class StudentShelfController
             return $response
                 ->withHeader('Content-Type', 'application/pdf')
                 ->withHeader('Content-Length', (string) strlen($pdf['bytes']))
-                ->withHeader('Content-Disposition', 'attachment; filename="shelf-' . $shelfId . '.pdf"')
+                ->withHeader('Content-Disposition', $this->buildContentDisposition('shelf-' . $shelfId . '.pdf', 'shelf-' . $shelfId . '.pdf'))
                 ->withHeader('X-Content-Type-Options', 'nosniff')
                 ->withHeader('Cache-Control', 'private, no-store');
         } catch (ApiException $e) {
@@ -202,6 +225,26 @@ final class StudentShelfController
         return $this->pdfClient ?? new LernitoPdfArtifactClient();
     }
 
+    private function generatedRepo(): LernitoGeneratedPdfRepository
+    {
+        return $this->generatedRepo ?? new LernitoGeneratedPdfRepository();
+    }
+
+    private function nodeClient(): LernitoNodePrintClient
+    {
+        return $this->nodeClient ?? new LernitoNodePrintClient();
+    }
+
+    private function buildContentDisposition(string $fileName, string $fallbackAscii): string
+    {
+        $clean = str_replace(["\r", "\n", '"'], '', basename($fileName !== '' ? $fileName : $fallbackAscii));
+        $ascii = trim((string) preg_replace('/[^\x20-\x7E]/', '_', $clean));
+        if ($ascii === '' || $ascii === '_.pdf') {
+            $ascii = $fallbackAscii;
+        }
+        return 'attachment; filename="' . $ascii . '"; filename*=UTF-8\'\'' . rawurlencode($clean);
+    }
+
     private function findAssignedShelf(int $studentId, int $shelfId): ?array
     {
         foreach ($this->sessionRepo()->listStudentShelves($studentId) as $shelf) {
@@ -213,36 +256,11 @@ final class StudentShelfController
     }
 
     /**
-     * Check if shelf content is visible based on assignment time and configured hour.
-     * Default visibility hour: 23:00 Asia/Tehran.
-     * Configurable via STUDENT_SHELF_VISIBILITY_HOUR env var (0-23).
+     * Shelves assigned to a student are immediately visible (questions & printed PDF).
      */
     private function isShelfVisible(array $shelf): bool
     {
-        $assignedAt = $shelf['assigned_at'] ?? null;
-        if (!$assignedAt) {
-            return false;
-        }
-
-        $visibilityHour = $this->getVisibilityHour();
-
-        // Parse assignment datetime and convert to Asia/Tehran
-        $dt = new \DateTime($assignedAt, new \DateTimeZone('UTC'));
-        $dt->setTimezone(new \DateTimeZone('Asia/Tehran'));
-
-        // Content becomes visible at the configured hour on the day AFTER assignment
-        // (i.e., first 23:00 after assignment)
-        $visibilityDate = clone $dt;
-        $visibilityDate->setTime($visibilityHour, 0, 0);
-
-        // If assignment was after the visibility hour, visibility is next day
-        if ($dt >= $visibilityDate) {
-            $visibilityDate->modify('+1 day');
-        }
-
-        $now = new \DateTime('now', new \DateTimeZone('Asia/Tehran'));
-
-        return $now >= $visibilityDate;
+        return !empty($shelf['assigned_at']);
     }
 
     private function getVisibilityHour(): int
@@ -315,19 +333,19 @@ final class StudentShelfController
         if ($assignedAt) {
             $dt = new \DateTime($assignedAt, new \DateTimeZone('UTC'));
             $dt->setTimezone(new \DateTimeZone('Asia/Tehran'));
-            $visibilityHour = $this->getVisibilityHour();
-            $visibilityDate = clone $dt;
-            $visibilityDate->setTime($visibilityHour, 0, 0);
-            if ($dt >= $visibilityDate) {
-                $visibilityDate->modify('+1 day');
-            }
-            $visibilityDate = $visibilityDate->format('Y-m-d H:i:s');
+            $visibilityDate = $dt->format('Y-m-d H:i:s');
         }
 
         $visible = $this->isShelfVisible($shelf);
+        $shelfId = (int) $shelf['shelf_id'];
+        $studentId = (int) ($shelf['student_id'] ?? 0);
+        $studentPdf = ($visible && $studentId > 0)
+            ? $this->generatedRepo()->findStudentQuestionPdf($shelfId, $studentId)
+            : null;
+        $hasPdf = $visible && ($studentPdf !== null || $this->artifactRepo()->hasCurrentQuestionPdf($shelfId));
         $effectiveCount = $shelf['effective_question_count'] !== null ? (int) $shelf['effective_question_count'] : null;
         return [
-            'shelf_id'                  => (int) $shelf['shelf_id'],
+            'shelf_id'                  => $shelfId,
             'lernito_id'                => (string) $shelf['lernito_id'],
             'name'                      => (string) $shelf['name'],
             'color'                     => $shelf['color'],
@@ -337,7 +355,8 @@ final class StudentShelfController
             'assigned_at'               => $assignedAt,
             'visibility_at'             => $visibilityDate,
             'is_visible'                => $visible,
-            'has_question_pdf'          => $visible && $this->artifactRepo()->hasCurrentQuestionPdf((int) $shelf['shelf_id']),
+            'has_question_pdf'          => $hasPdf,
+            'question_pdf_file_name'    => $studentPdf !== null ? $studentPdf['download_file_name'] : null,
             'last_synced_at'            => $shelf['last_synced_at'],
         ];
     }

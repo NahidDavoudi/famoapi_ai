@@ -23,7 +23,7 @@ final class StudentAnswerSheetControllerTest extends TestCase
         $this->db->exec('CREATE TABLE exam_sessions (id INTEGER PRIMARY KEY, student_id INTEGER, shelf_id INTEGER, exam_date TEXT, shelf_name_snapshot TEXT, created_at TEXT)');
         $this->db->exec('CREATE TABLE exam_answer_sheets (exam_session_id INTEGER, student_id INTEGER, status TEXT, grading_json TEXT, answer_key_snapshot_json TEXT)');
         $this->db->exec('CREATE TABLE student_shelves (student_id INTEGER, shelf_id INTEGER, assigned_at TEXT)');
-        $this->db->exec('CREATE TABLE lernito_questions (lernito_id TEXT PRIMARY KEY, question_html TEXT, choices_json TEXT, sub_questions_json TEXT)');
+        $this->db->exec('CREATE TABLE lernito_questions (lernito_id TEXT PRIMARY KEY, question_html TEXT, choices_json TEXT, sub_questions_json TEXT, answer_html TEXT NULL, answer_key_json TEXT NULL)');
 
         $this->db->exec("INSERT INTO exam_sessions VALUES (41, 10, 7, '2026-12-20', 'شلف زیست', '2026-12-20 10:00:00')");
         $this->db->exec("INSERT INTO student_shelves VALUES (10, 7, '2026-12-19 10:00:00')");
@@ -37,11 +37,12 @@ final class StudentAnswerSheetControllerTest extends TestCase
             ],
         ], JSON_UNESCAPED_UNICODE) . "', '{}')");
         for ($i = 1; $i <= 5; $i++) {
-            $stmt = $this->db->prepare('INSERT INTO lernito_questions VALUES (?, ?, ?, NULL)');
+            $stmt = $this->db->prepare('INSERT INTO lernito_questions VALUES (?, ?, ?, NULL, ?, NULL)');
             $stmt->execute([
                 sprintf('question_%04d', $i),
                 '<p>متن سوال ' . $i . '</p>',
                 json_encode(['گزینه صفر', 'گزینه یک', 'گزینه دو', 'گزینه سه'], JSON_UNESCAPED_UNICODE),
+                '<p>پاسخ تشریحی سوال ' . $i . '</p>',
             ]);
         }
 
@@ -60,6 +61,7 @@ final class StudentAnswerSheetControllerTest extends TestCase
         self::assertSame('wrong', $payload['data']['questions'][1]['outcome']);
         self::assertSame('گزینه دو', $payload['data']['questions'][1]['correct_answer']);
         self::assertSame('blank', $payload['data']['questions'][2]['outcome']);
+        self::assertSame('<p>پاسخ تشریحی سوال 1</p>', $payload['data']['questions'][0]['answer_html']);
         self::assertArrayNotHasKey('student_id', $payload['data']);
         self::assertArrayNotHasKey('answer_key_snapshot', $payload['data']);
     }
@@ -72,13 +74,15 @@ final class StudentAnswerSheetControllerTest extends TestCase
         self::assertSame('NOT_FOUND', $payload['error']['code']);
     }
 
-    public function testAnswerReportIsNotAvailableBeforeAssignmentVisibilityTime(): void
+    public function testAnswerReportIsImmediatelyAvailableOnceApplied(): void
     {
         $this->db->exec("UPDATE student_shelves SET assigned_at = '2027-01-01 10:00:00' WHERE student_id = 10 AND shelf_id = 7");
         $response = $this->controller->get($this->studentRequest(10), new Response(), ['id' => '41']);
-        self::assertSame(403, $response->getStatusCode());
-        $payload = json_decode((string) $response->getBody(), true);
-        self::assertSame('ANSWER_REPORT_NOT_VISIBLE_YET', $payload['error']['code']);
+        self::assertSame(200, $response->getStatusCode());
+        $listRes = $this->controller->list($this->studentRequest(10), new Response());
+        self::assertSame(200, $listRes->getStatusCode());
+        $listPayload = json_decode((string) $listRes->getBody(), true);
+        self::assertTrue($listPayload['data']['answer_sheets'][0]['is_available']);
     }
 
     public function testStudentAnswerSheetSanitizesMaliciousHtmlWhilePreservingTablesImagesAndFormulas(): void

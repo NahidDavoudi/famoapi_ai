@@ -27,6 +27,27 @@ class AnswerSheet
         return is_array($row) ? self::hydrate($row) : null;
     }
 
+    private static ?bool $hasAppliedAtCol = null;
+
+    private static function hasAppliedAtColumn(): bool
+    {
+        if (self::$hasAppliedAtCol !== null) {
+            return self::$hasAppliedAtCol;
+        }
+        try {
+            $db = Database::getConnection();
+            $driver = strtolower((string) $db->getAttribute(\PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $cols = $db->query('PRAGMA table_info(exam_answer_sheets)')?->fetchAll(\PDO::FETCH_ASSOC) ?? [];
+                return self::$hasAppliedAtCol = in_array('applied_at', array_column($cols, 'name'), true);
+            }
+            $stmt = $db->query("SHOW COLUMNS FROM exam_answer_sheets LIKE 'applied_at'");
+            return self::$hasAppliedAtCol = ($stmt && $stmt->fetch() !== false);
+        } catch (\Throwable) {
+            return self::$hasAppliedAtCol = false;
+        }
+    }
+
     /**
      * Insert or replace the sheet for a session (called inside an open transaction).
      *
@@ -39,14 +60,8 @@ class AnswerSheet
             'DELETE FROM exam_answer_sheets WHERE exam_session_id = :sid'
         )->execute([':sid' => $sessionId]);
 
-        $db->prepare(
-            'INSERT INTO exam_answer_sheets
-                (exam_session_id, student_id, raw_answers_json, answer_key_snapshot_json, grading_json,
-                 excluded_units_json, warnings_json, question_count, correct_count, wrong_count, blank_count, no_key_count, status)
-             VALUES
-                (:exam_session_id, :student_id, :raw_answers_json, :answer_key_snapshot_json, :grading_json,
-                 :excluded_units_json, :warnings_json, :question_count, :correct_count, :wrong_count, :blank_count, :no_key_count, :status)'
-        )->execute([
+        $status = (string) $data['status'];
+        $params = [
             ':exam_session_id'          => $sessionId,
             ':student_id'               => (int) $data['student_id'],
             ':raw_answers_json'         => json_encode($data['raw_answers'], JSON_UNESCAPED_UNICODE),
@@ -59,8 +74,33 @@ class AnswerSheet
             ':wrong_count'              => (int) $data['wrong_count'],
             ':blank_count'              => (int) $data['blank_count'],
             ':no_key_count'             => (int) $data['no_key_count'],
-            ':status'                   => (string) $data['status'],
-        ]);
+            ':status'                   => $status,
+        ];
+
+        if (self::hasAppliedAtColumn()) {
+            $appliedAt = $status === 'applied'
+                ? (isset($data['applied_at']) && is_string($data['applied_at']) ? $data['applied_at'] : gmdate('Y-m-d H:i:s'))
+                : null;
+            $params[':applied_at'] = $appliedAt;
+            $db->prepare(
+                'INSERT INTO exam_answer_sheets
+                    (exam_session_id, student_id, raw_answers_json, answer_key_snapshot_json, grading_json,
+                     excluded_units_json, warnings_json, question_count, correct_count, wrong_count, blank_count, no_key_count, status, applied_at)
+                 VALUES
+                    (:exam_session_id, :student_id, :raw_answers_json, :answer_key_snapshot_json, :grading_json,
+                     :excluded_units_json, :warnings_json, :question_count, :correct_count, :wrong_count, :blank_count, :no_key_count, :status, :applied_at)'
+            )->execute($params);
+            return;
+        }
+
+        $db->prepare(
+            'INSERT INTO exam_answer_sheets
+                (exam_session_id, student_id, raw_answers_json, answer_key_snapshot_json, grading_json,
+                 excluded_units_json, warnings_json, question_count, correct_count, wrong_count, blank_count, no_key_count, status)
+             VALUES
+                (:exam_session_id, :student_id, :raw_answers_json, :answer_key_snapshot_json, :grading_json,
+                 :excluded_units_json, :warnings_json, :question_count, :correct_count, :wrong_count, :blank_count, :no_key_count, :status)'
+        )->execute($params);
     }
 
     /**
