@@ -17,6 +17,7 @@ final class LernitoGeneratedPdfRepository
     private PDO $db;
     private ?bool $hasTableCache = null;
     private ?bool $hasDisplayNameColCache = null;
+    private ?bool $hasDownloadFileNameColCache = null;
 
     public function __construct(?PDO $db = null)
     {
@@ -44,6 +45,30 @@ final class LernitoGeneratedPdfRepository
             return $this->hasDisplayNameColCache = ($stmt && $stmt->fetch() !== false);
         } catch (Throwable) {
             return $this->hasDisplayNameColCache = false;
+        }
+    }
+
+    public function hasDownloadFileNameColumn(): bool
+    {
+        if ($this->hasDownloadFileNameColCache !== null) {
+            return $this->hasDownloadFileNameColCache;
+        }
+        try {
+            $driver = strtolower((string) $this->db->getAttribute(PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $stmt = $this->db->query('PRAGMA table_info(lernito_generated_pdfs)');
+                $cols = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                foreach ($cols as $c) {
+                    if (($c['name'] ?? '') === 'download_file_name') {
+                        return $this->hasDownloadFileNameColCache = true;
+                    }
+                }
+                return $this->hasDownloadFileNameColCache = false;
+            }
+            $stmt = $this->db->query("SHOW COLUMNS FROM lernito_generated_pdfs LIKE 'download_file_name'");
+            return $this->hasDownloadFileNameColCache = ($stmt && $stmt->fetch() !== false);
+        } catch (Throwable) {
+            return $this->hasDownloadFileNameColCache = false;
         }
     }
 
@@ -97,19 +122,26 @@ final class LernitoGeneratedPdfRepository
             ? gmdate('Y-m-d H:i:s', strtotime((string) $row['generated_at']) ?: time())
             : gmdate('Y-m-d H:i:s');
 
+        $hasDownloadCol = $this->hasDownloadFileNameColumn();
+        $downloadName = isset($row['download_file_name']) && is_string($row['download_file_name']) && trim($row['download_file_name']) !== ''
+            ? trim($row['download_file_name'])
+            : null;
+
         $existing = $this->findByArtifactId($artifactId);
         if ($existing !== null) {
+            $dlSetSql = $hasDownloadCol ? 'download_file_name = COALESCE(:download_file_name, download_file_name),' : '';
             $stmt = $this->db->prepare(
-                'UPDATE lernito_generated_pdfs
+                "UPDATE lernito_generated_pdfs
                  SET published_to_students = :published,
                      linked_students_json = :linked_json,
                      display_title = COALESCE(:display_title, display_title),
+                     {$dlSetSql}
                      duration_label = COALESCE(:duration_label, duration_label),
                      exam_date_label = COALESCE(:exam_date_label, exam_date_label),
                      generated_at = :generated_at
-                 WHERE artifact_id = :artifact_id'
+                 WHERE artifact_id = :artifact_id"
             );
-            $stmt->execute([
+            $params = [
                 ':published'       => !empty($row['published_to_students']) ? 1 : 0,
                 ':linked_json'     => $linkedJson ?? ($existing['linked_students_json'] ?? null),
                 ':display_title'   => $row['display_title'] ?? null,
@@ -117,23 +149,29 @@ final class LernitoGeneratedPdfRepository
                 ':exam_date_label' => $row['exam_date_label'] ?? null,
                 ':generated_at'    => $generatedAt,
                 ':artifact_id'     => $artifactId,
-            ]);
+            ];
+            if ($hasDownloadCol) {
+                $params[':download_file_name'] = $downloadName;
+            }
+            $stmt->execute($params);
             return;
         }
 
+        $dlColSql = $hasDownloadCol ? 'download_file_name,' : '';
+        $dlValSql = $hasDownloadCol ? ':download_file_name,' : '';
         $stmt = $this->db->prepare(
-            'INSERT INTO lernito_generated_pdfs
+            "INSERT INTO lernito_generated_pdfs
                 (artifact_id, shelf_id, kind, student_id, student_name, display_title,
-                 file_name, size_bytes, sha256, records_hash, cache_key,
+                 file_name, {$dlColSql} size_bytes, sha256, records_hash, cache_key,
                  duration_label, exam_date_label, published_to_students,
                  linked_students_json, generated_by_user_id, generated_at)
              VALUES
                 (:artifact_id, :shelf_id, :kind, :student_id, :student_name, :display_title,
-                 :file_name, :size_bytes, :sha256, :records_hash, :cache_key,
+                 :file_name, {$dlValSql} :size_bytes, :sha256, :records_hash, :cache_key,
                  :duration_label, :exam_date_label, :published_to_students,
-                 :linked_students_json, :generated_by_user_id, :generated_at)'
+                 :linked_students_json, :generated_by_user_id, :generated_at)"
         );
-        $stmt->execute([
+        $params = [
             ':artifact_id'           => $artifactId,
             ':shelf_id'              => isset($row['shelf_id']) && $row['shelf_id'] ? (int) $row['shelf_id'] : null,
             ':kind'                  => (string) ($row['kind'] ?? 'question'),
@@ -151,7 +189,62 @@ final class LernitoGeneratedPdfRepository
             ':linked_students_json'  => $linkedJson,
             ':generated_by_user_id'  => isset($row['generated_by_user_id']) && $row['generated_by_user_id'] ? (int) $row['generated_by_user_id'] : null,
             ':generated_at'          => $generatedAt,
-        ]);
+        ];
+        if ($hasDownloadCol) {
+            $params[':download_file_name'] = $downloadName;
+        }
+        $stmt->execute($params);
+    }
+
+    /**
+     * Find the latest personalized question PDF strictly owned by `$studentId` for `$shelfId`.
+     *
+     * @return array{artifact_id: string, file_name: string, download_file_name: string, records_hash: ?string, generated_at: string}|null
+     */
+    public function findStudentQuestionPdf(int $shelfId, int $studentId, ?string $recordsHash = null): ?array
+    {
+        if (!$this->hasTable() || $shelfId <= 0 || $studentId <= 0) {
+            return null;
+        }
+        $dlSelect = $this->hasDownloadFileNameColumn() ? 'download_file_name' : 'NULL AS download_file_name';
+        $params = [
+            ':shelf_id'   => $shelfId,
+            ':student_id' => $studentId,
+        ];
+        $hashSql = '';
+        if ($recordsHash !== null && trim($recordsHash) !== '') {
+            $hashSql = 'AND (records_hash = :records_hash OR records_hash IS NULL OR records_hash = \'\')';
+            $params[':records_hash'] = trim($recordsHash);
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT artifact_id, file_name, {$dlSelect}, records_hash, generated_at
+             FROM lernito_generated_pdfs
+             WHERE shelf_id = :shelf_id
+               AND student_id = :student_id
+               AND kind = 'question'
+               AND published_to_students = 1
+               {$hashSql}
+             ORDER BY generated_at DESC, id DESC
+             LIMIT 1"
+        );
+        $stmt->execute($params);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            return null;
+        }
+        $fileName = (string) ($row['file_name'] ?? '');
+        $cleanName = isset($row['download_file_name']) && is_string($row['download_file_name']) && trim($row['download_file_name']) !== ''
+            ? trim($row['download_file_name'])
+            : $fileName;
+
+        return [
+            'artifact_id'        => (string) $row['artifact_id'],
+            'file_name'          => $fileName,
+            'download_file_name' => $cleanName,
+            'records_hash'       => isset($row['records_hash']) && $row['records_hash'] !== null ? (string) $row['records_hash'] : null,
+            'generated_at'       => (string) $row['generated_at'],
+        ];
     }
 
     /**
@@ -224,6 +317,9 @@ final class LernitoGeneratedPdfRepository
                 'student_name'          => $r['student_name'] !== null ? (string) $r['student_name'] : null,
                 'display_title'         => $r['display_title'] !== null ? (string) $r['display_title'] : null,
                 'file_name'             => (string) $r['file_name'],
+                'download_file_name'    => (isset($r['download_file_name']) && is_string($r['download_file_name']) && trim($r['download_file_name']) !== '')
+                    ? trim($r['download_file_name'])
+                    : (string) $r['file_name'],
                 'size_bytes'            => (int) ($r['size_bytes'] ?? 0),
                 'duration_label'        => $r['duration_label'] !== null ? (string) $r['duration_label'] : null,
                 'exam_date_label'       => $r['exam_date_label'] !== null ? (string) $r['exam_date_label'] : null,

@@ -168,8 +168,6 @@ final class LernitoShelfPrintService
                 $students
             );
 
-            $genericPublishedArtifactId = null;
-
             foreach ($types as $type) {
                 $docs = $type === 'answersheet' ? $bundle['answer_docs'] : $bundle['question_docs'];
                 $templateHash = (string) ($templateHashes[$type] ?? 'default');
@@ -219,20 +217,27 @@ final class LernitoShelfPrintService
                         ]);
 
                         $artifactId = (string) ($rendered['artifactId'] ?? '');
+                        $downloadFileName = (isset($rendered['downloadFileName']) && is_string($rendered['downloadFileName']) && trim($rendered['downloadFileName']) !== '')
+                            ? trim($rendered['downloadFileName'])
+                            : (string) ($rendered['fileName'] ?? '');
                         $published = false;
 
-                        // Strict rule: ONLY generic question PDFs (no student name) are ever published to student dashboards.
-                        if ($type === 'question' && $studentName === null && $publishToStudents && $artifactId !== '') {
-                            $this->artifactRepo->registerQuestionPdf(
-                                (string) $shelf['_id'],
-                                $artifactId,
-                                $shelfRecordsHash,
-                                $actorUserId,
-                                isset($rendered['generatedAt']) ? (string) $rendered['generatedAt'] : null,
-                                $shelfAccount
-                            );
-                            $published = true;
-                            $genericPublishedArtifactId = $artifactId;
+                        // Generic question PDFs are registered in the shared manifest (`lernito_shelf_artifacts`).
+                        // Personalized student question PDFs are strictly scoped to `student_id` via `lernito_generated_pdfs`.
+                        if ($type === 'question' && $publishToStudents && $artifactId !== '') {
+                            if ($studentName === null) {
+                                $this->artifactRepo->registerQuestionPdf(
+                                    (string) $shelf['_id'],
+                                    $artifactId,
+                                    $shelfRecordsHash,
+                                    $actorUserId,
+                                    isset($rendered['generatedAt']) ? (string) $rendered['generatedAt'] : null,
+                                    $shelfAccount
+                                );
+                                $published = true;
+                            } elseif ($studentId !== null && $studentId > 0) {
+                                $published = true;
+                            }
                         }
 
                         $this->generatedPdfRepo->upsert([
@@ -243,6 +248,7 @@ final class LernitoShelfPrintService
                             'student_name'          => $studentName,
                             'display_title'         => $effectiveTopic,
                             'file_name'             => (string) ($rendered['fileName'] ?? ''),
+                            'download_file_name'    => $downloadFileName,
                             'size_bytes'            => (int) ($rendered['sizeBytes'] ?? 0),
                             'sha256'                => $rendered['sha256'] ?? null,
                             'records_hash'          => $shelfRecordsHash,
@@ -267,7 +273,8 @@ final class LernitoShelfPrintService
                             'student_id'            => $studentId,
                             'student_name'          => $studentName,
                             'artifact_id'           => $artifactId,
-                            'file_name'             => (string) ($rendered['fileName'] ?? ''),
+                            'file_name'             => $downloadFileName,
+                            'download_file_name'    => $downloadFileName,
                             'size_bytes'            => (int) ($rendered['sizeBytes'] ?? 0),
                             'from_cache'            => !empty($rendered['fromCache']),
                             'published_to_students' => $published,
@@ -284,79 +291,6 @@ final class LernitoShelfPrintService
                             'student_name' => $studentName,
                             'error'        => $e->getMessage(),
                         ];
-                    }
-                }
-
-                // When printing per-student PDFs AND publishing to student dashboard is ON,
-                // ensure a separate generic question PDF exists & is published (never leaking one student's PDF to another).
-                if (
-                    $type === 'question' &&
-                    $nameMode === 'per_student' &&
-                    $publishToStudents &&
-                    $students !== [] &&
-                    $genericPublishedArtifactId === null
-                ) {
-                    try {
-                        $genericCacheKey = $this->computeCacheKey([
-                            'shelf_id'     => $shelfId,
-                            'account'      => $shelfAccount,
-                            'records_hash' => $shelfRecordsHash,
-                            'type'         => 'question',
-                            'student_name' => '',
-                            'duration'     => $durationOverride,
-                            'exam_date'    => $examDate,
-                            'topic'        => $effectiveTopic,
-                            'logo_hash'    => $logoHash,
-                            'template'     => (string) ($templateHashes['question'] ?? 'default'),
-                        ]);
-                        $genericRendered = $this->nodeClient->renderPdf([
-                            'shelf'       => $shelf,
-                            'account'     => $shelfAccount,
-                            'recordsHash' => $shelfRecordsHash,
-                            'docs'        => $bundle['question_docs'],
-                            'type'        => 'question',
-                            'options'     => [
-                                'duration'    => $durationOverride !== '' ? $durationOverride : null,
-                                'examDate'    => $examDate !== '' ? $examDate : null,
-                                'topic'       => $effectiveTopic,
-                                'studentName' => null,
-                            ],
-                            'cacheKey'    => $genericCacheKey,
-                            'force'       => false,
-                        ]);
-                        $genericId = (string) ($genericRendered['artifactId'] ?? '');
-                        if ($genericId !== '') {
-                            $this->artifactRepo->registerQuestionPdf(
-                                (string) $shelf['_id'],
-                                $genericId,
-                                $shelfRecordsHash,
-                                $actorUserId,
-                                isset($genericRendered['generatedAt']) ? (string) $genericRendered['generatedAt'] : null,
-                                $shelfAccount
-                            );
-                            $this->generatedPdfRepo->upsert([
-                                'artifact_id'           => $genericId,
-                                'shelf_id'              => $shelfId,
-                                'kind'                  => 'question',
-                                'student_id'            => null,
-                                'student_name'          => null,
-                                'display_title'         => $effectiveTopic,
-                                'file_name'             => (string) ($genericRendered['fileName'] ?? ''),
-                                'size_bytes'            => (int) ($genericRendered['sizeBytes'] ?? 0),
-                                'sha256'                => $genericRendered['sha256'] ?? null,
-                                'records_hash'          => $shelfRecordsHash,
-                                'cache_key'             => $genericCacheKey,
-                                'duration_label'        => $durationOverride !== '' ? $durationOverride : null,
-                                'exam_date_label'       => $examDate !== '' ? $examDate : null,
-                                'published_to_students' => true,
-                                'linked_students'       => $linkedStudentSummary,
-                                'generated_by_user_id'  => $actorUserId,
-                                'generated_at'          => $genericRendered['generatedAt'] ?? null,
-                            ]);
-                            $genericPublishedArtifactId = $genericId;
-                        }
-                    } catch (Throwable $e) {
-                        error_log('[LernitoShelfPrintService] generic publish failed for shelf ' . $shelfId . ': ' . $e->getMessage());
                     }
                 }
             }
