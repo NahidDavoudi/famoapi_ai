@@ -17,6 +17,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
      */
     private const OPTIONAL_BODY_ROUTE_PATTERNS = [
         '#^/api/v1/auth/logout$#',
+        '#^/api/v1/auth/impersonation/exit$#',
         '#^/api/v1/students/\d+/(create-account|reset-password|toggle-status)$#',
         '#^/api/v1/courses/\d+/enroll$#',
         '#^/api/v1/instructors/\d+/account(?:/reset-password)?$#',
@@ -25,6 +26,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
         '#^/api/v1/bot/outbox/claim$#',
         '#^/api/v1/bot/threads/(?:mark-)?read$#',
         '#^/api/v1/exams/share-links/\d+/revoke$#',
+        '#^/api/v1/student/notebook/quizzes/\d+/(?:mark-mastered|share-link)$#',
         '#^/api/v1/exam-sessions/\d+/recalculate$#',
         '#^/api/v1/tutoring/sessions/\d+/end$#',
         '#^/api/v1/daily-sessions$#',
@@ -32,6 +34,8 @@ class RequestValidationMiddleware implements MiddlewareInterface
         '#^/api/v1/daily-sessions/\d+/close$#',
         '#^/api/v1/exam-events/\d+/students/\d+/(start|finish)$#',
         '#^/api/v1/referrals/\d+/(cancel|start|end)$#',
+        '#^/api/v1/notifications/(?:\d+/read|read-all)$#',
+        '#^/api/v1/admin/lernito/shelves/\d+/content/refresh$#',
         '#^/api/v1/admin/lernito/sync$#',
     ];
 

@@ -14,6 +14,24 @@ use PDO;
 class DailySessionService
 {
     /**
+     * Read-only lookup for an existing daily session on a given Tehran date (default: today).
+     * Never creates a session as a side effect.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getCurrent(?string $sessionDate = null): ?array
+    {
+        $date = ($sessionDate !== null && trim($sessionDate) !== '') ? trim($sessionDate) : IranDay::today();
+        if (!IranDay::isValidDate($date)) {
+            throw new ApiException('تاریخ جلسه نامعتبر است (YYYY-MM-DD)', 422, 'VALIDATION_ERROR');
+        }
+
+        $db = Database::getConnection();
+        $existing = $this->findByDate($db, $date);
+        return $existing !== null ? $this->shapeSession($existing) : null;
+    }
+
+    /**
      * Idempotently open (or return) the daily session for today (or a specified Tehran date).
      * When creating a new session, snapshots students and classrooms from the active
      * weekday template (ISO-8601: Thu=4, Fri=5, etc.).

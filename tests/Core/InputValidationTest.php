@@ -155,6 +155,53 @@ class InputValidationTest extends TestCase
         $this->assertTrue($data['success']);
     }
 
+    public function testRequestValidationMiddlewareAllowsEmptyBodyOnNotebookQuizActionRoutes(): void
+    {
+        $token = Auth::generateToken([
+            'sub' => 10,
+            'username' => 'student10',
+            'role' => 'student',
+            'supporter_id' => null,
+            'student_id' => 10,
+        ]);
+
+        foreach (['share-link', 'mark-mastered'] as $action) {
+            $request = $this->jsonRequest('POST', "/api/v1/student/notebook/quizzes/123/{$action}", [], $token);
+            $response = $this->app->handle($request);
+            $data = $this->getResponseData($response);
+
+            $this->assertNotSame(
+                'بدنه درخواست الزامی است و نمی‌تواند خالی باشد',
+                $data['error']['message'] ?? null,
+                "Expected empty body to be allowed for notebook quiz {$action} route"
+            );
+            $this->assertNotSame(422, $response->getStatusCode(), "Unexpected 422 on notebook quiz {$action} route");
+        }
+    }
+
+    public function testRequestValidationMiddlewareAllowsEmptyBodyOnLifecycleActionRoutes(): void
+    {
+        $paths = [
+            '/api/v1/auth/impersonation/exit',
+            '/api/v1/notifications/42/read',
+            '/api/v1/notifications/read-all',
+            '/api/v1/admin/lernito/shelves/9/content/refresh',
+        ];
+
+        foreach ($paths as $path) {
+            $request = $this->createRequest('POST', $path);
+            $response = $this->app->handle($request);
+            $data = $this->getResponseData($response);
+
+            $this->assertNotSame(
+                'بدنه درخواست الزامی است و نمی‌تواند خالی باشد',
+                $data['error']['message'] ?? null,
+                "Expected empty body to be allowed for {$path}"
+            );
+            $this->assertNotSame(422, $response->getStatusCode(), "Unexpected 422 on {$path}");
+        }
+    }
+
     public function testAppointmentCreateValidatesMandatoryFieldsAndFormats(): void
     {
         $token = Auth::generateToken([

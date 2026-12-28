@@ -15,6 +15,36 @@ class DailySessionController
     {
     }
 
+    #[OA\Get(
+        path: '/api/v1/daily-sessions/current',
+        tags: ['DailySessions'],
+        summary: 'Fetch the existing daily session for a date without creating one',
+        operationId: 'dailySessionsCurrent',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'date', in: 'query', required: false, description: 'Tehran date (YYYY-MM-DD); defaults to today.', schema: new OA\Schema(type: 'string', format: 'date')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Existing session or null if not opened yet', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    public function current(Request $request, Response $response): Response
+    {
+        $query = $request->getQueryParams();
+        $sessionDate = isset($query['date']) && is_string($query['date']) ? $query['date'] : null;
+
+        try {
+            $session = $this->service->getCurrent($sessionDate);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $session);
+    }
+
     #[OA\Post(
         path: '/api/v1/daily-sessions',
         tags: ['DailySessions'],
