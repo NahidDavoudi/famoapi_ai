@@ -514,13 +514,14 @@ class DailySessionsAndReferralsTest extends TestCase
         $this->assertSame(0, (int) $deactivatedUser['is_active']);
     }
 
-    public function testCheckinQrAcceptsPrevious30SecondBucketAndRejectsOlder(): void
+    public function testCheckinQrAcceptsPrevious60SecondBucketAndRejectsOlder(): void
     {
         $service = new CheckinService();
-        $now = 1_800_000_035; // bucket = 60,000,001
-        $currentToken = $service->computeToken(42, intdiv($now, 30));
-        $prevToken = $service->computeToken(42, intdiv($now, 30) - 1);
-        $expiredToken = $service->computeToken(42, intdiv($now, 30) - 2);
+        $period = CheckinService::QR_PERIOD_SECONDS;
+        $now = 1_800_000_065; // bucket = 30,000,001
+        $currentToken = $service->computeToken(42, intdiv($now, $period));
+        $prevToken = $service->computeToken(42, intdiv($now, $period) - 1);
+        $expiredToken = $service->computeToken(42, intdiv($now, $period) - 2);
 
         $this->assertTrue($service->verifyToken(42, $currentToken, $now));
         $this->assertTrue($service->verifyToken(42, $prevToken, $now));

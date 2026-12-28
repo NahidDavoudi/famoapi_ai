@@ -13,11 +13,11 @@ use PDO;
 
 class CheckinService
 {
-    public const QR_PERIOD_SECONDS = 30;
+    public const QR_PERIOD_SECONDS = 60;
 
     /**
      * Generate a stateless rotating HMAC-SHA256 QR token for teacher check-in.
-     * Formula: HMAC-SHA256(key, daily_session_id . '|' . floor(time() / 30))
+     * Formula: HMAC-SHA256(key, daily_session_id . '|' . floor(time() / 60))
      *
      * @return array<string, mixed>
      */
@@ -46,7 +46,7 @@ class CheckinService
 
     /**
      * Teacher scans QR token and checks into the open daily session.
-     * Accepts current and previous 30-second bucket using constant-time hash_equals.
+     * Accepts current and previous 60-second bucket using constant-time hash_equals.
      *
      * @param array<string, mixed> $data
      * @return array{checkin: array<string, mixed>, created: bool}
