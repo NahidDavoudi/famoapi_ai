@@ -647,4 +647,135 @@ class DailySessionsAndReferralsTest extends TestCase
         );
         $this->assertJsonResponse($absentInClass, 409, null, 'CONFLICT');
     }
+
+    public function testListDailySessionsReturnsHistoryWithCountsAndFilters(): void
+    {
+        $internalUserId = $this->seedInternalManager('09987766020');
+        $teacher = $this->seedTeacherUser('HistoryTeacher', '09987766021');
+        $room = $this->seedClassroom($teacher['instructor_id'], 'HistoryRoom');
+        $studentA = $this->seedStudent(['field' => self::FIELD, 'name' => self::TAG . 'HistA']);
+        $studentB = $this->seedStudent(['field' => self::FIELD, 'name' => self::TAG . 'HistB']);
+
+        $tpl = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', '/api/v1/session-templates', $internalUserId, 'internal_manager', [
+                'name'        => self::TAG . 'TplHist',
+                'weekday'     => 4,
+                'is_active'   => 1,
+                'student_ids' => [$studentA, $studentB],
+                'classrooms'  => [['classroom_id' => $room, 'field' => self::FIELD, 'sort_order' => 1]],
+            ])),
+            201
+        )['data'];
+
+        $pastSession = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', '/api/v1/daily-sessions', $internalUserId, 'internal_manager', [
+                'session_date' => '2035-05-10',
+                'template_id'  => (int) $tpl['id'],
+            ])),
+            201
+        )['data'];
+        $pastId = (int) $pastSession['id'];
+
+        $newerSession = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', '/api/v1/daily-sessions', $internalUserId, 'internal_manager', [
+                'session_date' => '2035-05-11',
+                'template_id'  => (int) $tpl['id'],
+            ])),
+            201
+        )['data'];
+        $newerId = (int) $newerSession['id'];
+
+        // Mark studentA absent and studentB exam started on past session; create referral & complete it
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$pastId}/students/{$studentA}/absent", $internalUserId, 'internal_manager')),
+            200
+        );
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$pastId}/students/{$studentB}/exam/start", $internalUserId, 'internal_manager')),
+            200
+        );
+        $ref = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$pastId}/referrals", $internalUserId, 'internal_manager', [
+                'student_id'   => $studentB,
+                'classroom_id' => $room,
+            ])),
+            201
+        )['data'];
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/referrals/{$ref['id']}/start", $teacher['user_id'], 'teacher', [], [], $teacher['instructor_id'])),
+            200
+        );
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/referrals/{$ref['id']}/end", $teacher['user_id'], 'teacher', [], [], $teacher['instructor_id'])),
+            200
+        );
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$pastId}/checkins/manual", $internalUserId, 'internal_manager', [
+                'instructor_id' => $teacher['instructor_id'],
+                'reason'        => 'test history',
+            ])),
+            201
+        );
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('POST', "/api/v1/daily-sessions/{$pastId}/close", $internalUserId, 'internal_manager')),
+            200
+        );
+
+        // Date range returns newest first
+        $listBody = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('GET', '/api/v1/daily-sessions', $internalUserId, 'internal_manager', [], [
+                'from'     => '2035-05-10',
+                'to'       => '2035-05-11',
+                'per_page' => 10,
+            ])),
+            200
+        );
+        $this->assertSame([$newerId, $pastId], array_column($listBody['data'], 'id'));
+        $this->assertSame(2, $listBody['pagination']['total']);
+        $this->assertSame(1, $listBody['pagination']['total_pages']);
+
+        $pastSummary = $listBody['data'][1];
+        $this->assertSame(self::TAG . 'TplHist', $pastSummary['template_name']);
+        $this->assertSame('closed', $pastSummary['status']);
+        $this->assertSame(2, $pastSummary['student_count']);
+        $this->assertSame(1, $pastSummary['present_count']);
+        $this->assertSame(1, $pastSummary['absent_count']);
+        $this->assertSame(1, $pastSummary['exam_entered_count']);
+        $this->assertSame(1, $pastSummary['classroom_count']);
+        $this->assertSame(1, $pastSummary['referral_count']);
+        $this->assertSame(1, $pastSummary['completed_referral_count']);
+        $this->assertSame(0, $pastSummary['no_show_count']);
+        $this->assertSame(1, $pastSummary['teacher_checkin_count']);
+
+        // Status filter returns only closed sessions
+        $closedOnly = $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('GET', '/api/v1/daily-sessions', $internalUserId, 'internal_manager', [], [
+                'from'   => '2035-05-10',
+                'to'     => '2035-05-11',
+                'status' => 'closed',
+            ])),
+            200
+        );
+        $this->assertSame([$pastId], array_column($closedOnly['data'], 'id'));
+
+        // Validation rejects bad status / bad date
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('GET', '/api/v1/daily-sessions', $internalUserId, 'internal_manager', [], ['status' => 'invalid'])),
+            422,
+            null,
+            'VALIDATION_ERROR'
+        );
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('GET', '/api/v1/daily-sessions', $internalUserId, 'internal_manager', [], ['from' => '1405-01-01'])),
+            422,
+            null,
+            'VALIDATION_ERROR'
+        );
+
+        // Non-internal role is forbidden
+        $this->assertJsonResponse(
+            $this->handleRequest($this->roleRequest('GET', '/api/v1/daily-sessions', $teacher['user_id'], 'teacher', [], [], $teacher['instructor_id'])),
+            403
+        );
+    }
 }

@@ -16,6 +16,41 @@ class DailySessionController
     }
 
     #[OA\Get(
+        path: '/api/v1/daily-sessions',
+        tags: ['DailySessions'],
+        summary: 'List daily sessions (history) with aggregate summary counts',
+        operationId: 'dailySessionsList',
+        security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [
+            new OA\Parameter(name: 'page', in: 'query', required: false, schema: new OA\Schema(type: 'integer', minimum: 1, default: 1)),
+            new OA\Parameter(name: 'per_page', in: 'query', required: false, schema: new OA\Schema(type: 'integer', minimum: 1, maximum: 100, default: 20)),
+            new OA\Parameter(name: 'status', in: 'query', required: false, schema: new OA\Schema(type: 'string', enum: ['open', 'closed'])),
+            new OA\Parameter(name: 'from', in: 'query', required: false, description: 'Inclusive start date (YYYY-MM-DD).', schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'to', in: 'query', required: false, description: 'Inclusive end date (YYYY-MM-DD).', schema: new OA\Schema(type: 'string', format: 'date')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Paginated list of daily sessions', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    public function list(Request $request, Response $response): Response
+    {
+        $query = $request->getQueryParams();
+        $page = isset($query['page']) && is_numeric($query['page']) ? (int) $query['page'] : 1;
+        $perPage = isset($query['per_page']) && is_numeric($query['per_page']) ? (int) $query['per_page'] : 20;
+
+        try {
+            $result = $this->service->listSessions($page, $perPage, $query);
+        } catch (ApiException $e) {
+            return $this->error($response, $e);
+        }
+
+        return $this->json($response, 200, true, $result['items'], null, $result['pagination']);
+    }
+
+    #[OA\Get(
         path: '/api/v1/daily-sessions/current',
         tags: ['DailySessions'],
         summary: 'Fetch the existing daily session for a date without creating one',
@@ -472,12 +507,12 @@ class DailySessionController
         return $this->json($response, 200, true, $result);
     }
 
-    private function json(Response $response, int $status, bool $success, mixed $data, ?array $error = null): Response
+    private function json(Response $response, int $status, bool $success, mixed $data, ?array $error = null, ?array $pagination = null): Response
     {
         $response->getBody()->write(json_encode([
             'success'    => $success,
             'data'       => $data,
-            'pagination' => null,
+            'pagination' => $pagination,
             'error'      => $error,
         ], JSON_UNESCAPED_UNICODE));
 

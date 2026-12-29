@@ -14,6 +14,145 @@ use PDO;
 class DailySessionService
 {
     /**
+     * Paginated list of daily sessions (newest first) with aggregate summary counts.
+     *
+     * @param array<string, mixed> $filters
+     * @return array{items: array<int, array<string, mixed>>, pagination: array{page: int, per_page: int, total: int, total_pages: int}}
+     */
+    public function listSessions(int $page = 1, int $perPage = 20, array $filters = []): array
+    {
+        $page = max(1, $page);
+        $perPage = max(1, min(100, $perPage));
+        $offset = ($page - 1) * $perPage;
+
+        $where = ['1 = 1'];
+        $params = [];
+
+        if (isset($filters['status']) && is_string($filters['status']) && trim($filters['status']) !== '') {
+            $status = strtolower(trim($filters['status']));
+            if (!in_array($status, ['open', 'closed'], true)) {
+                throw new ApiException('وضعیت جلسه نامعتبر است (open یا closed)', 422, 'VALIDATION_ERROR');
+            }
+            $where[] = 'ds.status = :status';
+            $params['status'] = $status;
+        }
+
+        if (isset($filters['from']) && is_string($filters['from']) && trim($filters['from']) !== '') {
+            $from = trim($filters['from']);
+            if (!IranDay::isValidDate($from)) {
+                throw new ApiException('تاریخ شروع نامعتبر است (YYYY-MM-DD)', 422, 'VALIDATION_ERROR');
+            }
+            $where[] = 'ds.session_date >= :date_from';
+            $params['date_from'] = $from;
+        }
+
+        if (isset($filters['to']) && is_string($filters['to']) && trim($filters['to']) !== '') {
+            $to = trim($filters['to']);
+            if (!IranDay::isValidDate($to)) {
+                throw new ApiException('تاریخ پایان نامعتبر است (YYYY-MM-DD)', 422, 'VALIDATION_ERROR');
+            }
+            $where[] = 'ds.session_date <= :date_to';
+            $params['date_to'] = $to;
+        }
+
+        $whereSql = implode(' AND ', $where);
+        $db = Database::getConnection();
+
+        $countStmt = $db->prepare("SELECT COUNT(*) FROM daily_sessions ds WHERE {$whereSql}");
+        $countStmt->execute($params);
+        $total = (int) $countStmt->fetchColumn();
+        $totalPages = $total > 0 ? (int) ceil($total / $perPage) : 1;
+
+        $sql = "SELECT ds.id,
+                       ds.session_date,
+                       ds.template_id,
+                       st.name AS template_name,
+                       ds.status,
+                       ds.opened_by,
+                       ds.opened_at,
+                       ds.closed_by,
+                       ds.closed_at,
+                       (SELECT COUNT(*) FROM daily_session_students dss
+                         WHERE dss.daily_session_id = ds.id
+                           AND dss.removed_at IS NULL) AS student_count,
+                       (SELECT COUNT(*) FROM daily_session_students dss
+                         WHERE dss.daily_session_id = ds.id
+                           AND dss.removed_at IS NULL
+                           AND dss.attendance_status <> 'absent') AS present_count,
+                       (SELECT COUNT(*) FROM daily_session_students dss
+                         WHERE dss.daily_session_id = ds.id
+                           AND dss.removed_at IS NULL
+                           AND dss.attendance_status = 'absent') AS absent_count,
+                       (SELECT COUNT(*) FROM daily_session_students dss
+                         WHERE dss.daily_session_id = ds.id
+                           AND dss.removed_at IS NULL
+                           AND dss.exam_started_at IS NOT NULL) AS exam_entered_count,
+                       (SELECT COUNT(*) FROM daily_session_classrooms dsc
+                         WHERE dsc.daily_session_id = ds.id
+                           AND dsc.removed_at IS NULL) AS classroom_count,
+                       (SELECT COUNT(*) FROM remedial_referrals rr
+                         WHERE rr.daily_session_id = ds.id
+                           AND rr.status IN ('referred', 'in_progress', 'completed')) AS referral_count,
+                       (SELECT COUNT(*) FROM remedial_referrals rr
+                         WHERE rr.daily_session_id = ds.id
+                           AND rr.status = 'completed') AS completed_referral_count,
+                       (SELECT COUNT(*) FROM remedial_referrals rr
+                         WHERE rr.daily_session_id = ds.id
+                           AND rr.status = 'no_show') AS no_show_count,
+                       (SELECT COUNT(*) FROM teacher_checkins tc
+                         WHERE tc.daily_session_id = ds.id) AS teacher_checkin_count
+                  FROM daily_sessions ds
+                  LEFT JOIN session_templates st ON st.id = ds.template_id
+                 WHERE {$whereSql}
+                 ORDER BY ds.session_date DESC, ds.id DESC
+                 LIMIT :limit OFFSET :offset";
+
+        $stmt = $db->prepare($sql);
+        foreach ($params as $key => $val) {
+            $stmt->bindValue(':' . $key, $val);
+        }
+        $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+        $stmt->execute();
+
+        $items = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $items[] = [
+                'id'                       => (int) $row['id'],
+                'session_date'             => (string) $row['session_date'],
+                'template_id'              => $row['template_id'] !== null ? (int) $row['template_id'] : null,
+                'template_name'            => $row['template_name'] !== null && trim((string) $row['template_name']) !== ''
+                    ? (string) $row['template_name']
+                    : null,
+                'status'                   => (string) $row['status'],
+                'opened_by'                => $row['opened_by'] !== null ? (int) $row['opened_by'] : null,
+                'opened_at'                => $row['opened_at'],
+                'closed_by'                => $row['closed_by'] !== null ? (int) $row['closed_by'] : null,
+                'closed_at'                => $row['closed_at'],
+                'student_count'            => (int) ($row['student_count'] ?? 0),
+                'present_count'            => (int) ($row['present_count'] ?? 0),
+                'absent_count'             => (int) ($row['absent_count'] ?? 0),
+                'exam_entered_count'       => (int) ($row['exam_entered_count'] ?? 0),
+                'classroom_count'          => (int) ($row['classroom_count'] ?? 0),
+                'referral_count'           => (int) ($row['referral_count'] ?? 0),
+                'completed_referral_count' => (int) ($row['completed_referral_count'] ?? 0),
+                'no_show_count'            => (int) ($row['no_show_count'] ?? 0),
+                'teacher_checkin_count'    => (int) ($row['teacher_checkin_count'] ?? 0),
+            ];
+        }
+
+        return [
+            'items'      => $items,
+            'pagination' => [
+                'page'        => $page,
+                'per_page'    => $perPage,
+                'total'       => $total,
+                'total_pages' => $totalPages,
+            ],
+        ];
+    }
+
+    /**
      * Read-only lookup for an existing daily session on a given Tehran date (default: today).
      * Never creates a session as a side effect.
      *

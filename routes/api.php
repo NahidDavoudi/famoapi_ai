@@ -583,6 +583,7 @@ return function (App $app) {
     $app->delete('/api/v1/session-templates/{id:[0-9]+}', [$sessionTemplateController, 'delete'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
 
     // Daily Remedial Sessions, Referrals & Check-ins (internal_manager + admin)
+    $app->get('/api/v1/daily-sessions', [$dailySessionController, 'list'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/daily-sessions/current', [$dailySessionController, 'current'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/daily-sessions', [$dailySessionController, 'openOrGet'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/daily-sessions/{id:[0-9]+}/board', [$dailySessionController, 'board'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
