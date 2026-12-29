@@ -317,6 +317,27 @@ return function (App $app) {
     $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'createShareLink'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'revokeShareLink'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
 
+    // Online exams (Lernito interactive/answer-sheet + uploaded PDF with manual answer release)
+    $onlineExamController = new \App\Modules\OnlineExams\OnlineExamController();
+    $app->get('/api/v1/online-exams', [$onlineExamController, 'listAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/online-exams', [$onlineExamController, 'createAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/online-exams/{id:[0-9]+}', [$onlineExamController, 'getAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/online-exams/{id:[0-9]+}', [$onlineExamController, 'updateAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/online-exams/{id:[0-9]+}', [$onlineExamController, 'updateAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->patch('/api/v1/online-exams/{id:[0-9]+}/release', [$onlineExamController, 'toggleRelease'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/online-exams/{id:[0-9]+}/students', [$onlineExamController, 'assignStudents'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/online-exams/{id:[0-9]+}/students/{studentId:[0-9]+}', [$onlineExamController, 'removeStudent'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/online-exams/{id:[0-9]+}', [$onlineExamController, 'deleteAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/online-exams/{id:[0-9]+}/pdf/{kind:question|answer}', [$onlineExamController, 'downloadPdfAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+
+    $app->get('/api/v1/student/online-exams', [$onlineExamController, 'listStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/online-exams/{id:[0-9]+}', [$onlineExamController, 'getStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/online-exams/{id:[0-9]+}/start', [$onlineExamController, 'startStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/online-exams/{id:[0-9]+}/questions', [$onlineExamController, 'questionsStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/student/online-exams/{id:[0-9]+}/answers', [$onlineExamController, 'saveDraftStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/online-exams/{id:[0-9]+}/submit', [$onlineExamController, 'submitStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/online-exams/{id:[0-9]+}/pdf/{kind:question|answer}', [$onlineExamController, 'downloadPdfStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+
     // Courses (protected)
     $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/courses', [$courseController, 'create'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
