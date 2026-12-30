@@ -226,6 +226,26 @@ final class McpRbacTest extends TestCase
                 method TEXT DEFAULT 'qr',
                 reason TEXT
             );
+            CREATE TABLE instructors (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE teacher_question_marks (
+                id INTEGER PRIMARY KEY,
+                student_id INTEGER NOT NULL,
+                instructor_id INTEGER NOT NULL,
+                standard_lesson_snapshot TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE question_mark_tags (
+                id INTEGER PRIMARY KEY,
+                slug TEXT NOT NULL,
+                label TEXT NOT NULL
+            );
+            CREATE TABLE teacher_question_mark_tags (
+                mark_id INTEGER NOT NULL,
+                tag_id INTEGER NOT NULL
+            );
         ");
 
         $this->pdo->exec("
@@ -236,7 +256,10 @@ final class McpRbacTest extends TestCase
               (4, 'supporter', 1, 20),
               (5, 'supporter', 0, 10),
               (6, 'supporter', 1, 30),
-              (7, 'student', 1, 101);
+              (7, 'student', 1, 101),
+              (8, 'teacher', 1, 1),
+              (9, 'student', 1, 105),
+              (10, 'student', 1, NULL);
 
             INSERT INTO supporters (id, name, is_active) VALUES
               (10, 'پشتیبان اول', 1),
@@ -251,7 +274,8 @@ final class McpRbacTest extends TestCase
               (101, 'دانش‌آموز الف', 12, 'تجربی', 1, '10', '2026-10-01'),
               (102, 'دانش‌آموز ب', 11, 'ریاضی', 1, '10', '2026-10-02'),
               (103, 'دانش‌آموز ج', 12, 'تجربی', 1, '10', '2026-10-03'),
-              (104, 'دانش‌آموز د', 10, 'انسانی', 1, '20', '2026-10-04');
+              (104, 'دانش‌آموز د', 10, 'انسانی', 1, '20', '2026-10-04'),
+              (105, 'دانش‌آموز غیرفعال', 12, 'تجربی', 0, NULL, '2026-10-05');
 
             INSERT INTO student_supporter_assignments (id, student_id, supporter_id, is_active) VALUES
               (1, 101, 10, 1),
@@ -290,10 +314,10 @@ final class McpRbacTest extends TestCase
               (2, 801, 104, 'absent'),
               (3, 802, 104, 'present');
 
-            INSERT INTO remedial_referrals (id, daily_session_id, student_id, classroom_id, status) VALUES
-              (1, 801, 101, 1, 'completed'),
-              (2, 801, 104, 1, 'no_show'),
-              (3, 802, 104, 1, 'referred');
+            INSERT INTO remedial_referrals (id, daily_session_id, student_id, classroom_id, status, teacher_comment) VALUES
+              (1, 801, 101, 1, 'completed', 'مبحث دینامیک نیاز به تمرین بیشتر دارد 09121234567'),
+              (2, 801, 104, 1, 'no_show', 'غیبت'),
+              (3, 802, 104, 1, 'referred', 'ارجاع جدید');
 
             INSERT INTO daily_attendance (id, student_id, attendance_date, field, status) VALUES
               (1, 101, '2026-12-10', 'تجربی', 'present'),
@@ -316,6 +340,13 @@ final class McpRbacTest extends TestCase
 
             INSERT INTO teacher_checkins (id, daily_session_id, instructor_id, checked_in_at, method) VALUES
               (1, 801, 1, '2026-12-10 08:00:00', 'qr');
+
+            INSERT INTO instructors (id, name) VALUES (1, 'دبیر نمونه');
+            INSERT INTO question_mark_tags (id, slug, label) VALUES (1, 'carelessness', 'بی‌دقتی');
+            INSERT INTO teacher_question_marks (id, student_id, instructor_id, standard_lesson_snapshot, created_at) VALUES
+              (1, 101, 1, 'فیزیک', '2026-12-10 09:00:00'),
+              (2, 104, 1, 'ریاضی', '2026-12-10 09:00:00');
+            INSERT INTO teacher_question_mark_tags (mark_id, tag_id) VALUES (1, 1), (2, 1);
         ");
     }
 
@@ -368,14 +399,25 @@ final class McpRbacTest extends TestCase
         $supInactiveRow = McpActorContext::resolve($this->req('6', 'supporter'), $this->pdo);
         $this->assertSame([], $supInactiveRow->allowedStudentIds);
 
+        // Active student 7 -> linked to student 101 only
+        $st = McpActorContext::resolve($this->req('7', 'student'), $this->pdo);
+        $this->assertTrue($st->isStudent());
+        $this->assertSame(101, $st->studentId);
+        $this->assertSame([101], $st->allowedStudentIds);
+        $this->assertFalse($st->canAccessExamBuilder());
+        $this->assertFalse($st->canAccessStaffAnalytics());
+
         // Negative cases
         $this->assertForbidden(fn () => McpActorContext::resolve($this->req('abc', 'admin'), $this->pdo));
         $this->assertForbidden(fn () => McpActorContext::resolve($this->req('0', 'admin'), $this->pdo));
         $this->assertForbidden(fn () => McpActorContext::resolve($this->req('', 'admin'), $this->pdo));
         $this->assertForbidden(fn () => McpActorContext::resolve($this->req('999', 'admin'), $this->pdo));
         $this->assertForbidden(fn () => McpActorContext::resolve($this->req('5', 'supporter'), $this->pdo)); // inactive user
-        $this->assertForbidden(fn () => McpActorContext::resolve($this->req('7', 'student'), $this->pdo));   // student role
+        $this->assertForbidden(fn () => McpActorContext::resolve($this->req('8', 'teacher'), $this->pdo));   // teacher role
+        $this->assertForbidden(fn () => McpActorContext::resolve($this->req('9', 'student'), $this->pdo));   // inactive student row
+        $this->assertForbidden(fn () => McpActorContext::resolve($this->req('10', 'student'), $this->pdo));  // unlinked student user
         $this->assertForbidden(fn () => McpActorContext::resolve($this->req('3', 'admin'), $this->pdo));     // role spoofing header
+        $this->assertForbidden(fn () => McpActorContext::resolve($this->req('7', 'admin'), $this->pdo));     // student spoofing admin
     }
 
     public function testAdminHasFullAccessIncludingTuition(): void
@@ -498,5 +540,78 @@ final class McpRbacTest extends TestCase
         $this->assertForbidden(fn () => $svc->activityLogs(['from' => '2026-12-01', 'to' => '2026-12-20']));
         $this->assertForbidden(fn () => $svc->teacherAttendance(['from' => '2026-12-01', 'to' => '2026-12-20']));
         $this->assertForbidden(fn () => $svc->appointments(['from' => '2026-12-01', 'to' => '2026-12-20']));
+    }
+
+    public function testStudentStrictSelfOnlyIsolationAndDeniedEndpoints(): void
+    {
+        $svc = $this->serviceFor('7', 'student');
+
+        // adminStatus reflects students.is_active=0 as is_active=false for revocation
+        $this->assertTrue($svc->adminStatus(7)['is_active']);
+        $this->assertFalse($svc->adminStatus(9)['is_active']);
+        $this->assertFalse($svc->adminStatus(10)['is_active']);
+
+        // me() returns minimal self identity
+        $me = $svc->me();
+        $this->assertSame(7, $me['user_id']);
+        $this->assertSame('student', $me['role']);
+        $this->assertSame(101, $me['student_id']);
+        $this->assertSame('دانش‌آموز الف', $me['name']);
+
+        // Denied staff/academy/ops/financial endpoints
+        $this->assertForbidden(fn () => $svc->overview(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->listStudents([]));
+        $this->assertForbidden(fn () => $svc->examCohortAnalytics(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->dailySessions(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->referralEffectiveness(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->appointments(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->tuitionSummary(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->tuitionTerms([]));
+        $this->assertForbidden(fn () => $svc->smsStats(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->activityLogs(['from' => '2026-12-01', 'to' => '2026-12-20']));
+        $this->assertForbidden(fn () => $svc->teacherAttendance(['from' => '2026-12-01', 'to' => '2026-12-20']));
+
+        // Own profile succeeds with tuition=null; foreign profile -> 403
+        $p101 = $svc->studentProfile(101, ['from' => '2026-12-01', 'to' => '2026-12-20']);
+        $this->assertSame(101, $p101['student']['id']);
+        $this->assertNull($p101['tuition']);
+        $this->assertForbidden(fn () => $svc->studentProfile(102, ['from' => '2026-12-01', 'to' => '2026-12-20']));
+
+        // Exam results & attendance strictly self only; foreign student_id -> 403
+        $er = $svc->examResults(['from' => '2026-12-01', 'to' => '2026-12-20']);
+        $this->assertSame([101], array_column($er['data'], 'student_id'));
+        $this->assertForbidden(fn () => $svc->examResults(['student_id' => 104, 'from' => '2026-12-01', 'to' => '2026-12-20']));
+
+        $att = $svc->studentAttendance(['from' => '2026-12-01', 'to' => '2026-12-20']);
+        $this->assertSame([101], array_column($att['by_student'], 'student_id'));
+
+        // Online exams strictly self only
+        $oe = $svc->onlineExams(['from' => '2026-12-01', 'to' => '2026-12-20']);
+        $this->assertCount(1, $oe['data']);
+        $this->assertSame(701, $oe['data'][0]['id']);
+        $this->assertSame(1, $oe['data'][0]['assigned_count']);
+        $this->assertSame(60.0, $oe['data'][0]['avg_percentage']);
+        $oed = $svc->onlineExamDetail(701);
+        $this->assertSame([101], array_column($oed['participants'], 'student_id'));
+        $this->assertForbidden(fn () => $svc->onlineExamDetail(702));
+
+        // Referrals: own only WITH scrubbed teacher_comment (phone masked)
+        $refs = $svc->referrals(['from' => '2026-12-01', 'to' => '2026-12-20']);
+        $this->assertSame([101], array_column($refs['data'], 'student_id'));
+        $this->assertStringContainsString('دینامیک', (string) $refs['data'][0]['teacher_comment']);
+        $this->assertStringNotContainsString('09121234567', (string) $refs['data'][0]['teacher_comment']);
+
+        // Teacher marks: own tags & lessons allowed, by_instructor MUST be empty, instructor_id filter -> 403
+        $tm = $svc->teacherMarksAnalytics(['from' => '2026-12-01', 'to' => '2026-12-20']);
+        $this->assertSame(1, $tm['total_marks']);
+        $this->assertSame('carelessness', $tm['by_tag'][0]['slug']);
+        $this->assertSame('فیزیک', $tm['by_lesson'][0]['lesson']);
+        $this->assertSame([], $tm['by_instructor']);
+        $this->assertForbidden(fn () => $svc->teacherMarksAnalytics(['instructor_id' => 1, 'from' => '2026-12-01', 'to' => '2026-12-20']));
+
+        // Shelf difficulty profile: allowed for own session/shelf, 403 for foreign
+        $this->assertSame(501, $svc->shelfDifficultyProfile(['exam_session_id' => 501])['exam_session']['id']);
+        $this->assertForbidden(fn () => $svc->shelfDifficultyProfile(['exam_session_id' => 502]));
+        $this->assertForbidden(fn () => $svc->shelfDifficultyProfile(['shelf_id' => 60]));
     }
 }

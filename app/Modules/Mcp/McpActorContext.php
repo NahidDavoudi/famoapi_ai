@@ -9,12 +9,12 @@ use PDO;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
- * Resolved actor context for multi-role MCP requests (admin, internal_manager, supporter).
+ * Resolved actor context for multi-role MCP requests (admin, internal_manager, supporter, student).
  *
  * Trust boundary:
  * - Service-key middleware verifies that the request comes from `famo-mcp`.
  * - `X-Mcp-Actor-Id` identifies the end-user; `X-Mcp-Actor-Role` is only a consistency check.
- * - Role, active flag, and supporter student scope are ALWAYS re-loaded from the database
+ * - Role, active flag, and supporter/student scope are ALWAYS re-loaded from the database
  *   on every request; headers are never trusted blindly for authorization.
  * - When `X-Mcp-Actor-Id` header is absent (e.g. local stdio CLI or legacy unit tests),
  *   defaults to unrestricted service-admin context.
@@ -27,11 +27,13 @@ final class McpActorContext
     public const ROLE_ADMIN = 'admin';
     public const ROLE_INTERNAL_MANAGER = 'internal_manager';
     public const ROLE_SUPPORTER = 'supporter';
+    public const ROLE_STUDENT = 'student';
 
     public const ALLOWED_ROLES = [
         self::ROLE_ADMIN,
         self::ROLE_INTERNAL_MANAGER,
         self::ROLE_SUPPORTER,
+        self::ROLE_STUDENT,
     ];
 
     /**
@@ -42,6 +44,7 @@ final class McpActorContext
         public readonly string $role,
         public readonly ?int $supporterId = null,
         public readonly ?array $allowedStudentIds = null,
+        public readonly ?int $studentId = null,
     ) {
     }
 
@@ -92,6 +95,22 @@ final class McpActorContext
             throw new ApiException('نقش ارسالی با نقش ثبت‌شده کاربر همخوانی ندارد', 403, 'FORBIDDEN');
         }
 
+        if ($dbRole === self::ROLE_STUDENT) {
+            $linkedId = isset($user['linked_id']) && is_numeric($user['linked_id']) ? (int) $user['linked_id'] : 0;
+            if ($linkedId <= 0) {
+                throw new ApiException('حساب کاربری دانش‌آموز به پروندهٔ دانش‌آموز متصل نیست', 403, 'FORBIDDEN');
+            }
+            if (self::tableExists($db, 'students')) {
+                $stStmt = $db->prepare('SELECT is_active FROM students WHERE id = :id LIMIT 1');
+                $stStmt->execute(['id' => $linkedId]);
+                $stActive = $stStmt->fetchColumn();
+                if ($stActive === false || ((int) $stActive) !== 1) {
+                    throw new ApiException('پروندهٔ دانش‌آموز غیرفعال است', 403, 'FORBIDDEN');
+                }
+            }
+            return new self($userId, self::ROLE_STUDENT, null, [$linkedId], $linkedId);
+        }
+
         if ($dbRole !== self::ROLE_SUPPORTER) {
             return new self($userId, $dbRole, null, null);
         }
@@ -128,6 +147,11 @@ final class McpActorContext
         return $this->role === self::ROLE_SUPPORTER;
     }
 
+    public function isStudent(): bool
+    {
+        return $this->role === self::ROLE_STUDENT;
+    }
+
     public function canAccessAdminOps(): bool
     {
         return $this->role === self::ROLE_ADMIN;
@@ -136,6 +160,16 @@ final class McpActorContext
     public function canAccessAppointments(): bool
     {
         return in_array($this->role, [self::ROLE_ADMIN, self::ROLE_INTERNAL_MANAGER], true);
+    }
+
+    public function canAccessStaffAnalytics(): bool
+    {
+        return in_array($this->role, [self::ROLE_ADMIN, self::ROLE_INTERNAL_MANAGER, self::ROLE_SUPPORTER], true);
+    }
+
+    public function canAccessExamBuilder(): bool
+    {
+        return in_array($this->role, [self::ROLE_ADMIN, self::ROLE_INTERNAL_MANAGER, self::ROLE_SUPPORTER], true);
     }
 
     public function isStudentAllowed(int $studentId): bool
