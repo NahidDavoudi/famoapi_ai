@@ -95,9 +95,19 @@ final class McpAnalyticsServiceTest extends TestCase
                 details TEXT,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                role TEXT NOT NULL,
+                is_active INTEGER DEFAULT 1,
+                phone TEXT,
+                password_hash TEXT
+            );
         ");
 
         $this->pdo->exec("
+            INSERT INTO users (id, role, is_active, phone, password_hash)
+            VALUES (1, 'admin', 1, '09120000000', 'secret-hash'),
+                   (2, 'admin', 0, '09120000001', 'secret-hash-2');
             INSERT INTO students (id, name, grade, field, phone, national_id, chat_id, is_active, created_at)
             VALUES (1, 'سارا احمدی', 12, 'تجربی', '09121234567', '0011223344', 555, 1, '2026-10-01 08:00:00');
 
@@ -167,5 +177,14 @@ final class McpAnalyticsServiceTest extends TestCase
     {
         $this->expectException(ApiException::class);
         $this->service->examResults(['from' => '2025-01-01', 'to' => '2026-12-30']);
+    }
+
+    public function testAdminStatusReturnsMinimalActiveStateWithoutPii(): void
+    {
+        $active = $this->service->adminStatus(1);
+        $this->assertSame(['id' => 1, 'role' => 'admin', 'is_active' => true], $active);
+
+        $inactive = $this->service->adminStatus(2);
+        $this->assertSame(['id' => 2, 'role' => 'admin', 'is_active' => false], $inactive);
     }
 }

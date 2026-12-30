@@ -192,6 +192,34 @@ final class McpAnalyticsService
         ];
     }
 
+    /**
+     * Minimal account status check used by famo-mcp to immediately revoke OAuth
+     * tokens when an admin is deactivated or downgraded from role=admin.
+     *
+     * @return array{id: int, role: string, is_active: bool}
+     */
+    public function adminStatus(int $userId): array
+    {
+        if ($userId <= 0 || !$this->tableExists('users')) {
+            throw new ApiException('کاربر یافت نشد', 404, 'NOT_FOUND');
+        }
+
+        $stmt = $this->db()->prepare(
+            'SELECT id, role, is_active FROM users WHERE id = :id LIMIT 1'
+        );
+        $stmt->execute(['id' => $userId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            throw new ApiException('کاربر یافت نشد', 404, 'NOT_FOUND');
+        }
+
+        return [
+            'id'        => (int) $row['id'],
+            'role'      => strtolower(trim((string) ($row['role'] ?? ''))),
+            'is_active' => ((int) ($row['is_active'] ?? 0)) === 1,
+        ];
+    }
+
     // ---------------------------------------------------------------- Overview
 
     /**
