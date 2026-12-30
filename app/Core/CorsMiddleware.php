@@ -33,11 +33,6 @@ final class CorsMiddleware implements MiddlewareInterface
                 ->withHeader('Access-Control-Allow-Origin', $origin)
                 ->withHeader('Access-Control-Allow-Credentials', 'true')
                 ->withHeader('Vary', 'Origin');
-        } elseif ($origin === '') {
-            $configuredOrigins = AuthCookie::allowedOrigins();
-            if (in_array('*', $configuredOrigins, true)) {
-                $response = $response->withHeader('Access-Control-Allow-Origin', '*');
-            }
         }
 
         $allowedHeaders = self::DEFAULT_ALLOWED_HEADERS;

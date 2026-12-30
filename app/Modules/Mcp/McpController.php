@@ -50,6 +50,27 @@ final class McpController
     }
 
     #[OA\Get(
+        path: '/api/v1/mcp/admins/{id}/status',
+        tags: ['MCP'],
+        summary: 'Minimal active status check for an admin user (token revocation enforcement)',
+        operationId: 'mcpAdminStatus',
+        security: [['mcpServiceKey' => []]],
+        parameters: [
+            new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Admin account status', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function adminStatus(Request $request, Response $response, array $args): Response
+    {
+        return $this->ok($response, $this->service->adminStatus((int) $args['id']));
+    }
+
+    #[OA\Get(
         path: '/api/v1/mcp/overview',
         tags: ['MCP'],
         summary: 'Academy-wide educational and operational overview',

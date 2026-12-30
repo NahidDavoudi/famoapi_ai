@@ -7682,6 +7682,35 @@ paths:
       security:
         -
           mcpServiceKey: []
+  '/api/v1/mcp/admins/{id}/status':
+    get:
+      tags:
+        - MCP
+      summary: 'Minimal active status check for an admin user (token revocation enforcement)'
+      operationId: mcpAdminStatus
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Admin account status'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
   /api/v1/mcp/overview:
     get:
       tags:
