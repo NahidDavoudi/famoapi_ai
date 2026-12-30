@@ -44,6 +44,7 @@ final class SubjectRollupTest extends TestCase
         $this->applySqlMigration('018_exam_sessions.sql');
         $this->applySqlMigration('019_lernito_performance.sql');
         $this->applySqlMigration('021_exam_session_topics_merged_sources.sql');
+        $this->applySqlMigration('047_lernito_analytics_metadata.sql');
         $this->cleanupTestRows();
         RedisClient::reset();
 

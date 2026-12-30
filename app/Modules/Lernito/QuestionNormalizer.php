@@ -172,12 +172,7 @@ final class QuestionNormalizer
         $declaredCount = isset($doc['count']) && is_numeric($doc['count']) ? (int) $doc['count'] : 1;
         $partCount = $isMultipart ? count($rawSubQuestions) : max(1, $declaredCount);
 
-        $difficulty = null;
-        if (isset($doc['difficulty']) && is_numeric($doc['difficulty'])) {
-            $difficulty = max(0, min(255, (int) $doc['difficulty']));
-        } elseif ($isMultipart && isset($rawSubQuestions[0]['difficulty']) && is_numeric($rawSubQuestions[0]['difficulty'])) {
-            $difficulty = max(0, min(255, (int) $rawSubQuestions[0]['difficulty']));
-        }
+        $difficulty = self::extractDifficulty($doc['difficulty'] ?? null);
 
         $questionHtml = isset($doc['question']) && is_string($doc['question'])
             ? QuestionHtmlSanitizer::sanitizeHtml($doc['question'])
@@ -192,20 +187,31 @@ final class QuestionNormalizer
                 $subType = $subTypeRaw !== '' ? (self::truncate($subTypeRaw, 32) ?? 'unknown') : 'unknown';
                 $subTopics = isset($sub['topics']) && is_array($sub['topics']) ? array_values($sub['topics']) : [];
                 $selectedTopic = self::extractPrimaryTopic($subTopics);
+                $subDifficulty = self::extractDifficulty($sub['difficulty'] ?? null);
 
                 $parts[] = [
                     'part_index'     => $idx,
                     'part_type'      => $subType,
                     'is_descriptive' => self::isDescriptiveType($subType) ? 1 : 0,
+                    'difficulty'     => $subDifficulty,
                     'segment'        => $selectedTopic['segment'],
                     'grade'          => $selectedTopic['grade'],
                     'group_name'     => $selectedTopic['group'],
                     'lesson'         => $selectedTopic['lesson'],
                     'chapter'        => $selectedTopic['chapter'],
                     'subject'        => $selectedTopic['subject'],
+                    'subject1'       => $selectedTopic['subject1'],
+                    'subject2'       => $selectedTopic['subject2'],
+                    'branch_string'  => $selectedTopic['branch_string'],
                     'has_topic'      => $selectedTopic['has_topic'] ? 1 : 0,
                     'topics_json'    => $subTopics !== [] ? self::encodeJson($subTopics) : null,
                 ];
+            }
+
+            // Preserve a single parent fallback difficulty for legacy reads; analytics
+            // always prefers lernito_question_parts.difficulty for exact per-unit accuracy.
+            if ($difficulty === null) {
+                $difficulty = self::resolveMultipartFallbackDifficulty($parts);
             }
         } else {
             $singleTopics = $rawTopics ?? [];
@@ -215,12 +221,16 @@ final class QuestionNormalizer
                 'part_index'     => 0,
                 'part_type'      => $questionType,
                 'is_descriptive' => $isParentDescriptive ? 1 : 0,
+                'difficulty'     => $difficulty,
                 'segment'        => $selectedTopic['segment'],
                 'grade'          => $selectedTopic['grade'],
                 'group_name'     => $selectedTopic['group'],
                 'lesson'         => $selectedTopic['lesson'],
                 'chapter'        => $selectedTopic['chapter'],
                 'subject'        => $selectedTopic['subject'],
+                'subject1'       => $selectedTopic['subject1'],
+                'subject2'       => $selectedTopic['subject2'],
+                'branch_string'  => $selectedTopic['branch_string'],
                 'has_topic'      => $selectedTopic['has_topic'] ? 1 : 0,
                 'topics_json'    => $singleTopics !== [] ? self::encodeJson($singleTopics) : null,
             ];
@@ -232,18 +242,27 @@ final class QuestionNormalizer
             foreach ($parts as $part) {
                 if ((int) $part['has_topic'] === 1) {
                     $parentTopic = [
-                        'has_topic' => true,
-                        'segment'   => $part['segment'],
-                        'group'     => $part['group_name'],
-                        'grade'     => $part['grade'],
-                        'lesson'    => $part['lesson'],
-                        'chapter'   => $part['chapter'],
-                        'subject'   => $part['subject'],
+                        'has_topic'     => true,
+                        'segment'       => $part['segment'],
+                        'group'         => $part['group_name'],
+                        'grade'         => $part['grade'],
+                        'lesson'        => $part['lesson'],
+                        'chapter'       => $part['chapter'],
+                        'subject'       => $part['subject'],
+                        'subject1'      => $part['subject1'],
+                        'subject2'      => $part['subject2'],
+                        'branch_string' => $part['branch_string'],
                     ];
                     break;
                 }
             }
         }
+
+        $rawReferences = isset($doc['references']) && is_array($doc['references']) ? array_values($doc['references']) : [];
+        $primaryRef = self::extractPrimaryReference($rawReferences);
+        $qualityFlags = self::extractQualityFlags($doc['flags'] ?? null);
+        $numOfExpand = self::extractNumOfExpand($doc['numOfExpand'] ?? null);
+        $examScore = self::extractExamScore($doc['examScore'] ?? null);
 
         $version = isset($doc['version']) && is_numeric($doc['version'])
             ? max(0, (int) $doc['version'])
@@ -270,6 +289,13 @@ final class QuestionNormalizer
             'topics_json'        => $rawTopics !== null && $rawTopics !== [] ? self::encodeJson($rawTopics) : null,
             'references_json'    => isset($doc['references']) && is_array($doc['references']) ? self::encodeJson($doc['references']) : null,
             'flags_json'         => isset($doc['flags']) && is_array($doc['flags']) ? self::encodeJson($doc['flags']) : null,
+            'primary_ref_kind'   => $primaryRef['kind'],
+            'primary_ref_type'   => $primaryRef['type'],
+            'primary_ref_year'   => $primaryRef['year'],
+            'is_buggy'           => $qualityFlags['is_buggy'],
+            'has_bug_report'     => $qualityFlags['has_bug_report'],
+            'num_of_expand'      => $numOfExpand,
+            'exam_score'         => $examScore,
             'has_topic'          => $parentTopic['has_topic'] ? 1 : 0,
             'primary_segment'    => $parentTopic['segment'],
             'primary_group'      => $parentTopic['group'],
@@ -301,7 +327,10 @@ final class QuestionNormalizer
      *   grade: ?string,
      *   lesson: ?string,
      *   chapter: ?string,
-     *   subject: ?string
+     *   subject: ?string,
+     *   subject1: ?string,
+     *   subject2: ?string,
+     *   branch_string: ?string
      * }
      */
     public static function extractPrimaryTopic(array $topics): array
@@ -315,13 +344,16 @@ final class QuestionNormalizer
 
         if ($valid === []) {
             return [
-                'has_topic' => false,
-                'segment'   => null,
-                'group'     => null,
-                'grade'     => null,
-                'lesson'    => null,
-                'chapter'   => null,
-                'subject'   => null,
+                'has_topic'     => false,
+                'segment'       => null,
+                'group'         => null,
+                'grade'         => null,
+                'lesson'        => null,
+                'chapter'       => null,
+                'subject'       => null,
+                'subject1'      => null,
+                'subject2'      => null,
+                'branch_string' => null,
             ];
         }
 
@@ -342,18 +374,223 @@ final class QuestionNormalizer
         $lesson = self::nullableString($chosen['lesson'] ?? null, 128);
         $chapter = self::nullableString($chosen['chapter'] ?? null, 255);
         $subject = self::nullableString($chosen['subject0'] ?? $chosen['subject'] ?? null, 255);
+        $subject1 = self::nullableString($chosen['subject1'] ?? null, 255);
+        $subject2 = self::nullableString($chosen['subject2'] ?? null, 255);
+        $branchString = self::nullableString($chosen['branchString'] ?? $chosen['branch_string'] ?? null, 500);
 
         $hasTopic = ($lesson !== null || $chapter !== null || $subject !== null || $grade !== null || $group !== null || $segment !== null);
 
         return [
-            'has_topic' => $hasTopic,
-            'segment'   => $segment,
-            'group'     => $group,
-            'grade'     => $grade,
-            'lesson'    => $lesson,
-            'chapter'   => $chapter,
-            'subject'   => $subject,
+            'has_topic'     => $hasTopic,
+            'segment'       => $segment,
+            'group'         => $group,
+            'grade'         => $grade,
+            'lesson'        => $lesson,
+            'chapter'       => $chapter,
+            'subject'       => $subject,
+            'subject1'      => $subject1,
+            'subject2'      => $subject2,
+            'branch_string' => $branchString,
         ];
+    }
+
+    /**
+     * Extract a valid difficulty integer (0..255). Preserves 0 (easy)!
+     */
+    public static function extractDifficulty(mixed $raw): ?int
+    {
+        if (!is_int($raw) && !is_float($raw) && !(is_string($raw) && is_numeric(trim($raw)))) {
+            return null;
+        }
+        return max(0, min(255, (int) $raw));
+    }
+
+    /**
+     * Pick a deterministic primary reference from Lernito's `references` array.
+     * Prefers `kind === 'Exam'` entries, falling back to the first entry with `type`.
+     *
+     * @param array<int, mixed> $references
+     * @return array{kind: ?string, type: ?string, year: ?int}
+     */
+    public static function extractPrimaryReference(array $references): array
+    {
+        $valid = [];
+        foreach ($references as $item) {
+            if (is_array($item) && $item !== []) {
+                $valid[] = $item;
+            }
+        }
+        if ($valid === []) {
+            return ['kind' => null, 'type' => null, 'year' => null];
+        }
+
+        $chosen = null;
+        foreach ($valid as $ref) {
+            if (strcasecmp(trim((string) ($ref['kind'] ?? '')), 'Exam') === 0) {
+                $chosen = $ref;
+                break;
+            }
+        }
+        if ($chosen === null) {
+            foreach ($valid as $ref) {
+                if (trim((string) ($ref['type'] ?? '')) !== '') {
+                    $chosen = $ref;
+                    break;
+                }
+            }
+        }
+        if ($chosen === null) {
+            $chosen = $valid[0];
+        }
+
+        $year = null;
+        if (isset($chosen['year']) && is_numeric($chosen['year'])) {
+            $y = (int) $chosen['year'];
+            if ($y >= 1300 && $y <= 1500) {
+                $year = $y;
+            }
+        }
+
+        return [
+            'kind' => self::nullableString($chosen['kind'] ?? null, 32),
+            'type' => self::nullableString($chosen['type'] ?? null, 100),
+            'year' => $year,
+        ];
+    }
+
+    /**
+     * Extract normalized quality flags from Lernito's `flags` object.
+     *
+     * @return array{is_buggy: int, has_bug_report: int}
+     */
+    public static function extractQualityFlags(mixed $flags): array
+    {
+        if (!is_array($flags)) {
+            return ['is_buggy' => 0, 'has_bug_report' => 0];
+        }
+        return [
+            'is_buggy'       => !empty($flags['isBuggy']) ? 1 : 0,
+            'has_bug_report' => !empty($flags['hasBugReport']) ? 1 : 0,
+        ];
+    }
+
+    public static function extractNumOfExpand(mixed $raw): ?int
+    {
+        if (!is_int($raw) && !is_float($raw) && !(is_string($raw) && is_numeric(trim($raw)))) {
+            return null;
+        }
+        $val = (int) $raw;
+        if ($val < 0) {
+            return null;
+        }
+        return min(4294967295, $val);
+    }
+
+    public static function extractExamScore(mixed $raw): ?float
+    {
+        if (!is_int($raw) && !is_float($raw) && !(is_string($raw) && is_numeric(trim($raw)))) {
+            return null;
+        }
+        $val = (float) $raw;
+        if (!is_finite($val) || $val < 0 || $val > 999.99) {
+            return null;
+        }
+        return round($val, 2);
+    }
+
+    /**
+     * Extract ONLY analytics metadata (migration 047 columns) from a raw Lernito JSON document.
+     * Used by the offline backfill script so HTML sanitization / choice processing is skipped.
+     *
+     * @param array<string, mixed> $doc
+     * @return array{
+     *   question: array{
+     *     difficulty: ?int,
+     *     primary_ref_kind: ?string,
+     *     primary_ref_type: ?string,
+     *     primary_ref_year: ?int,
+     *     is_buggy: int,
+     *     has_bug_report: int,
+     *     num_of_expand: ?int,
+     *     exam_score: ?float
+     *   },
+     *   parts: array<int, array{
+     *     part_index: int,
+     *     difficulty: ?int,
+     *     subject1: ?string,
+     *     subject2: ?string,
+     *     branch_string: ?string
+     *   }>
+     * }
+     */
+    public static function extractAnalyticsMetadata(array $doc): array
+    {
+        $rawSubQuestions = isset($doc['subQuestions']) && is_array($doc['subQuestions'])
+            ? array_values(array_filter($doc['subQuestions'], 'is_array'))
+            : [];
+        $isMultipart = count($rawSubQuestions) > 0;
+        $difficulty = self::extractDifficulty($doc['difficulty'] ?? null);
+        $rawTopics = isset($doc['topics']) && is_array($doc['topics']) ? array_values($doc['topics']) : [];
+
+        $parts = [];
+        if ($isMultipart) {
+            foreach ($rawSubQuestions as $idx => $sub) {
+                $subTopics = isset($sub['topics']) && is_array($sub['topics']) ? array_values($sub['topics']) : [];
+                $topic = self::extractPrimaryTopic($subTopics);
+                $parts[] = [
+                    'part_index'    => $idx,
+                    'difficulty'    => self::extractDifficulty($sub['difficulty'] ?? null),
+                    'subject1'      => $topic['subject1'],
+                    'subject2'      => $topic['subject2'],
+                    'branch_string' => $topic['branch_string'],
+                ];
+            }
+            if ($difficulty === null) {
+                $difficulty = self::resolveMultipartFallbackDifficulty($parts);
+            }
+        } else {
+            $topic = self::extractPrimaryTopic($rawTopics);
+            $parts[] = [
+                'part_index'    => 0,
+                'difficulty'    => $difficulty,
+                'subject1'      => $topic['subject1'],
+                'subject2'      => $topic['subject2'],
+                'branch_string' => $topic['branch_string'],
+            ];
+        }
+
+        $rawReferences = isset($doc['references']) && is_array($doc['references']) ? array_values($doc['references']) : [];
+        $primaryRef = self::extractPrimaryReference($rawReferences);
+        $qualityFlags = self::extractQualityFlags($doc['flags'] ?? null);
+
+        return [
+            'question' => [
+                'difficulty'       => $difficulty,
+                'primary_ref_kind' => $primaryRef['kind'],
+                'primary_ref_type' => $primaryRef['type'],
+                'primary_ref_year' => $primaryRef['year'],
+                'is_buggy'         => $qualityFlags['is_buggy'],
+                'has_bug_report'   => $qualityFlags['has_bug_report'],
+                'num_of_expand'    => self::extractNumOfExpand($doc['numOfExpand'] ?? null),
+                'exam_score'       => self::extractExamScore($doc['examScore'] ?? null),
+            ],
+            'parts' => $parts,
+        ];
+    }
+
+    /**
+     * Fallback parent difficulty for multipart questions lacking a parent-level difficulty.
+     *
+     * @param array<int, array<string, mixed>> $parts
+     */
+    private static function resolveMultipartFallbackDifficulty(array $parts): ?int
+    {
+        foreach ($parts as $part) {
+            if (array_key_exists('difficulty', $part) && $part['difficulty'] !== null) {
+                return (int) $part['difficulty'];
+            }
+        }
+        return null;
     }
 
     public static function isDescriptiveType(?string $type): bool

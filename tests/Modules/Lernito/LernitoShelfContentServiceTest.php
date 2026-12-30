@@ -324,7 +324,7 @@ final class LernitoShelfContentServiceTest extends TestCase
 
     private function applyMigrations(): void
     {
-        foreach (['017_question_bank.sql', '026_lernito_shelf_content.sql', '031_lernito_shelf_effective_count.sql', '034_lernito_shelf_content_atomic_fetch.sql'] as $file) {
+        foreach (['017_question_bank.sql', '026_lernito_shelf_content.sql', '031_lernito_shelf_effective_count.sql', '034_lernito_shelf_content_atomic_fetch.sql', '047_lernito_analytics_metadata.sql'] as $file) {
             $sql = file_get_contents(dirname(__DIR__, 3) . '/database/migrations/' . $file);
             if (!is_string($sql) || trim($sql) === '') {
                 continue;

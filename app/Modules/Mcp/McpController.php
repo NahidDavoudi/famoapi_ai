@@ -584,4 +584,85 @@ final class McpController
     {
         return $this->ok($response, $this->service->smsStats($request->getQueryParams()));
     }
+
+    #[OA\Get(
+        path: '/api/v1/mcp/exams/analytics/difficulty',
+        tags: ['MCP'],
+        summary: 'Question-level performance breakdown by Lernito difficulty tier and cross-tabs',
+        operationId: 'mcpExamDifficultyAnalytics',
+        security: [['mcpServiceKey' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'exam_session_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'grade', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'field', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'subject', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'ref_type', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'ref_group', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'exclude_bug_reported', in: 'query', required: false, schema: new OA\Schema(type: 'boolean')),
+            new OA\Parameter(name: 'from', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'to', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Difficulty analytics', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function examDifficultyAnalytics(Request $request, Response $response): Response
+    {
+        return $this->ok($response, $this->service->difficultyAnalytics($request->getQueryParams()));
+    }
+
+    #[OA\Get(
+        path: '/api/v1/mcp/exams/analytics/references',
+        tags: ['MCP'],
+        summary: 'Question-level performance breakdown by Lernito reference group, type, year, and popularity',
+        operationId: 'mcpExamReferenceAnalytics',
+        security: [['mcpServiceKey' => []]],
+        parameters: [
+            new OA\Parameter(name: 'student_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'exam_session_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'grade', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'field', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'subject', in: 'query', required: false, schema: new OA\Schema(type: 'string')),
+            new OA\Parameter(name: 'exclude_bug_reported', in: 'query', required: false, schema: new OA\Schema(type: 'boolean')),
+            new OA\Parameter(name: 'from', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+            new OA\Parameter(name: 'to', in: 'query', required: false, schema: new OA\Schema(type: 'string', format: 'date')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Reference analytics', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function examReferenceAnalytics(Request $request, Response $response): Response
+    {
+        return $this->ok($response, $this->service->referenceAnalytics($request->getQueryParams()));
+    }
+
+    #[OA\Get(
+        path: '/api/v1/mcp/exams/analytics/shelf-profile',
+        tags: ['MCP'],
+        summary: 'Difficulty & reference mix profile and difficulty-adjusted residual score for an exam session or shelf',
+        operationId: 'mcpExamShelfDifficultyProfile',
+        security: [['mcpServiceKey' => []]],
+        parameters: [
+            new OA\Parameter(name: 'exam_session_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+            new OA\Parameter(name: 'shelf_id', in: 'query', required: false, schema: new OA\Schema(type: 'integer')),
+        ],
+        responses: [
+            new OA\Response(response: 200, description: 'Shelf difficulty profile', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+            new OA\Response(response: 429, ref: '#/components/responses/TooManyRequests'),
+        ]
+    )]
+    public function examShelfDifficultyProfile(Request $request, Response $response): Response
+    {
+        return $this->ok($response, $this->service->shelfDifficultyProfile($request->getQueryParams()));
+    }
 }

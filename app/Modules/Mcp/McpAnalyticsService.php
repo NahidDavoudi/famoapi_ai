@@ -8,6 +8,7 @@ use App\Core\ApiException;
 use App\Core\Database;
 use App\Core\Pagination;
 use App\Modules\Bot\IranDay;
+use App\Modules\Exams\QuestionAnalyticsService;
 use App\Modules\Exams\StandardLessonCatalog;
 use App\Modules\Students\StudentService;
 use PDO;
@@ -534,6 +535,22 @@ final class McpAnalyticsService
             ];
         }
 
+        $difficultyProfile = null;
+        if ($this->tableExists('exam_answer_sheets') && $this->tableExists('exam_sessions') && $this->tableExists('lernito_questions')) {
+            $diffData = $this->difficultyAnalytics([
+                'student_id' => $studentId,
+                'from'       => $from,
+                'to'         => $to,
+            ]);
+            if (($diffData['quality_summary']['sheets_count'] ?? 0) > 0) {
+                $difficultyProfile = [
+                    'buckets'         => $diffData['buckets'],
+                    'diagnostic'      => $diffData['diagnostic'],
+                    'quality_summary' => $diffData['quality_summary'],
+                ];
+            }
+        }
+
         return [
             'student' => [
                 'id'                => (int) $student['id'],
@@ -549,11 +566,12 @@ final class McpAnalyticsService
                 'to'          => $to,
                 'to_jalali'   => $this->jalali($to),
             ],
-            'exam_trend' => $examTrend,
-            'notebook'   => $notebook,
-            'remedial'   => $remedial,
-            'attendance' => $attendance,
-            'tuition'    => $tuition,
+            'exam_trend'         => $examTrend,
+            'difficulty_profile' => $difficultyProfile,
+            'notebook'           => $notebook,
+            'remedial'           => $remedial,
+            'attendance'         => $attendance,
+            'tuition'            => $tuition,
         ];
     }
 
@@ -2522,5 +2540,34 @@ final class McpAnalyticsService
             'by_purpose'     => $byPurpose,
             'by_provider'    => $byProvider,
         ];
+    }
+
+    // ------------------------------------------- Lernito Question Analytics
+
+    /**
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function difficultyAnalytics(array $params = []): array
+    {
+        return (new QuestionAnalyticsService($this->db, $this->catalog))->difficultyBreakdown($params);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function referenceAnalytics(array $params = []): array
+    {
+        return (new QuestionAnalyticsService($this->db, $this->catalog))->referenceBreakdown($params);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function shelfDifficultyProfile(array $params = []): array
+    {
+        return (new QuestionAnalyticsService($this->db, $this->catalog))->shelfDifficultyProfile($params);
     }
 }

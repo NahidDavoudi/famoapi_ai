@@ -442,14 +442,16 @@ final class LernitoRepository
                     'INSERT INTO lernito_questions
                         (lernito_id, source_account, question_type, is_multipart, is_descriptive, part_count,
                          difficulty, question_html, choices_json, sub_questions_json, topics_json,
-                         references_json, flags_json, has_topic, primary_segment, primary_group,
-                         primary_grade, primary_lesson, primary_chapter, primary_subject,
+                         references_json, flags_json, primary_ref_kind, primary_ref_type, primary_ref_year,
+                         is_buggy, has_bug_report, num_of_expand, exam_score, has_topic, primary_segment,
+                         primary_group, primary_grade, primary_lesson, primary_chapter, primary_subject,
                          lernito_version, lernito_created_by, lernito_created_at, raw_json, last_synced_at)
                      VALUES
                         (:lernito_id, :source_account, :question_type, :is_multipart, :is_descriptive, :part_count,
                          :difficulty, :question_html, :choices_json, :sub_questions_json, :topics_json,
-                         :references_json, :flags_json, :has_topic, :primary_segment, :primary_group,
-                         :primary_grade, :primary_lesson, :primary_chapter, :primary_subject,
+                         :references_json, :flags_json, :primary_ref_kind, :primary_ref_type, :primary_ref_year,
+                         :is_buggy, :has_bug_report, :num_of_expand, :exam_score, :has_topic, :primary_segment,
+                         :primary_group, :primary_grade, :primary_lesson, :primary_chapter, :primary_subject,
                          :lernito_version, :lernito_created_by, :lernito_created_at, :raw_json, :last_synced_at)'
                 );
                 $insertStmt->execute([
@@ -466,6 +468,13 @@ final class LernitoRepository
                     ':topics_json'        => $questionRow['topics_json'],
                     ':references_json'    => $questionRow['references_json'],
                     ':flags_json'         => $questionRow['flags_json'],
+                    ':primary_ref_kind'   => $questionRow['primary_ref_kind'] ?? null,
+                    ':primary_ref_type'   => $questionRow['primary_ref_type'] ?? null,
+                    ':primary_ref_year'   => $questionRow['primary_ref_year'] ?? null,
+                    ':is_buggy'           => (int) ($questionRow['is_buggy'] ?? 0),
+                    ':has_bug_report'     => (int) ($questionRow['has_bug_report'] ?? 0),
+                    ':num_of_expand'      => $questionRow['num_of_expand'] ?? null,
+                    ':exam_score'         => $questionRow['exam_score'] ?? null,
                     ':has_topic'          => (int) $questionRow['has_topic'],
                     ':primary_segment'    => $questionRow['primary_segment'],
                     ':primary_group'      => $questionRow['primary_group'],
@@ -496,6 +505,13 @@ final class LernitoRepository
                          topics_json = :topics_json,
                          references_json = :references_json,
                          flags_json = :flags_json,
+                         primary_ref_kind = :primary_ref_kind,
+                         primary_ref_type = :primary_ref_type,
+                         primary_ref_year = :primary_ref_year,
+                         is_buggy = :is_buggy,
+                         has_bug_report = :has_bug_report,
+                         num_of_expand = :num_of_expand,
+                         exam_score = :exam_score,
                          has_topic = :has_topic,
                          primary_segment = :primary_segment,
                          primary_group = :primary_group,
@@ -523,6 +539,13 @@ final class LernitoRepository
                     ':topics_json'        => $questionRow['topics_json'],
                     ':references_json'    => $questionRow['references_json'],
                     ':flags_json'         => $questionRow['flags_json'],
+                    ':primary_ref_kind'   => $questionRow['primary_ref_kind'] ?? null,
+                    ':primary_ref_type'   => $questionRow['primary_ref_type'] ?? null,
+                    ':primary_ref_year'   => $questionRow['primary_ref_year'] ?? null,
+                    ':is_buggy'           => (int) ($questionRow['is_buggy'] ?? 0),
+                    ':has_bug_report'     => (int) ($questionRow['has_bug_report'] ?? 0),
+                    ':num_of_expand'      => $questionRow['num_of_expand'] ?? null,
+                    ':exam_score'         => $questionRow['exam_score'] ?? null,
                     ':has_topic'          => (int) $questionRow['has_topic'],
                     ':primary_segment'    => $questionRow['primary_segment'],
                     ':primary_group'      => $questionRow['primary_group'],
@@ -546,11 +569,13 @@ final class LernitoRepository
             if ($parts !== []) {
                 $insPart = $this->db->prepare(
                     'INSERT INTO lernito_question_parts
-                        (question_id, part_index, part_type, is_descriptive, segment, grade,
-                         group_name, lesson, chapter, subject, has_topic, topics_json)
+                        (question_id, part_index, part_type, is_descriptive, difficulty, segment, grade,
+                         group_name, lesson, chapter, subject, subject1, subject2, branch_string,
+                         has_topic, topics_json)
                      VALUES
-                        (:question_id, :part_index, :part_type, :is_descriptive, :segment, :grade,
-                         :group_name, :lesson, :chapter, :subject, :has_topic, :topics_json)'
+                        (:question_id, :part_index, :part_type, :is_descriptive, :difficulty, :segment, :grade,
+                         :group_name, :lesson, :chapter, :subject, :subject1, :subject2, :branch_string,
+                         :has_topic, :topics_json)'
                 );
                 foreach ($parts as $part) {
                     $insPart->execute([
@@ -558,12 +583,16 @@ final class LernitoRepository
                         ':part_index'     => (int) $part['part_index'],
                         ':part_type'      => $part['part_type'],
                         ':is_descriptive' => (int) $part['is_descriptive'],
+                        ':difficulty'     => $part['difficulty'] ?? null,
                         ':segment'        => $part['segment'],
                         ':grade'          => $part['grade'],
                         ':group_name'     => $part['group_name'],
                         ':lesson'         => $part['lesson'],
                         ':chapter'        => $part['chapter'],
                         ':subject'        => $part['subject'],
+                        ':subject1'       => $part['subject1'] ?? null,
+                        ':subject2'       => $part['subject2'] ?? null,
+                        ':branch_string'  => $part['branch_string'] ?? null,
                         ':has_topic'      => (int) $part['has_topic'],
                         ':topics_json'    => $part['topics_json'],
                     ]);
@@ -834,8 +863,9 @@ final class LernitoRepository
         $placeholders = implode(',', array_fill(0, count($clean), '?'));
         $stmt = $this->db->prepare(
             "SELECT q.lernito_id, q.is_multipart,
-                    p.part_index, p.part_type, p.is_descriptive,
-                    p.segment, p.grade, p.group_name, p.lesson, p.chapter, p.subject, p.has_topic,
+                    p.part_index, p.part_type, p.is_descriptive, p.difficulty,
+                    p.segment, p.grade, p.group_name, p.lesson, p.chapter,
+                    p.subject, p.subject1, p.subject2, p.branch_string, p.has_topic,
                     p.topics_json
              FROM lernito_questions q
              LEFT JOIN lernito_question_parts p ON p.question_id = q.id
@@ -858,12 +888,16 @@ final class LernitoRepository
                     'part_index'     => (int) $row['part_index'],
                     'part_type'      => (string) $row['part_type'],
                     'is_descriptive' => (int) $row['is_descriptive'],
+                    'difficulty'     => $row['difficulty'] !== null ? (int) $row['difficulty'] : null,
                     'segment'        => $row['segment'],
                     'grade'          => $row['grade'],
                     'group_name'     => $row['group_name'],
                     'lesson'         => $row['lesson'],
                     'chapter'        => $row['chapter'],
                     'subject'        => $row['subject'],
+                    'subject1'       => $row['subject1'] ?? null,
+                    'subject2'       => $row['subject2'] ?? null,
+                    'branch_string'  => $row['branch_string'] ?? null,
                     'has_topic'      => (int) $row['has_topic'],
                     'topics_json'    => $row['topics_json'],
                 ];
@@ -1318,7 +1352,9 @@ final class LernitoRepository
         $placeholders = implode(',', array_fill(0, count($clean), '?'));
         $stmt = $this->db->prepare(
             "SELECT id, lernito_id, source_account, question_type, is_multipart, is_descriptive,
-                    part_count, difficulty, question_html, choices_json, sub_questions_json,
+                    part_count, difficulty, primary_ref_kind, primary_ref_type, primary_ref_year,
+                    is_buggy, has_bug_report, num_of_expand, exam_score,
+                    question_html, choices_json, sub_questions_json,
                     topics_json, primary_lesson, primary_chapter, answer_key_json, answer_synced_at
              FROM lernito_questions
              WHERE lernito_id IN ({$placeholders})"

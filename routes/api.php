@@ -285,6 +285,14 @@ return function (App $app) {
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/week-detail', [$studentController, 'analyticsWeekDetail'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/subject-stats', [$studentController, 'analyticsSubjectStats'])->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/exam-trend', [$studentController, 'analyticsExamTrend'])->add($authRateLimit)->add($authMiddleware);
+
+    // Lernito-enriched question-level analytics (staff only: admin, supporter, teacher)
+    $questionAnalyticsController = new \App\Modules\Exams\QuestionAnalyticsController();
+    $app->get('/api/v1/exams/analytics/difficulty', [$questionAnalyticsController, 'difficulty'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exams/analytics/references', [$questionAnalyticsController, 'references'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exams/analytics/shelf-profile', [$questionAnalyticsController, 'shelfProfile'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/students/{id:[0-9]+}/analytics/difficulty', [$questionAnalyticsController, 'studentDifficulty'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/exam-sessions/{id:[0-9]+}/analytics', [$questionAnalyticsController, 'sessionAnalytics'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'update'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
@@ -707,6 +715,9 @@ return function (App $app) {
         $group->get('/exams/results', [$mcpController, 'examResults']);
         $group->get('/exams/analytics/subjects', [$mcpController, 'examSubjectAnalytics']);
         $group->get('/exams/analytics/cohorts', [$mcpController, 'examCohortAnalytics']);
+        $group->get('/exams/analytics/difficulty', [$mcpController, 'examDifficultyAnalytics']);
+        $group->get('/exams/analytics/references', [$mcpController, 'examReferenceAnalytics']);
+        $group->get('/exams/analytics/shelf-profile', [$mcpController, 'examShelfDifficultyProfile']);
         $group->get('/exam-sessions', [$mcpController, 'examSessions']);
         $group->get('/notebook/analytics', [$mcpController, 'notebookAnalytics']);
         $group->get('/online-exams', [$mcpController, 'onlineExams']);

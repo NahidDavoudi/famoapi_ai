@@ -36,6 +36,7 @@ final class LernitoSyncServiceTest extends TestCase
         parent::setUp();
 
         $this->applyMigration017();
+        $this->applyMigration047();
         $this->cleanupTestRows();
 
         RedisClient::reset();
@@ -288,6 +289,29 @@ final class LernitoSyncServiceTest extends TestCase
                 continue;
             }
             $this->db->exec($trimmed);
+        }
+    }
+
+    private function applyMigration047(): void
+    {
+        $sql = file_get_contents(dirname(__DIR__, 3) . '/database/migrations/047_lernito_analytics_metadata.sql');
+        if (!is_string($sql) || trim($sql) === '') {
+            return;
+        }
+        $sql = (string) preg_replace('/^\s*--.*$/m', '', $sql);
+        foreach (explode(';', $sql) as $statement) {
+            $trimmed = trim($statement);
+            if ($trimmed === '') {
+                continue;
+            }
+            try {
+                $this->db->exec($trimmed);
+            } catch (\PDOException $e) {
+                $code = (int) ($e->errorInfo[1] ?? 0);
+                if (!in_array($code, [1060, 1061, 1022, 1826], true)) {
+                    throw $e;
+                }
+            }
         }
     }
 
