@@ -700,7 +700,6 @@ return function (App $app) {
     $mcpController = new \App\Modules\Mcp\McpController();
     $app->group('/api/v1/mcp', function ($group) use ($mcpController) {
         $group->get('/health', [$mcpController, 'health']);
-        $group->get('/admins/{id:[0-9]+}/status', [$mcpController, 'adminStatus']);
         $group->get('/overview', [$mcpController, 'overview']);
         $group->get('/students', [$mcpController, 'listStudents']);
         $group->get('/students/{id:[0-9]+}/profile', [$mcpController, 'studentProfile']);
