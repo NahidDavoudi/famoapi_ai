@@ -115,7 +115,8 @@ final class AuthCookie
                 continue;
             }
             if ($allowed === '*') {
-                return !($scheme === 'http' && ($host === 'famoacademy.ir' || str_ends_with($host, '.famoacademy.ir')));
+                // Wildcard origins are explicitly disallowed to prevent CSRF/CORS bypass.
+                continue;
             }
             if ($allowed === $normalizedOrigin) {
                 return true;

@@ -57,11 +57,12 @@ final class OpenCorsOriginsTest extends TestCase
         self::assertFalse(AuthCookie::isOriginAllowed('null'));
     }
 
-    public function testWildcardCorsOriginsAllowsAnyValidHttpOrigin(): void
+    public function testWildcardCorsOriginsIsRejected(): void
     {
         $_ENV['CORS_ORIGINS'] = '*';
 
-        self::assertTrue(AuthCookie::isOriginAllowed('http://any-site.test'));
+        self::assertFalse(AuthCookie::isOriginAllowed('http://any-site.test'));
+        self::assertFalse(AuthCookie::isOriginAllowed('https://attacker.example'));
         self::assertFalse(AuthCookie::isOriginAllowed('null'));
     }
 }
