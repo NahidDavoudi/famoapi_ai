@@ -955,16 +955,19 @@ final class ExamBuilderService
                          is_active, lernito_created_at, last_synced_at, created_at, updated_at)
                      VALUES
                         (:lernito_id, :account, 'generated', :name, :display_name, :record_count, :records_hash,
-                         1, :now, :now, :now, :now)"
+                         1, :lernito_created_at, :last_synced_at, :created_at, :updated_at)"
                 );
                 $insShelf->execute([
-                    ':lernito_id'   => $generatedLernitoId,
-                    ':account'      => self::LOCAL_ACCOUNT,
-                    ':name'         => mb_substr($title, 0, 255, 'UTF-8'),
-                    ':display_name' => mb_substr($displayName, 0, 255, 'UTF-8'),
-                    ':record_count' => count($shelfRecords),
-                    ':records_hash' => $recordsHash,
-                    ':now'          => $now,
+                    ':lernito_id'         => $generatedLernitoId,
+                    ':account'            => self::LOCAL_ACCOUNT,
+                    ':name'               => mb_substr($title, 0, 255, 'UTF-8'),
+                    ':display_name'       => mb_substr($displayName, 0, 255, 'UTF-8'),
+                    ':record_count'       => count($shelfRecords),
+                    ':records_hash'       => $recordsHash,
+                    ':lernito_created_at' => $now,
+                    ':last_synced_at'     => $now,
+                    ':created_at'         => $now,
+                    ':updated_at'         => $now,
                 ]);
             } elseif ($hasOrigin) {
                 $insShelf = $db->prepare(
@@ -973,15 +976,18 @@ final class ExamBuilderService
                          is_active, lernito_created_at, last_synced_at, created_at, updated_at)
                      VALUES
                         (:lernito_id, :account, 'generated', :name, :record_count, :records_hash,
-                         1, :now, :now, :now, :now)"
+                         1, :lernito_created_at, :last_synced_at, :created_at, :updated_at)"
                 );
                 $insShelf->execute([
-                    ':lernito_id'   => $generatedLernitoId,
-                    ':account'      => self::LOCAL_ACCOUNT,
-                    ':name'         => mb_substr($title, 0, 255, 'UTF-8'),
-                    ':record_count' => count($shelfRecords),
-                    ':records_hash' => $recordsHash,
-                    ':now'          => $now,
+                    ':lernito_id'         => $generatedLernitoId,
+                    ':account'            => self::LOCAL_ACCOUNT,
+                    ':name'               => mb_substr($title, 0, 255, 'UTF-8'),
+                    ':record_count'       => count($shelfRecords),
+                    ':records_hash'       => $recordsHash,
+                    ':lernito_created_at' => $now,
+                    ':last_synced_at'     => $now,
+                    ':created_at'         => $now,
+                    ':updated_at'         => $now,
                 ]);
             } else {
                 $insShelf = $db->prepare(
@@ -990,15 +996,18 @@ final class ExamBuilderService
                          is_active, lernito_created_at, last_synced_at, created_at, updated_at)
                      VALUES
                         (:lernito_id, :account, :name, :record_count, :records_hash,
-                         1, :now, :now, :now, :now)'
+                         1, :lernito_created_at, :last_synced_at, :created_at, :updated_at)'
                 );
                 $insShelf->execute([
-                    ':lernito_id'   => $generatedLernitoId,
-                    ':account'      => self::LOCAL_ACCOUNT,
-                    ':name'         => mb_substr($title, 0, 255, 'UTF-8'),
-                    ':record_count' => count($shelfRecords),
-                    ':records_hash' => $recordsHash,
-                    ':now'          => $now,
+                    ':lernito_id'         => $generatedLernitoId,
+                    ':account'            => self::LOCAL_ACCOUNT,
+                    ':name'               => mb_substr($title, 0, 255, 'UTF-8'),
+                    ':record_count'       => count($shelfRecords),
+                    ':records_hash'       => $recordsHash,
+                    ':lernito_created_at' => $now,
+                    ':last_synced_at'     => $now,
+                    ':created_at'         => $now,
+                    ':updated_at'         => $now,
                 ]);
             }
             $shelfId = (int) $db->lastInsertId();
@@ -1007,32 +1016,43 @@ final class ExamBuilderService
                 'INSERT INTO lernito_shelf_questions
                     (shelf_id, question_lernito_id, position, doc_type, sub_parts_json, created_at, updated_at)
                  VALUES
-                    (:shelf_id, :qid, :pos, :doc_type, :sub_parts, :now, :now)'
+                    (:shelf_id, :qid, :pos, :doc_type, :sub_parts, :created_at, :updated_at)'
             );
             foreach ($shelfRecords as $rec) {
                 $insRec->execute([
-                    ':shelf_id'  => $shelfId,
-                    ':qid'       => $rec['question_lernito_id'],
-                    ':pos'       => (int) $rec['position'],
-                    ':doc_type'  => $rec['doc_type'],
-                    ':sub_parts' => $rec['sub_parts'] !== null ? $this->encodeJson($rec['sub_parts']) : null,
-                    ':now'       => $now,
+                    ':shelf_id'   => $shelfId,
+                    ':qid'        => $rec['question_lernito_id'],
+                    ':pos'        => (int) $rec['position'],
+                    ':doc_type'   => $rec['doc_type'],
+                    ':sub_parts'  => $rec['sub_parts'] !== null ? $this->encodeJson($rec['sub_parts']) : null,
+                    ':created_at' => $now,
+                    ':updated_at' => $now,
                 ]);
             }
 
             if ($this->tableExists('lernito_shelf_content')) {
                 $hasFetchedAt = $this->hasCol('lernito_shelf_content', 'fetched_at');
                 $hasEffCount = $this->hasCol('lernito_shelf_content', 'effective_question_count');
+                $unitCount = count($units);
                 $cols = ['shelf_id', 'records_hash', 'questions_ready_at', 'question_count', 'missing_question_count', 'created_at', 'updated_at'];
-                $vals = [':sid', ':hash', ':now', ':qcnt', '0', ':now', ':now'];
-                $exec = [':sid' => $shelfId, ':hash' => $recordsHash, ':now' => $now, ':qcnt' => count($units)];
+                $vals = [':sid', ':hash', ':questions_ready_at', ':qcnt', '0', ':created_at', ':updated_at'];
+                $exec = [
+                    ':sid'                => $shelfId,
+                    ':hash'               => $recordsHash,
+                    ':questions_ready_at' => $now,
+                    ':qcnt'               => $unitCount,
+                    ':created_at'         => $now,
+                    ':updated_at'         => $now,
+                ];
                 if ($hasFetchedAt) {
                     $cols[] = 'fetched_at';
-                    $vals[] = ':now';
+                    $vals[] = ':fetched_at';
+                    $exec[':fetched_at'] = $now;
                 }
                 if ($hasEffCount) {
                     $cols[] = 'effective_question_count';
-                    $vals[] = ':qcnt';
+                    $vals[] = ':eff_qcnt';
+                    $exec[':eff_qcnt'] = $unitCount;
                 }
                 $db->prepare(
                     'INSERT INTO lernito_shelf_content (' . implode(', ', $cols) . ') VALUES (' . implode(', ', $vals) . ')'
@@ -1044,12 +1064,14 @@ final class ExamBuilderService
                 $ignoreSql = $this->isSqlite() ? 'INSERT OR IGNORE' : 'INSERT IGNORE';
                 $db->prepare(
                     "{$ignoreSql} INTO student_shelves (student_id, shelf_id, assigned_by_user_id, assigned_at, created_at, updated_at)
-                     VALUES (:sid, :shelf_id, :actor, :now, :now, :now)"
+                     VALUES (:sid, :shelf_id, :actor, :assigned_at, :created_at, :updated_at)"
                 )->execute([
-                    ':sid'      => $studentId,
-                    ':shelf_id' => $shelfId,
-                    ':actor'    => $actorUserId,
-                    ':now'      => $now,
+                    ':sid'         => $studentId,
+                    ':shelf_id'    => $shelfId,
+                    ':actor'       => $actorUserId,
+                    ':assigned_at' => $now,
+                    ':created_at'  => $now,
+                    ':updated_at'  => $now,
                 ]);
             }
 
@@ -1062,16 +1084,17 @@ final class ExamBuilderService
                          total_questions, skipped_descriptive, missing_question_count, is_incomplete,
                          has_unclassified_topics, created_by_user_id, created_at, updated_at)
                      VALUES
-                        (:sid, :shelf_id, :exam_date, :name, :acc, :total, 0, 0, 0, 0, :actor, :now, :now)'
+                        (:sid, :shelf_id, :exam_date, :name, :acc, :total, 0, 0, 0, 0, :actor, :created_at, :updated_at)'
                 )->execute([
-                    ':sid'       => $studentId,
-                    ':shelf_id'  => $shelfId,
-                    ':exam_date' => $examDate,
-                    ':name'      => mb_substr($displayName, 0, 255, 'UTF-8'),
-                    ':acc'       => self::LOCAL_ACCOUNT,
-                    ':total'     => count($units),
-                    ':actor'     => $actorUserId,
-                    ':now'       => $now,
+                    ':sid'        => $studentId,
+                    ':shelf_id'   => $shelfId,
+                    ':exam_date'  => $examDate,
+                    ':name'       => mb_substr($displayName, 0, 255, 'UTF-8'),
+                    ':acc'        => self::LOCAL_ACCOUNT,
+                    ':total'      => count($units),
+                    ':actor'      => $actorUserId,
+                    ':created_at' => $now,
+                    ':updated_at' => $now,
                 ]);
                 $examSessionId = (int) $db->lastInsertId();
 
@@ -1106,16 +1129,17 @@ final class ExamBuilderService
                          duration_minutes, answers_released, created_by, created_at, updated_at)
                      VALUES
                         (:title, :exam_date, 'lernito_shelf', :mode, :shelf_id, :qcnt, 4,
-                         :duration, 0, :actor, :now, :now)"
+                         :duration, 0, :actor, :created_at, :updated_at)"
                 )->execute([
-                    ':title'     => mb_substr($title, 0, 180, 'UTF-8'),
-                    ':exam_date' => $examDate,
-                    ':mode'      => $mode,
-                    ':shelf_id'  => $shelfId,
-                    ':qcnt'      => count($units),
-                    ':duration'  => $this->intOrNull($options['duration_minutes'] ?? null),
-                    ':actor'     => $actorUserId,
-                    ':now'       => $now,
+                    ':title'      => mb_substr($title, 0, 180, 'UTF-8'),
+                    ':exam_date'  => $examDate,
+                    ':mode'       => $mode,
+                    ':shelf_id'   => $shelfId,
+                    ':qcnt'       => count($units),
+                    ':duration'   => $this->intOrNull($options['duration_minutes'] ?? null),
+                    ':actor'      => $actorUserId,
+                    ':created_at' => $now,
+                    ':updated_at' => $now,
                 ]);
                 $onlineExamId = (int) $db->lastInsertId();
 
@@ -1123,12 +1147,13 @@ final class ExamBuilderService
                     $db->prepare(
                         "INSERT INTO online_exam_assignments
                             (online_exam_id, student_id, status, exam_session_id, created_at, updated_at)
-                         VALUES (:oeid, :sid, 'assigned', :esid, :now, :now)"
+                         VALUES (:oeid, :sid, 'assigned', :esid, :created_at, :updated_at)"
                     )->execute([
-                        ':oeid' => $onlineExamId,
-                        ':sid'  => $studentId,
-                        ':esid' => $examSessionId,
-                        ':now'  => $now,
+                        ':oeid'       => $onlineExamId,
+                        ':sid'        => $studentId,
+                        ':esid'       => $examSessionId,
+                        ':created_at' => $now,
+                        ':updated_at' => $now,
                     ]);
                 }
             }
@@ -1301,12 +1326,14 @@ final class ExamBuilderService
 
         // Update lernito_shelf_content answer_key_count if materialized
         if ($row['shelf_id'] !== null && $this->tableExists('lernito_shelf_content')) {
+            $syncNow = IranDay::nowUtc();
             $db->prepare(
-                'UPDATE lernito_shelf_content SET answer_key_count = :cnt, answers_synced_at = :now, updated_at = :now WHERE shelf_id = :sid'
+                'UPDATE lernito_shelf_content SET answer_key_count = :cnt, answers_synced_at = :answers_synced_at, updated_at = :updated_at WHERE shelf_id = :sid'
             )->execute([
-                ':cnt' => count($haveKey),
-                ':now' => IranDay::nowUtc(),
-                ':sid' => (int) $row['shelf_id'],
+                ':cnt'               => count($haveKey),
+                ':answers_synced_at' => $syncNow,
+                ':updated_at'        => $syncNow,
+                ':sid'               => (int) $row['shelf_id'],
             ]);
         }
 

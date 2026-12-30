@@ -711,6 +711,30 @@ final class ExamBuilderServiceTest extends TestCase
                 VALUES (1, 0, 'q1');
         ");
     }
+
+    public function testNoDuplicateNamedPlaceholdersInPreparedStatements(): void
+    {
+        $file = dirname(__DIR__, 3) . '/app/Modules/ExamBuilder/ExamBuilderService.php';
+        $source = file_get_contents($file);
+        $this->assertIsString($source);
+
+        // Native MySQL prepared statements (ATTR_EMULATE_PREPARES=false) throw HY093
+        // whenever a named placeholder (e.g. :now, :qcnt) appears more than once in a query.
+        preg_match_all('/prepare\(\s*([\'"])(.*?)\1\s*\)/s', $source, $matches, PREG_SET_ORDER);
+        $this->assertNotEmpty($matches);
+
+        $duplicates = [];
+        foreach ($matches as $m) {
+            preg_match_all('/:([a-zA-Z_][a-zA-Z0-9_]*)/', $m[2], $params);
+            $counts = array_count_values($params[1]);
+            foreach ($counts as $name => $count) {
+                if ($count > 1) {
+                    $duplicates[] = sprintf(':%s (%dx) in %s', $name, $count, substr(preg_replace('/\s+/', ' ', trim($m[2])), 0, 80));
+                }
+            }
+        }
+        $this->assertSame([], $duplicates, "Duplicate PDO named placeholders found:\n" . implode("\n", $duplicates));
+    }
 }
 
 final class ExamBuilderFakeLernitoClient implements LernitoClientInterface
