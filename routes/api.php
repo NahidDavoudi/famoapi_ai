@@ -293,6 +293,21 @@ return function (App $app) {
     $app->get('/api/v1/exams/analytics/shelf-profile', [$questionAnalyticsController, 'shelfProfile'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{id:[0-9]+}/analytics/difficulty', [$questionAnalyticsController, 'studentDifficulty'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/exam-sessions/{id:[0-9]+}/analytics', [$questionAnalyticsController, 'sessionAnalytics'])->add($requireStaff)->add($authRateLimit)->add($authMiddleware);
+
+    // Exam Builder Engine (admin + internal_manager only)
+    $examBuilderController = new \App\Modules\ExamBuilder\ExamBuilderController();
+    $app->group('/api/v1/exam-builder', function ($group) use ($examBuilderController) {
+        $group->get('/facets', [$examBuilderController, 'facets']);
+        $group->post('/preview', [$examBuilderController, 'preview']);
+        $group->get('/exams', [$examBuilderController, 'listExams']);
+        $group->post('/exams', [$examBuilderController, 'createExam']);
+        $group->get('/exams/{id:[0-9]+}', [$examBuilderController, 'getExam']);
+        $group->post('/exams/{id:[0-9]+}/replace-question', [$examBuilderController, 'replaceQuestion']);
+        $group->post('/exams/{id:[0-9]+}/finalize', [$examBuilderController, 'finalize']);
+        $group->post('/exams/{id:[0-9]+}/sync-answers', [$examBuilderController, 'syncAnswers']);
+        $group->post('/exams/{id:[0-9]+}/pdf', [$examBuilderController, 'renderPdf']);
+        $group->delete('/exams/{id:[0-9]+}', [$examBuilderController, 'archiveExam']);
+    })->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->post('/api/v1/students/{studentId:[0-9]+}/parent-contacts', [$parentContactController, 'create'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
     $app->put('/api/v1/students/{studentId:[0-9]+}/parent-contacts/{id:[0-9]+}', [$parentContactController, 'update'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
@@ -718,6 +733,7 @@ return function (App $app) {
         $group->get('/exams/analytics/difficulty', [$mcpController, 'examDifficultyAnalytics']);
         $group->get('/exams/analytics/references', [$mcpController, 'examReferenceAnalytics']);
         $group->get('/exams/analytics/shelf-profile', [$mcpController, 'examShelfDifficultyProfile']);
+        $group->get('/exam-builder/facets', [$mcpController, 'examBuilderFacets']);
         $group->get('/exam-sessions', [$mcpController, 'examSessions']);
         $group->get('/notebook/analytics', [$mcpController, 'notebookAnalytics']);
         $group->get('/online-exams', [$mcpController, 'onlineExams']);
@@ -736,6 +752,14 @@ return function (App $app) {
     })
         ->add(\App\Core\RateLimitMiddleware::forMcpService())
         ->add(new \App\Modules\Mcp\McpServiceMiddleware());
+
+    // Narrow write-scoped MCP gateway for Exam Builder only (separate X-Mcp-Write-Key, POST only)
+    $app->group('/api/v1/mcp-write/exam-builder', function ($group) use ($mcpController) {
+        $group->post('/preview', [$mcpController, 'examBuilderPreview']);
+        $group->post('/exams', [$mcpController, 'examBuilderCreate']);
+    })
+        ->add(\App\Core\RateLimitMiddleware::forMcpService())
+        ->add(new \App\Modules\Mcp\McpWriteMiddleware());
 
     // Preflight OPTIONS catch-all
     $app->options('/{routes:.+}', function (Request $request, Response $response) {

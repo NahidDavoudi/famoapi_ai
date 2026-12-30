@@ -69,6 +69,24 @@ final class LernitoShelfContentService
         $account = (string) ($shelf['account'] ?? '');
         $recordsHash = $shelf['records_hash'] ?? null;
 
+        // Locally generated exam shelves never call Lernito upstream.
+        $isGeneratedShelf = (($shelf['origin'] ?? 'lernito') === 'generated') || $account === 'famo_local';
+        if ($isGeneratedShelf) {
+            if ($force) {
+                throw new ApiException(
+                    'این شلف توسط موتور ساخت آزمون تولید شده است و از لرنیتو قابل بازخوانی نیست.',
+                    422,
+                    'GENERATED_SHELF_NOT_REFRESHABLE'
+                );
+            }
+            $ids = $this->extractUniqueQuestionIds($records);
+            return $this->buildPayload($shelfId, $shelf, $records, $ids, [
+                'force'             => false,
+                'questions_fetched' => 0,
+                'answers_fetched'   => false,
+            ]);
+        }
+
         if ($lernitoId === '' || $account === '') {
             throw new ApiException('شناسه یا حساب لرنیتویی شلف موجود نیست', 422, 'SHELF_LERNITO_ID_MISSING');
         }

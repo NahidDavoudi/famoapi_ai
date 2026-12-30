@@ -665,4 +665,58 @@ final class McpController
     {
         return $this->ok($response, $this->service->shelfDifficultyProfile($request->getQueryParams()));
     }
+
+    #[OA\Get(
+        path: '/api/v1/mcp/exam-builder/facets',
+        tags: ['MCP'],
+        summary: 'Live question-bank facet search directly over lernito_question_parts (read-only)',
+        operationId: 'mcpExamBuilderFacets',
+        security: [['mcpServiceKey' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Facet items with live counts', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    public function examBuilderFacets(Request $request, Response $response): Response
+    {
+        return $this->ok($response, (new \App\Modules\ExamBuilder\ExamBuilderService())->listFacets($request->getQueryParams()));
+    }
+
+    #[OA\Post(
+        path: '/api/v1/mcp-write/exam-builder/preview',
+        tags: ['MCP'],
+        summary: 'Dry-run generated exam preview with shortage warnings (X-Mcp-Write-Key)',
+        operationId: 'mcpWriteExamBuilderPreview',
+        responses: [
+            new OA\Response(response: 200, description: 'Preview report', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    public function examBuilderPreview(Request $request, Response $response): Response
+    {
+        $body = (array) ($request->getParsedBody() ?? []);
+        return $this->ok($response, (new \App\Modules\ExamBuilder\ExamBuilderService())->preview($body));
+    }
+
+    #[OA\Post(
+        path: '/api/v1/mcp-write/exam-builder/exams',
+        tags: ['MCP'],
+        summary: 'Create and directly finalize a generated exam via MCP (X-Mcp-Write-Key)',
+        operationId: 'mcpWriteExamBuilderCreate',
+        responses: [
+            new OA\Response(response: 201, description: 'Finalized (or draft) generated exam', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
+        ]
+    )]
+    public function examBuilderCreate(Request $request, Response $response): Response
+    {
+        $body = (array) ($request->getParsedBody() ?? []);
+        // MCP defaults to direct finalize (approved design); caller can still pass finalize=false for draft.
+        $finalizeNow = !array_key_exists('finalize', $body) || filter_var($body['finalize'], FILTER_VALIDATE_BOOLEAN);
+        $exam = (new \App\Modules\ExamBuilder\ExamBuilderService())->createExam($body, null, 'mcp', $finalizeNow);
+        return ResponseHelper::json($response, McpPiiSanitizer::sanitize($exam), null, 201);
+    }
 }
