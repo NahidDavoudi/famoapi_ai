@@ -13,6 +13,7 @@ use App\Modules\Lernito\LernitoAnswerKeyStore;
 use App\Modules\Lernito\LernitoClient;
 use App\Modules\Lernito\LernitoClientInterface;
 use App\Modules\Lernito\LernitoNodePrintClient;
+use App\Modules\Lernito\QuestionHtmlSanitizer;
 use App\Modules\Lernito\QuestionNormalizer;
 use App\Modules\Lernito\ShelfDisplayNameHelper;
 use PDO;
@@ -771,7 +772,7 @@ final class ExamBuilderService
             'online_exam_id'   => $row['online_exam_id'] !== null ? (int) $row['online_exam_id'] : null,
             'blueprint'        => $this->decodeJsonArray($row['blueprint_json'] ?? null),
             'options'          => $this->decodeJsonArray($row['selection_options_json'] ?? null),
-            'selected_units'   => $this->decodeJsonArray($row['selected_units_json'] ?? null),
+            'selected_units'   => $this->enrichUnitsWithQuestions($this->decodeJsonArray($row['selected_units_json'] ?? null)),
             'warnings'         => $this->decodeJsonArray($row['warnings_json'] ?? null),
             'answer_sync'      => $this->decodeJsonArrayOrNull($row['answer_sync_json'] ?? null),
             'requested_count'  => (int) $row['requested_count'],
@@ -1877,6 +1878,128 @@ final class ExamBuilderService
     {
         $parts = array_filter([$row['lesson'] ?? null, $row['chapter'] ?? null, $row['subject0'] ?? null, $row['subject1'] ?? null]);
         return implode(' ← ', $parts);
+    }
+
+    /**
+     * Enrich stored exam units with sanitized question HTML, choices, and 0-based correct choice
+     * from `lernito_questions` for inline KaTeX preview rendering.
+     *
+     * @param array<int, array<string, mixed>> $units
+     * @return array<int, array<string, mixed>>
+     */
+    private function enrichUnitsWithQuestions(array $units): array
+    {
+        if ($units === [] || !$this->tableExists('lernito_questions')) {
+            return $units;
+        }
+
+        $ids = [];
+        foreach ($units as $u) {
+            if (!is_array($u)) {
+                continue;
+            }
+            $lid = trim((string) ($u['question_lernito_id'] ?? ''));
+            if ($lid !== '') {
+                $ids[$lid] = true;
+            }
+        }
+        if ($ids === []) {
+            return $units;
+        }
+
+        $cols = ['lernito_id'];
+        $hasQHtml = $this->hasCol('lernito_questions', 'question_html');
+        $hasChoices = $this->hasCol('lernito_questions', 'choices_json');
+        $hasSubQ = $this->hasCol('lernito_questions', 'sub_questions_json');
+        $hasAnswerKey = $this->hasCol('lernito_questions', 'answer_key_json');
+        $hasAnswerSyncedAt = $this->hasCol('lernito_questions', 'answer_synced_at');
+
+        if ($hasQHtml) {
+            $cols[] = 'question_html';
+        }
+        if ($hasChoices) {
+            $cols[] = 'choices_json';
+        }
+        if ($hasSubQ) {
+            $cols[] = 'sub_questions_json';
+        }
+        if ($hasAnswerKey) {
+            $cols[] = 'answer_key_json';
+        }
+        if ($hasAnswerSyncedAt) {
+            $cols[] = 'answer_synced_at';
+        }
+
+        $idList = array_keys($ids);
+        $ph = implode(',', array_fill(0, count($idList), '?'));
+        $stmt = $this->db()->prepare(
+            'SELECT ' . implode(', ', $cols) . " FROM lernito_questions WHERE lernito_id IN ({$ph})"
+        );
+        $stmt->execute($idList);
+
+        $byId = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $qRow) {
+            $byId[(string) $qRow['lernito_id']] = $qRow;
+        }
+
+        foreach ($units as &$u) {
+            if (!is_array($u)) {
+                continue;
+            }
+            $lid = trim((string) ($u['question_lernito_id'] ?? ''));
+            $qRow = $byId[$lid] ?? null;
+            if (!is_array($qRow)) {
+                $u['question_html'] = null;
+                $u['stem_html'] = null;
+                $u['choices'] = [];
+                $u['correct_choice'] = null;
+                continue;
+            }
+
+            $parentHtml = $hasQHtml ? QuestionHtmlSanitizer::sanitizeHtml((string) ($qRow['question_html'] ?? '')) : '';
+            $rawChoices = $hasChoices ? ($this->decodeJsonArrayOrNull($qRow['choices_json'] ?? null) ?? []) : [];
+            $answerKey = $hasAnswerKey ? ($this->decodeJsonArrayOrNull($qRow['answer_key_json'] ?? null) ?? []) : [];
+            $subPartIdx = isset($u['sub_part_index']) && $u['sub_part_index'] !== null ? (int) $u['sub_part_index'] : null;
+
+            $stemHtml = null;
+            $questionHtml = $parentHtml;
+            $choices = $rawChoices;
+            $correctChoice = null;
+
+            if ($subPartIdx !== null && $hasSubQ) {
+                $parts = $this->decodeJsonArrayOrNull($qRow['sub_questions_json'] ?? null) ?? [];
+                $part = $parts[$subPartIdx] ?? null;
+                if (is_array($part)) {
+                    $partHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($part['question'] ?? ''));
+                    if (trim($parentHtml) !== '' && trim($partHtml) !== '') {
+                        $stemHtml = $parentHtml;
+                    }
+                    $questionHtml = trim($partHtml) !== '' ? $partHtml : $parentHtml;
+                    $choices = is_array($part['choices'] ?? null) ? $part['choices'] : [];
+                }
+                $subAnswers = is_array($answerKey['sub_questions'] ?? null) ? $answerKey['sub_questions'] : [];
+                $subAns = is_array($subAnswers[$subPartIdx] ?? null) ? $subAnswers[$subPartIdx] : [];
+                if (isset($subAns['answer']) && is_numeric($subAns['answer'])) {
+                    $correctChoice = (int) $subAns['answer'];
+                }
+            } elseif (isset($answerKey['answer']) && is_numeric($answerKey['answer'])) {
+                $correctChoice = (int) $answerKey['answer'];
+            }
+
+            $sanitizedChoices = QuestionHtmlSanitizer::sanitizeChoices($choices);
+            $u['question_html'] = trim($questionHtml) !== '' ? $questionHtml : null;
+            $u['stem_html'] = $stemHtml;
+            $u['choices'] = is_array($sanitizedChoices) ? array_values($sanitizedChoices) : [];
+            $u['correct_choice'] = ($correctChoice !== null && $correctChoice >= 0 && $correctChoice < count($u['choices']))
+                ? $correctChoice
+                : null;
+            if ($hasAnswerSyncedAt && $qRow['answer_synced_at'] !== null) {
+                $u['has_answer_key'] = true;
+            }
+        }
+        unset($u);
+
+        return $units;
     }
 
     private function htmlSnippet(string $html): string
