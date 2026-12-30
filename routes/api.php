@@ -327,6 +327,16 @@ return function (App $app) {
     $app->get('/api/v1/student/answer-sheets', [$studentAnswerSheetController, 'list'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/student/answer-sheets/{id:[0-9]+}', [$studentAnswerSheetController, 'get'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
 
+    // Descriptive exam scores (simple manual paper-exam scores: subject, term, score/max_score)
+    $descriptiveExamController = new \App\Modules\DescriptiveExams\DescriptiveExamController();
+    $app->get('/api/v1/descriptive-exams', [$descriptiveExamController, 'list'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/descriptive-exams/subjects', [$descriptiveExamController, 'listSubjects'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/descriptive-exams', [$descriptiveExamController, 'create'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/descriptive-exams/bulk', [$descriptiveExamController, 'createBulk'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->map(['PUT', 'PATCH'], '/api/v1/descriptive-exams/{id:[0-9]+}', [$descriptiveExamController, 'update'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/descriptive-exams/{id:[0-9]+}', [$descriptiveExamController, 'delete'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/descriptive-exams', [$descriptiveExamController, 'listStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+
     // Student mistake notebook, PDF download, self-quiz, and share links
     $app->get('/api/v1/student/notebook/summary', [$studentNotebookController, 'summary'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/student/notebook', [$studentNotebookController, 'listItems'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
