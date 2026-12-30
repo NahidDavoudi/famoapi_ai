@@ -173,7 +173,7 @@ final class AnswerSheetSubjectGrouperTest extends TestCase
         self::assertCount(1, $rows);
         self::assertSame('ریاضی', $rows[0]['canonical_lesson']);
         self::assertSame('دوازدهم', $rows[0]['grade']);
-        self::assertSame('فصل دانش‌آموز', $rows[0]['chapter']);
+        self::assertSame('فصل دانش آموز', $rows[0]['chapter']);
     }
 
     public function testQuestionGradeWinsOverStudentGradeAndDisplayAddsGradeOnlyWhenNeeded(): void

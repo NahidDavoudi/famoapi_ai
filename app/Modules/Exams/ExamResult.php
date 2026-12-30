@@ -952,6 +952,21 @@ class ExamResult
         return (int) $stmt->fetchColumn();
     }
 
+    private static function hasResultSourceColumn(\PDO $db): bool
+    {
+        try {
+            $driver = strtolower((string) $db->getAttribute(\PDO::ATTR_DRIVER_NAME));
+            if ($driver === 'sqlite') {
+                $cols = $db->query('PRAGMA table_info(exam_results)')?->fetchAll(\PDO::FETCH_ASSOC) ?? [];
+                return in_array('result_source', array_column($cols, 'name'), true);
+            }
+            $stmt = $db->query("SHOW COLUMNS FROM exam_results LIKE 'result_source'");
+            return $stmt !== false && $stmt->fetch() !== false;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public static function saveBulk(int $studentId, string $examDate, array $subjects, ?int $examSessionId = null): int
     {
         $db = Database::getConnection();
@@ -964,8 +979,14 @@ class ExamResult
                 $db->prepare('DELETE FROM exam_results WHERE student_id = ? AND exam_session_id = ?')
                     ->execute([$studentId, $examSessionId]);
             } else {
-                $db->prepare('DELETE FROM exam_results WHERE student_id = ? AND exam_date = ? AND exam_session_id IS NULL')
-                    ->execute([$studentId, $examDate]);
+                // Preserve electronic results (e.g. uploaded-PDF online exams) when saving manual rows on the same date.
+                if (self::hasResultSourceColumn($db)) {
+                    $db->prepare("DELETE FROM exam_results WHERE student_id = ? AND exam_date = ? AND exam_session_id IS NULL AND result_source != 'electronic'")
+                        ->execute([$studentId, $examDate]);
+                } else {
+                    $db->prepare('DELETE FROM exam_results WHERE student_id = ? AND exam_date = ? AND exam_session_id IS NULL')
+                        ->execute([$studentId, $examDate]);
+                }
             }
 
             $stmt = $db->prepare(

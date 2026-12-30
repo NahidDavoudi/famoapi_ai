@@ -38,8 +38,8 @@ final class AnswerSheetServiceTest extends TestCase
         $this->assertSame(3, self::invokePrivate($service, 'normalizeLernitoAnswer', [4, 4]));
         $this->assertSame(1, self::invokePrivate($service, 'normalizeLernitoAnswer', [2, 4]));
 
-        // 0 stays 0 (legacy data), out-of-range and non-integers -> null
-        $this->assertSame(0, self::invokePrivate($service, 'normalizeLernitoAnswer', [0, 4]));
+        // 0 is invalid when choicesCount > 0 (Lernito keys are 1-based); out-of-range and non-integers -> null
+        $this->assertNull(self::invokePrivate($service, 'normalizeLernitoAnswer', [0, 4]));
         $this->assertNull(self::invokePrivate($service, 'normalizeLernitoAnswer', [5, 4]));
         $this->assertNull(self::invokePrivate($service, 'normalizeLernitoAnswer', [-1, 4]));
         $this->assertNull(self::invokePrivate($service, 'normalizeLernitoAnswer', [null, 4]));

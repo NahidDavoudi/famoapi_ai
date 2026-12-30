@@ -144,6 +144,9 @@ final class OnlineExamController
             return $this->streamPdf($response, $pdf['bytes'], $pdf['file_name']);
         } catch (ApiException $e) {
             return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        } catch (Throwable $e) {
+            error_log('[OnlineExamController::downloadPdfAdmin] ' . $e->getMessage());
+            return ResponseHelper::error($response, 'PDF_DOWNLOAD_FAILED', 'دریافت PDF موقتاً ممکن نیست.', 502);
         }
     }
 

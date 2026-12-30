@@ -345,13 +345,19 @@ class ExamServiceTest extends TestCase
         self::assertNotSame($token, $storedHash);
 
         // Production fails loudly if PUBLIC_SITE_URL is missing
+        $prevPublicSiteEnv = getenv('PUBLIC_SITE_URL');
         unset($_ENV['PUBLIC_SITE_URL'], $_SERVER['PUBLIC_SITE_URL']);
+        putenv('PUBLIC_SITE_URL');
         try {
             $this->service->createShareLink(17, '2026-09-01', 1);
             self::fail('Expected missing PUBLIC_SITE_URL in production to fail loudly');
         } catch (ApiException $exception) {
             self::assertSame(500, $exception->getHttpStatus());
             self::assertSame('ENV_CONFIGURATION_ERROR', $exception->getErrorCode());
+        } finally {
+            if ($prevPublicSiteEnv !== false) {
+                putenv('PUBLIC_SITE_URL=' . $prevPublicSiteEnv);
+            }
         }
     }
 

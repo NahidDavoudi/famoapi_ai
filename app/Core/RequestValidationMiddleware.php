@@ -27,6 +27,7 @@ class RequestValidationMiddleware implements MiddlewareInterface
         '#^/api/v1/bot/threads/(?:mark-)?read$#',
         '#^/api/v1/exams/share-links/\d+/revoke$#',
         '#^/api/v1/student/notebook/quizzes/\d+/(?:mark-mastered|share-link)$#',
+        '#^/api/v1/student/online-exams/\d+/(?:start|submit)$#',
         '#^/api/v1/exam-sessions/\d+/recalculate$#',
         '#^/api/v1/tutoring/sessions/\d+/end$#',
         '#^/api/v1/daily-sessions$#',

@@ -97,6 +97,19 @@ final class OnlineExamService
             ];
         }
         usort($out, static fn (array $a, array $b): int => $a['start_position'] <=> $b['start_position']);
+        $prevEnd = 0;
+        $prevSubject = '';
+        foreach ($out as $sec) {
+            if ($sec['start_position'] <= $prevEnd) {
+                throw new ApiException(
+                    'بازه‌ی «' . $sec['subject'] . '» با بازه‌ی «' . $prevSubject . '» هم‌پوشانی دارد.',
+                    422,
+                    'VALIDATION_ERROR'
+                );
+            }
+            $prevEnd = $sec['end_position'];
+            $prevSubject = $sec['subject'];
+        }
         return $out;
     }
 
@@ -541,11 +554,23 @@ final class OnlineExamService
                 $rawKey = $this->parseJsonField($body['answer_key'] ?? $body['answer_key_json'] ?? null);
                 $updates[] = 'answer_key_json = :answer_key_json';
                 $params[':answer_key_json'] = json_encode(self::validateAnswerKey($rawKey, $qCount, $choiceCount), JSON_UNESCAPED_UNICODE);
+            } elseif (array_key_exists('question_count', $body) || array_key_exists('choice_count', $body)) {
+                $existingKey = self::decodeJson($exam['answer_key_json'] ?? null) ?? [];
+                if ($existingKey !== []) {
+                    $validatedKey = self::validateAnswerKey($existingKey, $qCount, $choiceCount);
+                    $updates[] = 'answer_key_json = :answer_key_json';
+                    $params[':answer_key_json'] = json_encode($validatedKey, JSON_UNESCAPED_UNICODE);
+                }
             }
             if (array_key_exists('sections', $body) || array_key_exists('sections_json', $body)) {
                 $rawSections = $this->parseJsonField($body['sections'] ?? $body['sections_json'] ?? null);
                 $updates[] = 'sections_json = :sections_json';
                 $params[':sections_json'] = json_encode($rawSections !== [] ? self::validateSections($rawSections, $qCount) : [], JSON_UNESCAPED_UNICODE);
+            } elseif (array_key_exists('question_count', $body)) {
+                $existingSections = self::decodeJson($exam['sections_json'] ?? null) ?? [];
+                if ($existingSections !== []) {
+                    self::validateSections($existingSections, $qCount);
+                }
             }
             $aFile = $files['answer_pdf'] ?? null;
             if ($aFile instanceof UploadedFileInterface && $aFile->getError() === UPLOAD_ERR_OK) {
@@ -598,35 +623,56 @@ final class OnlineExamService
         $now = gmdate('Y-m-d H:i:s');
         $db = $this->db();
 
-        $db->prepare(
-            'UPDATE online_exams
-                SET answers_released = :released,
-                    answers_released_at = :released_at,
-                    answers_released_by = :released_by,
-                    updated_at = :updated_at
-              WHERE id = :id'
-        )->execute([
-            ':released'    => $released ? 1 : 0,
-            ':released_at' => $released ? $now : null,
-            ':released_by' => $released ? $actorUserId : null,
-            ':updated_at'  => $now,
-            ':id'          => $examId,
-        ]);
+        $startedTx = !$db->inTransaction();
+        if ($startedTx) {
+            $db->beginTransaction();
+        }
+        try {
+            $db->prepare(
+                'UPDATE online_exams
+                    SET answers_released = :released,
+                        answers_released_at = :released_at,
+                        answers_released_by = :released_by,
+                        updated_at = :updated_at
+                  WHERE id = :id'
+            )->execute([
+                ':released'    => $released ? 1 : 0,
+                ':released_at' => $released ? $now : null,
+                ':released_by' => $released ? $actorUserId : null,
+                ':updated_at'  => $now,
+                ':id'          => $examId,
+            ]);
 
-        // Keep linked Lernito exam_answer_sheets visibility in sync with manual release toggle.
-        if ($exam['source_type'] === 'lernito_shelf') {
-            $aStmt = $db->prepare(
-                'SELECT exam_session_id FROM online_exam_assignments WHERE online_exam_id = :id AND exam_session_id IS NOT NULL'
-            );
-            $aStmt->execute([':id' => $examId]);
-            $sessionIds = array_map('intval', $aStmt->fetchAll(PDO::FETCH_COLUMN));
-            if ($sessionIds !== []) {
-                $placeholders = implode(',', array_fill(0, count($sessionIds), '?'));
-                $newStatus = $released ? 'applied' : 'draft';
-                $db->prepare(
-                    "UPDATE exam_answer_sheets SET status = ? WHERE exam_session_id IN ({$placeholders})"
-                )->execute(array_merge([$newStatus], $sessionIds));
+            // Keep linked Lernito exam_answer_sheets visibility in sync with manual release toggle.
+            if ($exam['source_type'] === 'lernito_shelf') {
+                $aStmt = $db->prepare(
+                    'SELECT exam_session_id FROM online_exam_assignments WHERE online_exam_id = :id AND exam_session_id IS NOT NULL'
+                );
+                $aStmt->execute([':id' => $examId]);
+                $sessionIds = array_map('intval', $aStmt->fetchAll(PDO::FETCH_COLUMN));
+                if ($sessionIds !== []) {
+                    $placeholders = implode(',', array_fill(0, count($sessionIds), '?'));
+                    $newStatus = $released ? 'applied' : 'draft';
+                    if ($this->hasColumn('exam_answer_sheets', 'applied_at')) {
+                        $db->prepare(
+                            "UPDATE exam_answer_sheets SET status = ?, applied_at = ? WHERE exam_session_id IN ({$placeholders})"
+                        )->execute(array_merge([$newStatus, $released ? $now : null], $sessionIds));
+                    } else {
+                        $db->prepare(
+                            "UPDATE exam_answer_sheets SET status = ? WHERE exam_session_id IN ({$placeholders})"
+                        )->execute(array_merge([$newStatus], $sessionIds));
+                    }
+                }
             }
+
+            if ($startedTx) {
+                $db->commit();
+            }
+        } catch (Throwable $e) {
+            if ($startedTx && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
         }
 
         return $this->getForAdmin($examId);
@@ -651,22 +697,67 @@ final class OnlineExamService
     public function removeStudent(int $examId, int $studentId): array
     {
         $this->requireExamRow($examId);
-        $this->db()->prepare(
-            'DELETE FROM online_exam_assignments WHERE online_exam_id = :eid AND student_id = :sid'
-        )->execute([':eid' => $examId, ':sid' => $studentId]);
+        $db = $this->db();
+        $startedTx = !$db->inTransaction();
+        if ($startedTx) {
+            $db->beginTransaction();
+        }
+        try {
+            $aStmt = $db->prepare(
+                'SELECT exam_result_ids_json FROM online_exam_assignments WHERE online_exam_id = :eid AND student_id = :sid LIMIT 1'
+            );
+            $aStmt->execute([':eid' => $examId, ':sid' => $studentId]);
+            $assignment = $aStmt->fetch(PDO::FETCH_ASSOC);
+            if (is_array($assignment)) {
+                $this->deleteLinkedExamResults($studentId, $assignment['exam_result_ids_json'] ?? null);
+            }
+            $db->prepare(
+                'DELETE FROM online_exam_assignments WHERE online_exam_id = :eid AND student_id = :sid'
+            )->execute([':eid' => $examId, ':sid' => $studentId]);
+            if ($startedTx) {
+                $db->commit();
+            }
+        } catch (Throwable $e) {
+            if ($startedTx && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
         return $this->getForAdmin($examId);
     }
 
     public function deleteExam(int $examId): void
     {
         $exam = $this->requireExamRow($examId);
+        $db = $this->db();
+        $startedTx = !$db->inTransaction();
+        if ($startedTx) {
+            $db->beginTransaction();
+        }
+        try {
+            $aStmt = $db->prepare(
+                'SELECT student_id, exam_result_ids_json FROM online_exam_assignments WHERE online_exam_id = :id'
+            );
+            $aStmt->execute([':id' => $examId]);
+            foreach ($aStmt->fetchAll(PDO::FETCH_ASSOC) as $ar) {
+                $this->deleteLinkedExamResults((int) $ar['student_id'], $ar['exam_result_ids_json'] ?? null);
+            }
+            $db->prepare('DELETE FROM online_exams WHERE id = :id')->execute([':id' => $examId]);
+            if ($startedTx) {
+                $db->commit();
+            }
+        } catch (Throwable $e) {
+            if ($startedTx && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
         if (!empty($exam['question_pdf_path'])) {
             Storage::delete((string) $exam['question_pdf_path']);
         }
         if (!empty($exam['answer_pdf_path'])) {
             Storage::delete((string) $exam['answer_pdf_path']);
         }
-        $this->db()->prepare('DELETE FROM online_exams WHERE id = :id')->execute([':id' => $examId]);
     }
 
     /** @return array<int, array<string, mixed>> */
@@ -779,7 +870,7 @@ final class OnlineExamService
                 'question_count'     => (int) $row['question_count'],
                 'choice_count'       => (int) $row['choice_count'],
                 'duration_minutes'   => $row['duration_minutes'] !== null ? (int) $row['duration_minutes'] : null,
-                'has_question_pdf'   => $this->hasQuestionPdf($row),
+                'has_question_pdf'   => $this->hasQuestionPdf($row, $studentId),
                 'question_pdf_name'  => $row['question_pdf_name'],
                 'question_pdf_size'  => $row['question_pdf_size'] !== null ? (int) $row['question_pdf_size'] : null,
                 'answers_released'   => $released,
@@ -814,7 +905,7 @@ final class OnlineExamService
         // If Lernito shelf exam has no explicit sections, derive lesson headers for the answer sheet.
         $questionMeta = [];
         if ($row['source_type'] === 'lernito_shelf' && $row['shelf_id'] !== null) {
-            $units = $this->loadLernitoUnits((int) $row['shelf_id'], false);
+            $units = $this->loadLernitoUnits((int) $row['shelf_id'], false, false);
             foreach ($units as $u) {
                 $questionMeta[] = [
                     'position'     => (int) $u['position'],
@@ -846,7 +937,7 @@ final class OnlineExamService
             'question_count'    => $questionMeta !== [] ? count($questionMeta) : (int) $row['question_count'],
             'choice_count'      => (int) $row['choice_count'],
             'duration_minutes'  => $row['duration_minutes'] !== null ? (int) $row['duration_minutes'] : null,
-            'has_question_pdf'  => $this->hasQuestionPdf($row),
+            'has_question_pdf'  => $this->hasQuestionPdf($row, $studentId),
             'question_pdf_name' => $row['question_pdf_name'],
             'question_pdf_size' => $row['question_pdf_size'] !== null ? (int) $row['question_pdf_size'] : null,
             'answers_released'  => $released,
@@ -856,10 +947,11 @@ final class OnlineExamService
             'selected_mode'     => $row['selected_mode'],
             'started_at'        => $row['started_at'],
             'submitted_at'      => $row['submitted_at'],
+            'updated_at'        => $row['assignment_updated_at'] ?? null,
             'remaining_seconds' => $this->computeRemainingSeconds($row),
             'sections'          => $sections,
             'question_meta'     => $questionMeta,
-            'answers'           => $answers,
+            'answers'           => (object) $answers,
             'flagged'           => array_values(array_map('intval', $flagged)),
             'result'            => $status === 'submitted' ? [
                 'correct_count' => (int) $row['correct_count'],
@@ -981,7 +1073,7 @@ final class OnlineExamService
                     updated_at = :updated_at
               WHERE id = :id"
         )->execute([
-            ':answers'    => json_encode($sanitizedAnswers, JSON_UNESCAPED_UNICODE),
+            ':answers'    => json_encode((object) $sanitizedAnswers, JSON_UNESCAPED_UNICODE),
             ':flagged'    => json_encode($sanitizedFlagged, JSON_UNESCAPED_UNICODE),
             ':now'        => $now,
             ':updated_at' => $now,
@@ -1019,8 +1111,24 @@ final class OnlineExamService
             : (self::decodeJson($row['flagged_json'] ?? null) ?? []);
 
         $isLernito = ($row['source_type'] === 'lernito_shelf' && $row['shelf_id'] !== null);
+        $db = $this->db();
+        $sessionId = null;
+
+        // For Lernito exams, create/reuse an exam_session and prepare shelf content/keys
+        // BEFORE loading units for grading (ExamSessionService may run prepare() under its own DB lock).
+        if ($isLernito && $this->canUseGlobalSessionService()) {
+            try {
+                $sessionService = new ExamSessionService();
+                $sessionRes = $sessionService->createOrGetSession($studentId, (int) $row['shelf_id'], (string) $row['exam_date'], null);
+                $sessionId = isset($sessionRes['session']['id']) ? (int) $sessionRes['session']['id'] : (isset($sessionRes['id']) ? (int) $sessionRes['id'] : null);
+            } catch (Throwable $e) {
+                error_log('[OnlineExamService] createOrGetSession failed: ' . $e->getMessage());
+                $sessionId = null;
+            }
+        }
+
         $units = $isLernito
-            ? $this->loadLernitoUnits((int) $row['shelf_id'], true)
+            ? $this->loadLernitoUnits((int) $row['shelf_id'], true, false)
             : self::buildPdfUnits($row);
 
         if ($units === []) {
@@ -1032,37 +1140,29 @@ final class OnlineExamService
         $examDate = (string) $row['exam_date'];
         $released = (int) ($row['answers_released'] ?? 0) === 1;
 
-        $db = $this->db();
-        $sessionId = null;
-
-        // For Lernito exams, create/reuse an exam_session outside the inner write transaction
-        // (ExamSessionService may run prepare() under its own DB lock).
-        if ($isLernito) {
-            try {
-                $sessionService = new ExamSessionService();
-                $sessionRes = $sessionService->createOrGetSession($studentId, (int) $row['shelf_id'], $examDate, null);
-                $sessionId = isset($sessionRes['session']['id']) ? (int) $sessionRes['session']['id'] : (isset($sessionRes['id']) ? (int) $sessionRes['id'] : null);
-            } catch (Throwable $e) {
-                error_log('[OnlineExamService] createOrGetSession failed: ' . $e->getMessage());
-                $sessionId = null;
-            }
-        }
-
         $startedTx = !$db->inTransaction();
         if ($startedTx) {
             $db->beginTransaction();
         }
         try {
-            // Write directly into `exam_results` without deleting unrelated exams on the same day.
-            $existingResultIds = self::decodeJson($row['exam_result_ids_json'] ?? null) ?? [];
-            if ($existingResultIds !== []) {
-                $ids = array_values(array_filter(array_map('intval', $existingResultIds), static fn ($i) => $i > 0));
-                if ($ids !== []) {
-                    $ph = implode(',', array_fill(0, count($ids), '?'));
-                    $db->prepare("DELETE FROM exam_results WHERE student_id = ? AND id IN ({$ph})")
-                        ->execute(array_merge([$studentId], $ids));
+            // Re-check assignment status inside the transaction with row lock so concurrent
+            // double-submits (e.g. timer auto-submit racing with manual click) stay idempotent.
+            $driver = strtolower((string) $db->getAttribute(PDO::ATTR_DRIVER_NAME));
+            $lockSql = $driver === 'sqlite'
+                ? 'SELECT status, exam_result_ids_json FROM online_exam_assignments WHERE id = :id LIMIT 1'
+                : 'SELECT status, exam_result_ids_json FROM online_exam_assignments WHERE id = :id LIMIT 1 FOR UPDATE';
+            $lockStmt = $db->prepare($lockSql);
+            $lockStmt->execute([':id' => (int) $row['assignment_id']]);
+            $lockedRow = $lockStmt->fetch(PDO::FETCH_ASSOC);
+            if (is_array($lockedRow) && ($lockedRow['status'] ?? '') === 'submitted') {
+                if ($startedTx) {
+                    $db->commit();
                 }
+                return $this->getForStudent($studentId, $examId);
             }
+
+            // Write directly into `exam_results` without deleting unrelated exams on the same day.
+            $this->deleteLinkedExamResults($studentId, $lockedRow['exam_result_ids_json'] ?? ($row['exam_result_ids_json'] ?? null));
 
             $insertedResultIds = [];
             $hasResultSource = $this->hasColumn('exam_results', 'result_source');
@@ -1100,7 +1200,7 @@ final class OnlineExamService
             }
 
             // Persist exam_answer_sheets for Lernito exams (kept as 'draft' until admin manually releases).
-            if ($isLernito && $sessionId !== null && $sessionId > 0) {
+            if ($isLernito && $sessionId !== null && $sessionId > 0 && $this->canUseGlobalSessionService()) {
                 $rawForSheet = [];
                 foreach ($finalAnswers as $pos => $choice) {
                     if ($choice !== null) {
@@ -1117,18 +1217,24 @@ final class OnlineExamService
                         'correct'         => $u['correct_choice'] ?? null,
                     ];
                 }
+                $choiceCountsByPos = [];
+                foreach ($units as $u) {
+                    $choiceCountsByPos[(int) $u['position']] = (int) ($u['choice_count'] ?? 4);
+                }
                 try {
                     AnswerSheet::upsert($sessionId, [
                         'student_id'     => $studentId,
                         'raw_answers'    => $rawForSheet,
                         'key_snapshot'   => $keySnapshot,
                         'grading'        => [
-                            'per_question' => array_map(static function (array $pq): array {
+                            'position_encoding' => 'effective_units_v1',
+                            'per_question' => array_map(static function (array $pq) use ($choiceCountsByPos): array {
                                 return [
                                     'position'        => $pq['position'],
                                     'parent_position' => $pq['parent_position'] ?? 0,
                                     'question_id'     => $pq['question_id'] ?? '',
                                     'sub_part_index'  => $pq['sub_part_index'] ?? null,
+                                    'choice_count'    => $choiceCountsByPos[(int) $pq['position']] ?? 4,
                                     'choice'          => $pq['student_choice'],
                                     'correct'         => $pq['correct_choice'],
                                     'outcome'         => $pq['outcome'],
@@ -1137,6 +1243,7 @@ final class OnlineExamService
                                 ];
                             }, $grading['per_question']),
                             'sections' => $grading['sections'],
+                            'subjects' => $grading['sections'],
                         ],
                         'excluded_units' => [],
                         'warnings'       => [],
@@ -1172,7 +1279,7 @@ final class OnlineExamService
             )->execute([
                 ':started_at'      => $now,
                 ':submitted_at'    => $now,
-                ':answers_json'    => json_encode($finalAnswers, JSON_UNESCAPED_UNICODE),
+                ':answers_json'    => json_encode((object) $finalAnswers, JSON_UNESCAPED_UNICODE),
                 ':flagged_json'    => json_encode($finalFlagged, JSON_UNESCAPED_UNICODE),
                 ':grading_json'    => json_encode($grading, JSON_UNESCAPED_UNICODE),
                 ':result_ids_json' => json_encode($insertedResultIds, JSON_UNESCAPED_UNICODE),
@@ -1296,14 +1403,20 @@ final class OnlineExamService
         ];
     }
 
-    private function hasQuestionPdf(array $row): bool
+    private function hasQuestionPdf(array $row, ?int $studentId = null): bool
     {
         if (!empty($row['question_pdf_path'])) {
             return true;
         }
         if ($row['source_type'] === 'lernito_shelf' && !empty($row['shelf_id'])) {
+            $shelfId = (int) $row['shelf_id'];
             try {
-                return (new LernitoShelfArtifactRepository())->hasCurrentQuestionPdf((int) $row['shelf_id']);
+                if ($studentId !== null && $studentId > 0) {
+                    if ((new LernitoGeneratedPdfRepository())->findStudentQuestionPdf($shelfId, $studentId) !== null) {
+                        return true;
+                    }
+                }
+                return (new LernitoShelfArtifactRepository())->hasCurrentQuestionPdf($shelfId);
             } catch (Throwable) {
                 return false;
             }
@@ -1378,9 +1491,13 @@ final class OnlineExamService
     /**
      * Load ordered effective question units for a Lernito shelf.
      *
+     * Note: `lernito_questions.answer_key_json` is persisted by `LernitoAnswerKeyStore`
+     * strictly as 0-based choice indices (never 1-based). We reuse `EffectiveQuestionUnits`
+     * directly so grading matches `AnswerSheetService` without off-by-one shifts.
+     *
      * @return array<int, array<string, mixed>>
      */
-    private function loadLernitoUnits(int $shelfId, bool $includeAnswers): array
+    private function loadLernitoUnits(int $shelfId, bool $includeAnswers, bool $sanitizeContent = true): array
     {
         $db = $this->db();
         $stmt = $db->prepare(
@@ -1417,17 +1534,14 @@ final class OnlineExamService
         $seq = 0;
 
         foreach ($effective['units'] as $eu) {
-            if (!empty($eu['is_descriptive'])) {
-                continue;
-            }
-            $qid = (string) ($eu['question_id'] ?? $eu['question_lernito_id'] ?? '');
+            $qid = (string) ($eu['question_id'] ?? '');
             $q = $qMap[$qid] ?? null;
             if (!is_array($q)) {
                 continue;
             }
             $subIdx = isset($eu['sub_part_index']) && $eu['sub_part_index'] !== null ? (int) $eu['sub_part_index'] : null;
-            $parentHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($q['question_html'] ?? ''));
-            $qHtml = $parentHtml;
+            $rawParentHtml = (string) ($q['question_html'] ?? '');
+            $rawQuestionHtml = $rawParentHtml;
             $choices = self::decodeJson($q['choices_json'] ?? null) ?? [];
             $correctChoice = null;
             $answerHtml = null;
@@ -1438,36 +1552,36 @@ final class OnlineExamService
                 if (!is_array($sub)) {
                     continue;
                 }
-                $qHtml = QuestionHtmlSanitizer::sanitizeHtml((string) ($sub['question'] ?? ''));
+                $rawQuestionHtml = (string) ($sub['question'] ?? '');
                 $choices = is_array($sub['choices'] ?? null) ? $sub['choices'] : [];
                 if ($includeAnswers) {
                     $ak = self::decodeJson($q['answer_key_json'] ?? null) ?? [];
-                    $subAns = $ak['sub_questions'][$subIdx] ?? [];
-                    if (is_array($subAns)) {
-                        if (isset($subAns['answer']) && is_numeric($subAns['answer'])) {
-                            $correctChoice = $this->normalizeChoiceIndex($subAns['answer'], count($choices));
-                        } elseif (isset($subAns['correct_choice']) && is_numeric($subAns['correct_choice'])) {
-                            $correctChoice = (int) $subAns['correct_choice'];
-                        }
-                        if (!empty($subAns['answer_html']) && is_string($subAns['answer_html'])) {
-                            $answerHtml = QuestionHtmlSanitizer::sanitizeHtml($subAns['answer_html']);
-                        }
+                    $subAns = is_array($ak['sub_questions'][$subIdx] ?? null) ? $ak['sub_questions'][$subIdx] : [];
+                    $correctChoice = $this->extractZeroBasedChoiceIndex(
+                        $eu['correct'] ?? ($subAns['answer'] ?? ($subAns['correct_choice'] ?? null)),
+                        count($choices)
+                    );
+                    if ($sanitizeContent && !empty($subAns['answer_html']) && is_string($subAns['answer_html'])) {
+                        $answerHtml = QuestionHtmlSanitizer::sanitizeHtml($subAns['answer_html']);
                     }
                 }
             } elseif ($includeAnswers) {
                 $ak = self::decodeJson($q['answer_key_json'] ?? null) ?? [];
-                if (isset($ak['answer']) && is_numeric($ak['answer'])) {
-                    $correctChoice = $this->normalizeChoiceIndex($ak['answer'], count($choices));
-                } elseif (isset($ak['correct_choice']) && is_numeric($ak['correct_choice'])) {
-                    $correctChoice = (int) $ak['correct_choice'];
-                }
-                if (!empty($q['answer_html']) && is_string($q['answer_html'])) {
+                $correctChoice = $this->extractZeroBasedChoiceIndex(
+                    $eu['correct'] ?? ($ak['answer'] ?? ($ak['correct_choice'] ?? null)),
+                    count($choices)
+                );
+                if ($sanitizeContent && !empty($q['answer_html']) && is_string($q['answer_html'])) {
                     $answerHtml = QuestionHtmlSanitizer::sanitizeHtml($q['answer_html']);
                 }
             }
 
-            $sanitizedChoices = array_values(QuestionHtmlSanitizer::sanitizeChoices($choices) ?? []);
-            $choiceCount = max(2, count($sanitizedChoices) ?: 4);
+            $parentHtml = $sanitizeContent && $subIdx !== null ? QuestionHtmlSanitizer::sanitizeHtml($rawParentHtml) : '';
+            $qHtml = $sanitizeContent ? QuestionHtmlSanitizer::sanitizeHtml($rawQuestionHtml) : '';
+            $sanitizedChoices = $sanitizeContent
+                ? array_values(QuestionHtmlSanitizer::sanitizeChoices($choices) ?? [])
+                : array_values($choices);
+            $choiceCount = max(2, count($sanitizedChoices) ?: (int) ($eu['choice_count'] ?? 4));
             $seq++;
 
             $units[] = [
@@ -1477,7 +1591,7 @@ final class OnlineExamService
                 'sub_part_index'       => $subIdx,
                 'subject'              => trim((string) ($eu['lesson'] ?? $q['primary_lesson'] ?? '')) ?: 'عمومی',
                 'chapter'              => isset($eu['chapter']) && trim((string) $eu['chapter']) !== '' ? trim((string) $eu['chapter']) : ($q['primary_chapter'] ?? null),
-                'parent_question_html' => $subIdx !== null ? $parentHtml : '',
+                'parent_question_html' => $parentHtml,
                 'question_html'        => $qHtml,
                 'choices'              => $sanitizedChoices,
                 'choice_count'         => $choiceCount,
@@ -1489,37 +1603,77 @@ final class OnlineExamService
         return $units;
     }
 
-    private function normalizeChoiceIndex(mixed $raw, int $choiceCount): ?int
+    /**
+     * Validate a stored 0-based choice index from `lernito_questions.answer_key_json`.
+     * Never shifts 1-based values — `LernitoAnswerKeyStore` already normalizes keys to 0-based.
+     */
+    private function extractZeroBasedChoiceIndex(mixed $raw, int $choiceCount): ?int
     {
+        if ($raw === null || is_bool($raw) || $raw === '' || !is_numeric($raw)) {
+            return null;
+        }
         $val = (int) $raw;
-        // Lernito answer keys are commonly 1-based (1..4); convert to 0-based when within 1..count.
-        if ($val >= 1 && ($choiceCount === 0 || $val <= max(4, $choiceCount))) {
-            return $val - 1;
+        $maxValid = $choiceCount > 0 ? $choiceCount : self::MAX_CHOICES;
+        if ($val < 0 || $val >= $maxValid) {
+            return null;
         }
-        if ($val === 0) {
-            return 0;
+        return $val;
+    }
+
+    private function canUseGlobalSessionService(): bool
+    {
+        return $this->db === null && Database::hasConnection();
+    }
+
+    private function deleteLinkedExamResults(int $studentId, mixed $rawResultIdsJson): void
+    {
+        $existingResultIds = self::decodeJson($rawResultIdsJson) ?? [];
+        if ($existingResultIds === []) {
+            return;
         }
-        return null;
+        $ids = array_values(array_filter(array_map('intval', $existingResultIds), static fn ($i) => $i > 0));
+        if ($ids === []) {
+            return;
+        }
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $this->db()->prepare("DELETE FROM exam_results WHERE student_id = ? AND id IN ({$ph})")
+            ->execute(array_merge([$studentId], $ids));
     }
 
     private function countShelfEffectiveUnits(int $shelfId): int
     {
-        $stmt = $this->db()->prepare(
-            'SELECT effective_question_count, question_count FROM lernito_shelf_content WHERE shelf_id = :id LIMIT 1'
-        );
-        $stmt->execute([':id' => $shelfId]);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        if (is_array($row)) {
-            if ($row['effective_question_count'] !== null) {
-                return (int) $row['effective_question_count'];
+        try {
+            $units = $this->loadLernitoUnits($shelfId, false, false);
+            if ($units !== []) {
+                return count($units);
             }
-            if ($row['question_count'] !== null) {
-                return (int) $row['question_count'];
-            }
+        } catch (Throwable) {
+            // Fall back to precomputed counts when running on minimal schemas.
         }
-        $cStmt = $this->db()->prepare('SELECT COUNT(*) FROM lernito_shelf_questions WHERE shelf_id = :id');
-        $cStmt->execute([':id' => $shelfId]);
-        return (int) $cStmt->fetchColumn();
+        try {
+            $stmt = $this->db()->prepare(
+                'SELECT effective_question_count, question_count FROM lernito_shelf_content WHERE shelf_id = :id LIMIT 1'
+            );
+            $stmt->execute([':id' => $shelfId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (is_array($row)) {
+                if ($row['effective_question_count'] !== null) {
+                    return (int) $row['effective_question_count'];
+                }
+                if ($row['question_count'] !== null) {
+                    return (int) $row['question_count'];
+                }
+            }
+        } catch (Throwable) {
+            // Ignore when lernito_shelf_content is absent.
+        }
+        try {
+            $cStmt = $this->db()->prepare('SELECT COUNT(*) FROM lernito_shelf_questions WHERE shelf_id = :id');
+            $cStmt->execute([':id' => $shelfId]);
+            return (int) $cStmt->fetchColumn();
+        } catch (Throwable) {
+            return 0;
+        }
     }
 
     /** @return ?array<string, mixed> */
@@ -1562,7 +1716,8 @@ final class OnlineExamService
                     a.wrong_count,
                     a.blank_count,
                     a.percentage,
-                    a.exam_session_id
+                    a.exam_session_id,
+                    a.updated_at AS assignment_updated_at
              FROM online_exam_assignments a
              INNER JOIN online_exams oe ON oe.id = a.online_exam_id
              LEFT JOIN lernito_shelves ls ON ls.id = oe.shelf_id
