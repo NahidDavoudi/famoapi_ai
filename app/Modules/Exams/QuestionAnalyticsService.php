@@ -990,6 +990,24 @@ final class QuestionAnalyticsService
             $bind[':student_id'] = $studentId;
         }
 
+        if (is_array($params['allowed_student_ids'] ?? null)) {
+            $allowedIds = array_values(array_unique(array_filter(
+                array_map('intval', $params['allowed_student_ids']),
+                static fn (int $id): bool => $id > 0
+            )));
+            if ($allowedIds === []) {
+                $where[] = '1 = 0';
+            } else {
+                $phs = [];
+                foreach ($allowedIds as $idx => $sid) {
+                    $ph = ":allowed_sid_{$idx}";
+                    $phs[] = $ph;
+                    $bind[$ph] = $sid;
+                }
+                $where[] = 'eas.student_id IN (' . implode(', ', $phs) . ')';
+            }
+        }
+
         if ($hasStudents) {
             $grade = $this->intOrNull($params['grade'] ?? null);
             if ($grade !== null) {
@@ -1529,6 +1547,24 @@ final class QuestionAnalyticsService
         if ($studentId !== null) {
             $where[] = 'q.student_id = :student_id';
             $bind[':student_id'] = $studentId;
+        }
+
+        if (is_array($params['allowed_student_ids'] ?? null)) {
+            $allowedIds = array_values(array_unique(array_filter(
+                array_map('intval', $params['allowed_student_ids']),
+                static fn (int $id): bool => $id > 0
+            )));
+            if ($allowedIds === []) {
+                $where[] = '1 = 0';
+            } else {
+                $phs = [];
+                foreach ($allowedIds as $idx => $sid) {
+                    $ph = ":nb_allowed_sid_{$idx}";
+                    $phs[] = $ph;
+                    $bind[$ph] = $sid;
+                }
+                $where[] = 'q.student_id IN (' . implode(', ', $phs) . ')';
+            }
         }
         if ($hasStudents) {
             $grade = $this->intOrNull($params['grade'] ?? null);

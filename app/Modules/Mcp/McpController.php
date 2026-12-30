@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Mcp;
 
+use App\Core\ApiException;
+use App\Core\Database;
 use App\Core\ResponseHelper;
 use OpenApi\Attributes as OA;
 use Psr\Http\Message\ResponseInterface as Response;
@@ -21,6 +23,34 @@ final class McpController
     public function __construct(?McpAnalyticsService $service = null)
     {
         $this->service = $service ?? new McpAnalyticsService();
+    }
+
+    private function resolveActor(Request $request): McpActorContext
+    {
+        return McpActorContext::resolve($request, Database::getConnection());
+    }
+
+    private function applyActor(Request $request): McpActorContext
+    {
+        $actor = $this->resolveActor($request);
+        $this->service->setActor($actor);
+        return $actor;
+    }
+
+    private function extractPositiveStudentId(array $payload): ?int
+    {
+        $raw = $payload['student_id'] ?? null;
+        if ($raw === null || $raw === '' || is_bool($raw)) {
+            return null;
+        }
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : null;
+        }
+        if (is_string($raw) && ctype_digit(trim($raw))) {
+            $val = (int) trim($raw);
+            return $val > 0 ? $val : null;
+        }
+        return null;
     }
 
     /**
@@ -52,7 +82,7 @@ final class McpController
     #[OA\Get(
         path: '/api/v1/mcp/admins/{id}/status',
         tags: ['MCP'],
-        summary: 'Minimal active status check for an admin user (token revocation enforcement)',
+        summary: 'Minimal active status check for an MCP user (admin, internal_manager, or supporter)',
         operationId: 'mcpAdminStatus',
         security: [['mcpServiceKey' => []]],
         parameters: [
@@ -88,6 +118,7 @@ final class McpController
     )]
     public function overview(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->overview($request->getQueryParams()));
     }
 
@@ -114,6 +145,7 @@ final class McpController
     )]
     public function listStudents(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->listStudents($request->getQueryParams());
         return $this->ok($response, $res['data'], $res['pagination']);
     }
@@ -139,6 +171,7 @@ final class McpController
     )]
     public function studentProfile(Request $request, Response $response, array $args): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->studentProfile((int) $args['id'], $request->getQueryParams()));
     }
 
@@ -167,6 +200,7 @@ final class McpController
     )]
     public function examResults(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->examResults($request->getQueryParams());
         return $this->ok($response, $res['data'], $res['pagination']);
     }
@@ -193,6 +227,7 @@ final class McpController
     )]
     public function examSubjectAnalytics(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->examSubjectAnalytics($request->getQueryParams()));
     }
 
@@ -217,6 +252,7 @@ final class McpController
     )]
     public function examCohortAnalytics(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->examCohortAnalytics($request->getQueryParams()));
     }
 
@@ -243,6 +279,7 @@ final class McpController
     )]
     public function examSessions(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->examSessions($request->getQueryParams());
         return $this->ok($response, $res['data'], $res['pagination']);
     }
@@ -268,6 +305,7 @@ final class McpController
     )]
     public function notebookAnalytics(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->notebookAnalytics($request->getQueryParams()));
     }
 
@@ -292,6 +330,7 @@ final class McpController
     )]
     public function onlineExams(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->onlineExams($request->getQueryParams());
         return $this->ok($response, $res['data'], $res['pagination']);
     }
@@ -314,6 +353,7 @@ final class McpController
     )]
     public function onlineExamDetail(Request $request, Response $response, array $args): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->onlineExamDetail((int) $args['id']));
     }
 
@@ -340,6 +380,7 @@ final class McpController
     )]
     public function teacherMarksAnalytics(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->teacherMarksAnalytics($request->getQueryParams()));
     }
 
@@ -364,6 +405,7 @@ final class McpController
     )]
     public function dailySessions(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->dailySessions($request->getQueryParams());
         return $this->ok($response, $res['data'], $res['pagination']);
     }
@@ -391,6 +433,7 @@ final class McpController
     )]
     public function referrals(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->referrals($request->getQueryParams());
         return $this->ok($response, $res['data'], $res['pagination']);
     }
@@ -413,6 +456,7 @@ final class McpController
     )]
     public function referralEffectiveness(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->referralEffectiveness($request->getQueryParams()));
     }
 
@@ -436,6 +480,7 @@ final class McpController
     )]
     public function studentAttendance(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->studentAttendance($request->getQueryParams()));
     }
 
@@ -459,6 +504,7 @@ final class McpController
     )]
     public function teacherAttendance(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->teacherAttendance($request->getQueryParams()));
     }
 
@@ -480,6 +526,7 @@ final class McpController
     )]
     public function tuitionSummary(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->tuitionSummary($request->getQueryParams()));
     }
 
@@ -507,6 +554,7 @@ final class McpController
     )]
     public function tuitionTerms(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->tuitionTerms($request->getQueryParams());
         return $this->ok($response, $res['data'], $res['pagination']);
     }
@@ -533,6 +581,7 @@ final class McpController
     )]
     public function appointments(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->appointments($request->getQueryParams());
         return $this->ok($response, $res, $res['pagination']);
     }
@@ -559,6 +608,7 @@ final class McpController
     )]
     public function activityLogs(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         $res = $this->service->activityLogs($request->getQueryParams());
         return $this->ok($response, $res, $res['pagination']);
     }
@@ -582,6 +632,7 @@ final class McpController
     )]
     public function smsStats(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->smsStats($request->getQueryParams()));
     }
 
@@ -612,6 +663,7 @@ final class McpController
     )]
     public function examDifficultyAnalytics(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->difficultyAnalytics($request->getQueryParams()));
     }
 
@@ -640,6 +692,7 @@ final class McpController
     )]
     public function examReferenceAnalytics(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->referenceAnalytics($request->getQueryParams()));
     }
 
@@ -663,6 +716,7 @@ final class McpController
     )]
     public function examShelfDifficultyProfile(Request $request, Response $response): Response
     {
+        $this->applyActor($request);
         return $this->ok($response, $this->service->shelfDifficultyProfile($request->getQueryParams()));
     }
 
@@ -680,7 +734,19 @@ final class McpController
     )]
     public function examBuilderFacets(Request $request, Response $response): Response
     {
-        return $this->ok($response, (new \App\Modules\ExamBuilder\ExamBuilderService())->listFacets($request->getQueryParams()));
+        $actor = $this->applyActor($request);
+        $params = $request->getQueryParams();
+        if (array_key_exists('student_id', $params) && $params['student_id'] !== '' && $params['student_id'] !== null) {
+            $sid = $this->extractPositiveStudentId($params);
+            if ($sid === null) {
+                if ($actor->isSupporter()) {
+                    throw new ApiException('شناسه دانش‌آموز نامعتبر است', 403, 'FORBIDDEN');
+                }
+            } else {
+                $actor->assertStudentAllowed($sid);
+            }
+        }
+        return $this->ok($response, (new \App\Modules\ExamBuilder\ExamBuilderService())->listFacets($params));
     }
 
     #[OA\Post(
@@ -696,7 +762,16 @@ final class McpController
     )]
     public function examBuilderPreview(Request $request, Response $response): Response
     {
+        $actor = $this->applyActor($request);
         $body = (array) ($request->getParsedBody() ?? []);
+        if ($actor->isSupporter()) {
+            $sid = $this->extractPositiveStudentId($body);
+            if ($sid === null) {
+                throw new ApiException('برای پشتیبان، تعیین student_id مجاز الزامی است', 403, 'FORBIDDEN');
+            }
+            $actor->assertStudentAllowed($sid);
+            $body['student_id'] = $sid;
+        }
         return $this->ok($response, (new \App\Modules\ExamBuilder\ExamBuilderService())->preview($body));
     }
 
@@ -713,10 +788,19 @@ final class McpController
     )]
     public function examBuilderCreate(Request $request, Response $response): Response
     {
+        $actor = $this->applyActor($request);
         $body = (array) ($request->getParsedBody() ?? []);
+        if ($actor->isSupporter()) {
+            $sid = $this->extractPositiveStudentId($body);
+            if ($sid === null) {
+                throw new ApiException('برای پشتیبان، تعیین student_id مجاز الزامی است', 403, 'FORBIDDEN');
+            }
+            $actor->assertStudentAllowed($sid);
+            $body['student_id'] = $sid;
+        }
         // MCP defaults to direct finalize (approved design); caller can still pass finalize=false for draft.
         $finalizeNow = !array_key_exists('finalize', $body) || filter_var($body['finalize'], FILTER_VALIDATE_BOOLEAN);
-        $exam = (new \App\Modules\ExamBuilder\ExamBuilderService())->createExam($body, null, 'mcp', $finalizeNow);
+        $exam = (new \App\Modules\ExamBuilder\ExamBuilderService())->createExam($body, $actor->userId, 'mcp', $finalizeNow);
         return ResponseHelper::json($response, McpPiiSanitizer::sanitize($exam), null, 201);
     }
 }
