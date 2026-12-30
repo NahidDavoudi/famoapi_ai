@@ -30,14 +30,124 @@ final class McpAnalyticsService
 
     private ?PDO $db;
     private StandardLessonCatalog $catalog;
+    private ?McpActorContext $actor = null;
 
     /** @var array<string, bool> */
     private array $tableExistsCache = [];
 
-    public function __construct(?PDO $db = null, ?StandardLessonCatalog $catalog = null)
+    public function __construct(?PDO $db = null, ?StandardLessonCatalog $catalog = null, ?McpActorContext $actor = null)
     {
         $this->db = $db;
         $this->catalog = $catalog ?? new StandardLessonCatalog();
+        $this->actor = $actor;
+    }
+
+    public function setActor(?McpActorContext $actor): self
+    {
+        $this->actor = $actor;
+        return $this;
+    }
+
+    private function canAccessAdminOps(): bool
+    {
+        return $this->actor === null || $this->actor->canAccessAdminOps();
+    }
+
+    private function requireAdminOps(): void
+    {
+        if (!$this->canAccessAdminOps()) {
+            throw new ApiException('دسترسی به این بخش فقط برای مدیر کل مجاز است', 403, 'FORBIDDEN');
+        }
+    }
+
+    private function requireAppointmentsAccess(): void
+    {
+        if ($this->actor !== null && !$this->actor->canAccessAppointments()) {
+            throw new ApiException('دسترسی به نوبت‌های مشاوره برای نقش شما مجاز نیست', 403, 'FORBIDDEN');
+        }
+    }
+
+    private function isSupporter(): bool
+    {
+        return $this->actor !== null && $this->actor->isSupporter();
+    }
+
+    private function assertStudentAllowed(int $studentId): void
+    {
+        if ($this->actor !== null) {
+            $this->actor->assertStudentAllowed($studentId);
+        }
+    }
+
+    private function assertRequestedStudentAllowed(array $params): void
+    {
+        if ($this->actor !== null && isset($params['student_id']) && is_numeric($params['student_id'])) {
+            $this->actor->assertStudentAllowed((int) $params['student_id']);
+        }
+    }
+
+    /**
+     * @param array<int, string> $where
+     * @param array<string, mixed> $bind
+     */
+    private function applyStudentScope(array &$where, array &$bind, string $column, string $prefix = 'scope_sid'): void
+    {
+        if ($this->actor === null || $this->actor->allowedStudentIds === null) {
+            return;
+        }
+        [$sql, $scopeBind] = $this->actor->sqlInClause($column, $prefix);
+        $where[] = $sql;
+        foreach ($scopeBind as $k => $v) {
+            $bind[$k] = $v;
+        }
+    }
+
+    private function assertExamSessionAllowed(int $examSessionId): void
+    {
+        if ($this->actor === null || $this->actor->allowedStudentIds === null) {
+            return;
+        }
+        if (!$this->tableExists('exam_sessions')) {
+            return;
+        }
+        $stmt = $this->db()->prepare('SELECT student_id FROM exam_sessions WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $examSessionId]);
+        $studentId = $stmt->fetchColumn();
+        if ($studentId !== false) {
+            $this->assertStudentAllowed((int) $studentId);
+        }
+    }
+
+    private function assertShelfAllowed(int $shelfId): void
+    {
+        if ($this->actor === null || $this->actor->allowedStudentIds === null) {
+            return;
+        }
+        if ($this->actor->allowedStudentIds === []) {
+            throw new ApiException('دسترسی به این شلف برای شما مجاز نیست', 403, 'FORBIDDEN');
+        }
+
+        $db = $this->db();
+        if ($this->tableExists('exam_sessions')) {
+            [$sql, $bind] = $this->actor->sqlInClause('student_id', 'sh_es_sid');
+            $bind['sh_id'] = $shelfId;
+            $stmt = $db->prepare("SELECT 1 FROM exam_sessions WHERE shelf_id = :sh_id AND {$sql} LIMIT 1");
+            $stmt->execute($bind);
+            if ($stmt->fetchColumn() !== false) {
+                return;
+            }
+        }
+        if ($this->tableExists('student_shelves')) {
+            [$sql, $bind] = $this->actor->sqlInClause('student_id', 'sh_ss_sid');
+            $bind['sh_id'] = $shelfId;
+            $stmt = $db->prepare("SELECT 1 FROM student_shelves WHERE shelf_id = :sh_id AND {$sql} LIMIT 1");
+            $stmt->execute($bind);
+            if ($stmt->fetchColumn() !== false) {
+                return;
+            }
+        }
+
+        throw new ApiException('دسترسی به این شلف برای شما مجاز نیست', 403, 'FORBIDDEN');
     }
 
     private function db(): PDO
@@ -195,7 +305,7 @@ final class McpAnalyticsService
 
     /**
      * Minimal account status check used by famo-mcp to immediately revoke OAuth
-     * tokens when an admin is deactivated or downgraded from role=admin.
+     * tokens when a user is deactivated or their role changes.
      *
      * @return array{id: int, role: string, is_active: bool}
      */
@@ -236,21 +346,34 @@ final class McpAnalyticsService
         $activeStudents = 0;
         $inactiveStudents = 0;
         if ($this->tableExists('students')) {
-            $totalsRow = $db->query(
-                'SELECT SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_count,
+            $sWhere = ['1 = 1'];
+            $sBind = [];
+            $this->applyStudentScope($sWhere, $sBind, 'id', 'ov_st');
+            $sWhereSql = implode(' AND ', $sWhere);
+
+            $totStmt = $db->prepare(
+                "SELECT SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_count,
                         SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) AS inactive_count
-                   FROM students'
-            )->fetch(PDO::FETCH_ASSOC) ?: [];
+                   FROM students
+                  WHERE {$sWhereSql}"
+            );
+            $totStmt->execute($sBind);
+            $totalsRow = $totStmt->fetch(PDO::FETCH_ASSOC) ?: [];
             $activeStudents = (int) ($totalsRow['active_count'] ?? 0);
             $inactiveStudents = (int) ($totalsRow['inactive_count'] ?? 0);
 
-            $stmt = $db->query(
-                'SELECT COALESCE(field, "نامشخص") AS field, grade, COUNT(*) AS student_count
+            $fgWhere = ['is_active = 1'];
+            $fgBind = [];
+            $this->applyStudentScope($fgWhere, $fgBind, 'id', 'ov_fg');
+            $fgWhereSql = implode(' AND ', $fgWhere);
+            $stmt = $db->prepare(
+                "SELECT COALESCE(field, \"نامشخص\") AS field, grade, COUNT(*) AS student_count
                    FROM students
-                  WHERE is_active = 1
-                  GROUP BY COALESCE(field, "نامشخص"), grade
-                  ORDER BY grade ASC, field ASC'
+                  WHERE {$fgWhereSql}
+                  GROUP BY COALESCE(field, \"نامشخص\"), grade
+                  ORDER BY grade ASC, field ASC"
             );
+            $stmt->execute($fgBind);
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
                 $studentsByFieldGrade[] = [
                     'field'         => (string) $r['field'],
@@ -267,15 +390,18 @@ final class McpAnalyticsService
             'avg_percentage' => null,
         ];
         if ($this->tableExists('exam_results')) {
+            $eWhere = ['exam_date BETWEEN :from AND :to'];
+            $eBind = ['from' => $from, 'to' => $to];
+            $this->applyStudentScope($eWhere, $eBind, 'student_id', 'ov_ex');
             $stmt = $db->prepare(
                 'SELECT COUNT(*) AS rows_count,
                         COUNT(DISTINCT student_id) AS students_count,
                         COUNT(DISTINCT exam_date) AS exam_dates,
                         ROUND(AVG(percentage), 2) AS avg_percentage
                    FROM exam_results
-                  WHERE exam_date BETWEEN :from AND :to'
+                  WHERE ' . implode(' AND ', $eWhere)
             );
-            $stmt->execute(['from' => $from, 'to' => $to]);
+            $stmt->execute($eBind);
             $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
             $examsSummary = [
                 'rows_count'     => (int) ($row['rows_count'] ?? 0),
@@ -291,19 +417,38 @@ final class McpAnalyticsService
             'by_status'      => [],
         ];
         if ($this->tableExists('daily_sessions')) {
-            $stmt = $db->prepare('SELECT COUNT(*) FROM daily_sessions WHERE session_date BETWEEN :from AND :to');
-            $stmt->execute(['from' => $from, 'to' => $to]);
-            $remedialSummary['sessions_count'] = (int) $stmt->fetchColumn();
+            if ($this->isSupporter()) {
+                if ($this->tableExists('remedial_referrals')) {
+                    $dsWhere = ['ds.session_date BETWEEN :from AND :to'];
+                    $dsBind = ['from' => $from, 'to' => $to];
+                    $this->applyStudentScope($dsWhere, $dsBind, 'rr.student_id', 'ov_ds');
+                    $stmt = $db->prepare(
+                        'SELECT COUNT(DISTINCT ds.id)
+                           FROM daily_sessions ds
+                           INNER JOIN remedial_referrals rr ON rr.daily_session_id = ds.id
+                          WHERE ' . implode(' AND ', $dsWhere)
+                    );
+                    $stmt->execute($dsBind);
+                    $remedialSummary['sessions_count'] = (int) $stmt->fetchColumn();
+                }
+            } else {
+                $stmt = $db->prepare('SELECT COUNT(*) FROM daily_sessions WHERE session_date BETWEEN :from AND :to');
+                $stmt->execute(['from' => $from, 'to' => $to]);
+                $remedialSummary['sessions_count'] = (int) $stmt->fetchColumn();
+            }
         }
         if ($this->tableExists('remedial_referrals') && $this->tableExists('daily_sessions')) {
+            $rrWhere = ['ds.session_date BETWEEN :from AND :to'];
+            $rrBind = ['from' => $from, 'to' => $to];
+            $this->applyStudentScope($rrWhere, $rrBind, 'rr.student_id', 'ov_rr');
             $stmt = $db->prepare(
                 'SELECT rr.status, COUNT(*) AS cnt
                    FROM remedial_referrals rr
                    INNER JOIN daily_sessions ds ON ds.id = rr.daily_session_id
-                  WHERE ds.session_date BETWEEN :from AND :to
+                  WHERE ' . implode(' AND ', $rrWhere) . '
                   GROUP BY rr.status'
             );
-            $stmt->execute(['from' => $from, 'to' => $to]);
+            $stmt->execute($rrBind);
             $totalRef = 0;
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
                 $cnt = (int) $r['cnt'];
@@ -314,7 +459,7 @@ final class McpAnalyticsService
         }
 
         $tuitionSnapshot = null;
-        if ($this->tableExists('tuition_terms') && $this->tableExists('tuition_payments')) {
+        if ($this->canAccessAdminOps() && $this->tableExists('tuition_terms') && $this->tableExists('tuition_payments')) {
             $tuitionSnapshot = $this->tuitionSummary(['from' => $from, 'to' => $to]);
         }
 
@@ -353,6 +498,7 @@ final class McpAnalyticsService
 
         $where = ['1 = 1'];
         $bind = [];
+        $this->applyStudentScope($where, $bind, 's.id', 'ls_s');
 
         if (isset($params['search']) && is_string($params['search']) && trim($params['search']) !== '') {
             $where[] = 's.name LIKE :search';
@@ -375,8 +521,12 @@ final class McpAnalyticsService
             $bind['is_active'] = $activeVal ? 1 : 0;
         }
         if (isset($params['supporter_id']) && is_numeric($params['supporter_id'])) {
+            $reqSupporterId = (int) $params['supporter_id'];
+            if ($this->isSupporter() && $reqSupporterId !== (int) ($this->actor?->supporterId ?? 0)) {
+                throw new ApiException('دسترسی به دانش‌آموزان پشتیبان دیگر مجاز نیست', 403, 'FORBIDDEN');
+            }
             $where[] = 'COALESCE(ssa.supporter_id, s.supporter_id) = :supporter_id';
-            $bind['supporter_id'] = (int) $params['supporter_id'];
+            $bind['supporter_id'] = $reqSupporterId;
         }
 
         $whereSql = implode(' AND ', $where);
@@ -439,6 +589,7 @@ final class McpAnalyticsService
      */
     public function studentProfile(int $studentId, array $params = []): array
     {
+        $this->assertStudentAllowed($studentId);
         if (!$this->tableExists('students')) {
             throw new ApiException('دانش‌آموز یافت نشد', 404, 'NOT_FOUND');
         }
@@ -513,7 +664,7 @@ final class McpAnalyticsService
         }
 
         $tuition = null;
-        if ($this->tableExists('tuition_terms') && $this->tableExists('tuition_payments')) {
+        if ($this->canAccessAdminOps() && $this->tableExists('tuition_terms') && $this->tableExists('tuition_payments')) {
             $tStmt = $db->prepare(
                 "SELECT COUNT(*) AS term_count,
                         COALESCE(SUM(t.amount), 0) AS total_amount,
@@ -659,10 +810,12 @@ final class McpAnalyticsService
 
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null);
         [$page, $perPage, $offset] = $this->resolvePaging($params);
+        $this->assertRequestedStudentAllowed($params);
         $db = $this->db();
 
         $where = ['er.exam_date BETWEEN :from AND :to'];
         $bind = ['from' => $from, 'to' => $to];
+        $this->applyStudentScope($where, $bind, 'er.student_id', 'er_s');
 
         if (isset($params['student_id']) && is_numeric($params['student_id'])) {
             $where[] = 'er.student_id = :student_id';
@@ -762,9 +915,11 @@ final class McpAnalyticsService
             return ['from' => $from, 'to' => $to, 'subjects' => [], 'topics' => []];
         }
 
+        $this->assertRequestedStudentAllowed($params);
         $db = $this->db();
         $where = ['er.exam_date BETWEEN :from AND :to'];
         $bind = ['from' => $from, 'to' => $to];
+        $this->applyStudentScope($where, $bind, 'er.student_id', 'esa_s');
 
         if (isset($params['student_id']) && is_numeric($params['student_id'])) {
             $where[] = 'er.student_id = :student_id';
@@ -921,6 +1076,7 @@ final class McpAnalyticsService
 
         $where = ['er.exam_date BETWEEN :from AND :to'];
         $bind = ['from' => $from, 'to' => $to];
+        $this->applyStudentScope($where, $bind, 'er.student_id', 'eca_s');
         if (isset($params['grade']) && is_numeric($params['grade'])) {
             $where[] = 's.grade = :grade';
             $bind['grade'] = (int) $params['grade'];
@@ -1027,8 +1183,10 @@ final class McpAnalyticsService
         [$page, $perPage, $offset] = $this->resolvePaging($params);
         $db = $this->db();
 
+        $this->assertRequestedStudentAllowed($params);
         $where = ['es.exam_date BETWEEN :from AND :to'];
         $bind = ['from' => $from, 'to' => $to];
+        $this->applyStudentScope($where, $bind, 'es.student_id', 'es_s');
 
         if (isset($params['student_id']) && is_numeric($params['student_id'])) {
             $where[] = 'es.student_id = :student_id';
@@ -1127,10 +1285,12 @@ final class McpAnalyticsService
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null);
         $db = $this->db();
 
+        $this->assertRequestedStudentAllowed($params);
         $progress = ['needs_review' => 0, 'mastered' => 0, 'total' => 0, 'mastery_rate' => 0.0];
         if ($this->tableExists('student_notebook_progress') && $this->tableExists('students')) {
             $where = ['1 = 1'];
             $bind = [];
+            $this->applyStudentScope($where, $bind, 'p.student_id', 'nbp_s');
             if (isset($params['student_id']) && is_numeric($params['student_id'])) {
                 $where[] = 'p.student_id = :student_id';
                 $bind['student_id'] = (int) $params['student_id'];
@@ -1176,6 +1336,7 @@ final class McpAnalyticsService
                 'from_dt' => IranDay::dayBoundsUtc($from)['start'],
                 'to_dt'   => IranDay::dayBoundsUtc($to)['end'],
             ];
+            $this->applyStudentScope($where, $bind, 'q.student_id', 'nbq_s');
             if (isset($params['student_id']) && is_numeric($params['student_id'])) {
                 $where[] = 'q.student_id = :student_id';
                 $bind['student_id'] = (int) $params['student_id'];
@@ -1280,19 +1441,48 @@ final class McpAnalyticsService
             $where[] = 'oe.source_type = :source_type';
             $bind['source_type'] = $st;
         }
+        $hasAssign = $this->tableExists('online_exam_assignments');
+        if ($this->isSupporter() && (!$hasAssign || $this->actor?->allowedStudentIds === [])) {
+            return ['data' => [], 'pagination' => Pagination::build($page, $perPage, 0)];
+        }
+
+        if ($this->isSupporter() && $this->actor !== null) {
+            [$oeScopeSql, $oeScopeBind] = $this->actor->sqlInClause('a_scope.student_id', 'oe_ex');
+            $where[] = "EXISTS (SELECT 1 FROM online_exam_assignments a_scope WHERE a_scope.online_exam_id = oe.id AND {$oeScopeSql})";
+            foreach ($oeScopeBind as $k => $v) {
+                $bind[$k] = $v;
+            }
+        }
         $whereSql = implode(' AND ', $where);
 
         $countStmt = $db->prepare("SELECT COUNT(*) FROM online_exams oe WHERE {$whereSql}");
         $countStmt->execute($bind);
         $total = (int) $countStmt->fetchColumn();
 
-        $hasAssign = $this->tableExists('online_exam_assignments');
-        $aggCols = $hasAssign
-            ? "(SELECT COUNT(*) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id) AS assigned_count,
-               (SELECT COUNT(*) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id AND a.status = 'in_progress') AS in_progress_count,
-               (SELECT COUNT(*) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id AND a.status = 'submitted') AS submitted_count,
-               (SELECT ROUND(AVG(a.percentage), 2) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id AND a.status = 'submitted') AS avg_percentage"
-            : '0 AS assigned_count, 0 AS in_progress_count, 0 AS submitted_count, NULL AS avg_percentage';
+        $aggBind = [];
+        if ($hasAssign) {
+            $a1Cond = '';
+            $a2Cond = '';
+            $a3Cond = '';
+            $a4Cond = '';
+            if ($this->isSupporter() && $this->actor !== null) {
+                [$s1, $b1] = $this->actor->sqlInClause('a.student_id', 'oe_a1');
+                [$s2, $b2] = $this->actor->sqlInClause('a.student_id', 'oe_a2');
+                [$s3, $b3] = $this->actor->sqlInClause('a.student_id', 'oe_a3');
+                [$s4, $b4] = $this->actor->sqlInClause('a.student_id', 'oe_a4');
+                $a1Cond = " AND {$s1}";
+                $a2Cond = " AND {$s2}";
+                $a3Cond = " AND {$s3}";
+                $a4Cond = " AND {$s4}";
+                $aggBind = $b1 + $b2 + $b3 + $b4;
+            }
+            $aggCols = "(SELECT COUNT(*) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id{$a1Cond}) AS assigned_count,
+               (SELECT COUNT(*) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id AND a.status = 'in_progress'{$a2Cond}) AS in_progress_count,
+               (SELECT COUNT(*) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id AND a.status = 'submitted'{$a3Cond}) AS submitted_count,
+               (SELECT ROUND(AVG(a.percentage), 2) FROM online_exam_assignments a WHERE a.online_exam_id = oe.id AND a.status = 'submitted'{$a4Cond}) AS avg_percentage";
+        } else {
+            $aggCols = '0 AS assigned_count, 0 AS in_progress_count, 0 AS submitted_count, NULL AS avg_percentage';
+        }
 
         $stmt = $db->prepare(
             "SELECT oe.id, oe.title, oe.exam_date, oe.source_type, oe.allowed_mode,
@@ -1303,7 +1493,7 @@ final class McpAnalyticsService
               ORDER BY oe.exam_date DESC, oe.id DESC
               LIMIT :limit OFFSET :offset"
         );
-        foreach ($bind as $k => $v) {
+        foreach ($bind + $aggBind as $k => $v) {
             $stmt->bindValue(':' . $k, $v);
         }
         $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1363,16 +1553,19 @@ final class McpAnalyticsService
         $assignments = [];
         $scores = [];
         if ($this->tableExists('online_exam_assignments') && $this->tableExists('students')) {
+            $aWhere = ['a.online_exam_id = :eid'];
+            $aBind = ['eid' => $examId];
+            $this->applyStudentScope($aWhere, $aBind, 'a.student_id', 'oed_s');
             $aStmt = $db->prepare(
                 'SELECT a.student_id, s.name AS student_name, s.grade, s.field,
                         a.status, a.selected_mode, a.started_at, a.submitted_at,
                         a.correct_count, a.wrong_count, a.blank_count, a.percentage, a.exam_session_id
                    FROM online_exam_assignments a
                    INNER JOIN students s ON s.id = a.student_id
-                  WHERE a.online_exam_id = :eid
+                  WHERE ' . implode(' AND ', $aWhere) . '
                   ORDER BY a.status DESC, a.percentage DESC, s.name ASC'
             );
-            $aStmt->execute(['eid' => $examId]);
+            $aStmt->execute($aBind);
             foreach ($aStmt->fetchAll(PDO::FETCH_ASSOC) as $a) {
                 $pct = $a['percentage'] !== null ? (float) $a['percentage'] : null;
                 if ($a['status'] === 'submitted' && $pct !== null) {
@@ -1394,6 +1587,9 @@ final class McpAnalyticsService
                     'exam_session_id' => $a['exam_session_id'] !== null ? (int) $a['exam_session_id'] : null,
                 ];
             }
+        }
+        if ($this->isSupporter() && $assignments === []) {
+            throw new ApiException('دسترسی به این آزمون آنلاین برای شما مجاز نیست', 403, 'FORBIDDEN');
         }
 
         sort($scores);
@@ -1440,12 +1636,14 @@ final class McpAnalyticsService
             return ['from' => $from, 'to' => $to, 'total_marks' => 0, 'by_tag' => [], 'by_lesson' => [], 'by_instructor' => []];
         }
 
+        $this->assertRequestedStudentAllowed($params);
         $db = $this->db();
         $where = ['m.created_at >= :from_dt AND m.created_at < :to_dt'];
         $bind = [
             'from_dt' => IranDay::dayBoundsUtc($from)['start'],
             'to_dt'   => IranDay::dayBoundsUtc($to)['end'],
         ];
+        $this->applyStudentScope($where, $bind, 'm.student_id', 'tm_s');
 
         $hasStudents = $this->tableExists('students');
         $studentJoin = $hasStudents ? 'INNER JOIN students s ON s.id = m.student_id' : '';
@@ -1582,6 +1780,25 @@ final class McpAnalyticsService
             $where[] = 'ds.status = :status';
             $bind['status'] = $st;
         }
+        $hasDss = $this->tableExists('daily_session_students');
+        $hasRefs = $this->tableExists('remedial_referrals');
+        if ($this->isSupporter()) {
+            if ($this->actor?->allowedStudentIds === [] || (!$hasDss && !$hasRefs)) {
+                return ['data' => [], 'pagination' => Pagination::build($page, $perPage, 0)];
+            }
+            $exParts = [];
+            if ($hasRefs && $this->actor !== null) {
+                [$rExSql, $rExBind] = $this->actor->sqlInClause('rr_sc.student_id', 'ds_rr_sc');
+                $exParts[] = "EXISTS (SELECT 1 FROM remedial_referrals rr_sc WHERE rr_sc.daily_session_id = ds.id AND {$rExSql})";
+                $bind += $rExBind;
+            }
+            if ($hasDss && $this->actor !== null) {
+                [$dExSql, $dExBind] = $this->actor->sqlInClause('dss_sc.student_id', 'ds_dss_sc');
+                $exParts[] = "EXISTS (SELECT 1 FROM daily_session_students dss_sc WHERE dss_sc.daily_session_id = ds.id AND dss_sc.removed_at IS NULL AND {$dExSql})";
+                $bind += $dExBind;
+            }
+            $where[] = '(' . implode(' OR ', $exParts) . ')';
+        }
         $whereSql = implode(' AND ', $where);
 
         $countStmt = $db->prepare("SELECT COUNT(*) FROM daily_sessions ds WHERE {$whereSql}");
@@ -1590,18 +1807,41 @@ final class McpAnalyticsService
 
         $tplJoin = $this->tableExists('session_templates') ? 'LEFT JOIN session_templates st ON st.id = ds.template_id' : '';
         $tplCol = $this->tableExists('session_templates') ? 'st.name AS template_name' : 'NULL AS template_name';
-        $dssCols = $this->tableExists('daily_session_students')
-            ? "(SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL) AS student_count,
-               (SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL AND dss.attendance_status <> 'absent') AS present_count,
-               (SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL AND dss.attendance_status = 'absent') AS absent_count,
-               (SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL AND dss.exam_started_at IS NOT NULL) AS exam_entered_count"
-            : '0 AS student_count, 0 AS present_count, 0 AS absent_count, 0 AS exam_entered_count';
-        $refCols = $this->tableExists('remedial_referrals')
-            ? "(SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status IN ('referred','in_progress','completed')) AS referral_count,
-               (SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status = 'completed') AS completed_count,
-               (SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status = 'no_show') AS no_show_count,
-               (SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status = 'cancelled') AS cancelled_count"
-            : '0 AS referral_count, 0 AS completed_count, 0 AS no_show_count, 0 AS cancelled_count';
+        $aggBind = [];
+        if ($hasDss) {
+            $d1 = ''; $d2 = ''; $d3 = ''; $d4 = '';
+            if ($this->isSupporter() && $this->actor !== null) {
+                [$s1, $b1] = $this->actor->sqlInClause('dss.student_id', 'ds_d1');
+                [$s2, $b2] = $this->actor->sqlInClause('dss.student_id', 'ds_d2');
+                [$s3, $b3] = $this->actor->sqlInClause('dss.student_id', 'ds_d3');
+                [$s4, $b4] = $this->actor->sqlInClause('dss.student_id', 'ds_d4');
+                $d1 = " AND {$s1}"; $d2 = " AND {$s2}"; $d3 = " AND {$s3}"; $d4 = " AND {$s4}";
+                $aggBind += $b1 + $b2 + $b3 + $b4;
+            }
+            $dssCols = "(SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL{$d1}) AS student_count,
+               (SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL AND dss.attendance_status <> 'absent'{$d2}) AS present_count,
+               (SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL AND dss.attendance_status = 'absent'{$d3}) AS absent_count,
+               (SELECT COUNT(*) FROM daily_session_students dss WHERE dss.daily_session_id = ds.id AND dss.removed_at IS NULL AND dss.exam_started_at IS NOT NULL{$d4}) AS exam_entered_count";
+        } else {
+            $dssCols = '0 AS student_count, 0 AS present_count, 0 AS absent_count, 0 AS exam_entered_count';
+        }
+        if ($hasRefs) {
+            $r1 = ''; $r2 = ''; $r3 = ''; $r4 = '';
+            if ($this->isSupporter() && $this->actor !== null) {
+                [$s1, $b1] = $this->actor->sqlInClause('rr.student_id', 'ds_r1');
+                [$s2, $b2] = $this->actor->sqlInClause('rr.student_id', 'ds_r2');
+                [$s3, $b3] = $this->actor->sqlInClause('rr.student_id', 'ds_r3');
+                [$s4, $b4] = $this->actor->sqlInClause('rr.student_id', 'ds_r4');
+                $r1 = " AND {$s1}"; $r2 = " AND {$s2}"; $r3 = " AND {$s3}"; $r4 = " AND {$s4}";
+                $aggBind += $b1 + $b2 + $b3 + $b4;
+            }
+            $refCols = "(SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status IN ('referred','in_progress','completed'){$r1}) AS referral_count,
+               (SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status = 'completed'{$r2}) AS completed_count,
+               (SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status = 'no_show'{$r3}) AS no_show_count,
+               (SELECT COUNT(*) FROM remedial_referrals rr WHERE rr.daily_session_id = ds.id AND rr.status = 'cancelled'{$r4}) AS cancelled_count";
+        } else {
+            $refCols = '0 AS referral_count, 0 AS completed_count, 0 AS no_show_count, 0 AS cancelled_count';
+        }
 
         $stmt = $db->prepare(
             "SELECT ds.id, ds.session_date, {$tplCol}, ds.status, ds.opened_at, ds.closed_at,
@@ -1612,7 +1852,7 @@ final class McpAnalyticsService
               ORDER BY ds.session_date DESC, ds.id DESC
               LIMIT :limit OFFSET :offset"
         );
-        foreach ($bind as $k => $v) {
+        foreach ($bind + $aggBind as $k => $v) {
             $stmt->bindValue(':' . $k, $v);
         }
         $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1663,8 +1903,10 @@ final class McpAnalyticsService
         [$page, $perPage, $offset] = $this->resolvePaging($params);
         $db = $this->db();
 
+        $this->assertRequestedStudentAllowed($params);
         $where = ['ds.session_date BETWEEN :from AND :to'];
         $bind = ['from' => $from, 'to' => $to];
+        $this->applyStudentScope($where, $bind, 'rr.student_id', 'rf_s');
 
         if (isset($params['student_id']) && is_numeric($params['student_id'])) {
             $where[] = 'rr.student_id = :student_id';
@@ -1819,6 +2061,10 @@ final class McpAnalyticsService
         $cCol = $hasClasses ? "COALESCE(tc.name, 'نامشخص')" : "'نامشخص'";
         $iCol = ($hasClasses && $hasInstructors) ? "COALESCE(i.name, 'نامشخص')" : "'نامشخص'";
 
+        $rcWhere = ['ds.session_date BETWEEN :from AND :to'];
+        $rcBind = ['from' => $from, 'to' => $to];
+        $this->applyStudentScope($rcWhere, $rcBind, 'rr.student_id', 're_c');
+
         $stmt = $db->prepare(
             "SELECT rr.classroom_id, {$cCol} AS classroom_name, {$iCol} AS instructor_name,
                     COUNT(*) AS total,
@@ -1829,11 +2075,11 @@ final class McpAnalyticsService
                INNER JOIN daily_sessions ds ON ds.id = rr.daily_session_id
                {$cJoin}
                {$iJoin}
-              WHERE ds.session_date BETWEEN :from AND :to
+              WHERE " . implode(' AND ', $rcWhere) . "
               GROUP BY rr.classroom_id, {$cCol}, {$iCol}
               ORDER BY total DESC"
         );
-        $stmt->execute(['from' => $from, 'to' => $to]);
+        $stmt->execute($rcBind);
         $byClassroom = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
             $tot = (int) $r['total'];
@@ -1855,6 +2101,10 @@ final class McpAnalyticsService
         // Before/after percentage comparison per classroom using classroom_lessons when available
         $samples = [];
         if ($this->tableExists('exam_results') && $this->tableExists('classroom_lessons')) {
+            $rsWhere = ['ds.session_date BETWEEN :from AND :to', "rr.status = 'completed'"];
+            $rsBind = ['from' => $from, 'to' => $to];
+            $this->applyStudentScope($rsWhere, $rsBind, 'rr.student_id', 're_s');
+
             $refStmt = $db->prepare(
                 "SELECT rr.id AS referral_id, rr.student_id, rr.classroom_id, ds.session_date,
                         {$cCol} AS classroom_name, {$iCol} AS instructor_name,
@@ -1864,12 +2114,11 @@ final class McpAnalyticsService
                    INNER JOIN classroom_lessons cl ON cl.classroom_id = rr.classroom_id
                    {$cJoin}
                    {$iJoin}
-                  WHERE ds.session_date BETWEEN :from AND :to
-                    AND rr.status = 'completed'
+                  WHERE " . implode(' AND ', $rsWhere) . "
                   ORDER BY ds.session_date DESC
                   LIMIT 150"
             );
-            $refStmt->execute(['from' => $from, 'to' => $to]);
+            $refStmt->execute($rsBind);
 
             $beforeStmt = $db->prepare(
                 'SELECT ROUND(AVG(percentage), 2) FROM exam_results
@@ -1925,9 +2174,11 @@ final class McpAnalyticsService
         $summary = ['present' => 0, 'absent' => 0, 'excused' => 0, 'total' => 0, 'attendance_rate' => 0.0];
         $byStudent = [];
 
+        $this->assertRequestedStudentAllowed($params);
         if ($this->tableExists('daily_attendance') && $this->tableExists('students')) {
             $where = ['da.attendance_date BETWEEN :from AND :to', 'da.removed_at IS NULL', 'da.student_id IS NOT NULL'];
             $bind = ['from' => $from, 'to' => $to];
+            $this->applyStudentScope($where, $bind, 'da.student_id', 'sa_s');
             if (isset($params['student_id']) && is_numeric($params['student_id'])) {
                 $where[] = 'da.student_id = :student_id';
                 $bind['student_id'] = (int) $params['student_id'];
@@ -1992,6 +2243,7 @@ final class McpAnalyticsService
      */
     public function teacherAttendance(array $params = []): array
     {
+        $this->requireAdminOps();
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null);
         if (!$this->tableExists('teacher_checkins') || !$this->tableExists('daily_sessions')) {
             return ['from' => $from, 'to' => $to, 'summary' => ['total' => 0, 'qr' => 0, 'manual' => 0], 'records' => []];
@@ -2069,6 +2321,7 @@ final class McpAnalyticsService
      */
     public function tuitionSummary(array $params = []): array
     {
+        $this->requireAdminOps();
         if (!$this->tableExists('tuition_terms') || !$this->tableExists('tuition_payments')) {
             return ['terms_count' => 0, 'total_billed' => 0, 'total_paid' => 0, 'total_remaining' => 0, 'overdue_terms_count' => 0, 'overdue_amount' => 0, 'by_method' => []];
         }
@@ -2149,6 +2402,7 @@ final class McpAnalyticsService
      */
     public function tuitionTerms(array $params = []): array
     {
+        $this->requireAdminOps();
         if (!$this->tableExists('tuition_terms') || !$this->tableExists('tuition_payments') || !$this->tableExists('subscriptions') || !$this->tableExists('students')) {
             return ['data' => [], 'pagination' => Pagination::build(1, self::DEFAULT_PER_PAGE, 0)];
         }
@@ -2262,6 +2516,7 @@ final class McpAnalyticsService
      */
     public function appointments(array $params = []): array
     {
+        $this->requireAppointmentsAccess();
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null, 30);
         if (!$this->tableExists('appointments') || !$this->tableExists('students')) {
             return ['from' => $from, 'to' => $to, 'by_status' => [], 'items' => [], 'pagination' => Pagination::build(1, self::DEFAULT_PER_PAGE, 0)];
@@ -2345,6 +2600,7 @@ final class McpAnalyticsService
      */
     public function activityLogs(array $params = []): array
     {
+        $this->requireAdminOps();
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null, 30);
         if (!$this->tableExists('staff_activity_logs')) {
             return ['from' => $from, 'to' => $to, 'total_logs' => 0, 'by_role' => [], 'by_module' => [], 'recent' => [], 'pagination' => Pagination::build(1, self::DEFAULT_PER_PAGE, 0)];
@@ -2455,6 +2711,7 @@ final class McpAnalyticsService
      */
     public function smsStats(array $params = []): array
     {
+        $this->requireAdminOps();
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null, 30);
         if (!$this->tableExists('sms_log')) {
             return ['from' => $from, 'to' => $to, 'total_messages' => 0, 'total_segments' => 0, 'total_cost' => 0.0, 'by_status' => [], 'by_purpose' => [], 'by_provider' => []];
@@ -2550,6 +2807,13 @@ final class McpAnalyticsService
      */
     public function difficultyAnalytics(array $params = []): array
     {
+        $this->assertRequestedStudentAllowed($params);
+        if (isset($params['exam_session_id']) && is_numeric($params['exam_session_id'])) {
+            $this->assertExamSessionAllowed((int) $params['exam_session_id']);
+        }
+        if ($this->actor !== null && $this->actor->allowedStudentIds !== null) {
+            $params['allowed_student_ids'] = $this->actor->allowedStudentIds;
+        }
         return (new QuestionAnalyticsService($this->db, $this->catalog))->difficultyBreakdown($params);
     }
 
@@ -2559,6 +2823,13 @@ final class McpAnalyticsService
      */
     public function referenceAnalytics(array $params = []): array
     {
+        $this->assertRequestedStudentAllowed($params);
+        if (isset($params['exam_session_id']) && is_numeric($params['exam_session_id'])) {
+            $this->assertExamSessionAllowed((int) $params['exam_session_id']);
+        }
+        if ($this->actor !== null && $this->actor->allowedStudentIds !== null) {
+            $params['allowed_student_ids'] = $this->actor->allowedStudentIds;
+        }
         return (new QuestionAnalyticsService($this->db, $this->catalog))->referenceBreakdown($params);
     }
 
@@ -2568,6 +2839,11 @@ final class McpAnalyticsService
      */
     public function shelfDifficultyProfile(array $params = []): array
     {
+        if (isset($params['exam_session_id']) && is_numeric($params['exam_session_id'])) {
+            $this->assertExamSessionAllowed((int) $params['exam_session_id']);
+        } elseif (isset($params['shelf_id']) && is_numeric($params['shelf_id'])) {
+            $this->assertShelfAllowed((int) $params['shelf_id']);
+        }
         return (new QuestionAnalyticsService($this->db, $this->catalog))->shelfDifficultyProfile($params);
     }
 }
