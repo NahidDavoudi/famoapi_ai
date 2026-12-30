@@ -251,14 +251,15 @@ final class RateLimitMiddleware implements MiddlewareInterface
     }
 
     /**
-     * Per-service-key fixed window for /api/v1/mcp/* so LLM loops cannot overload DB.
+     * Service-key ceiling plus per-actor fixed window for /api/v1/mcp/* so one user's
+     * LLM loop cannot starve admins, staff, or other students.
      *
      * @param array<string, mixed> $cfg
      * @return array{allowed: bool, retry_after: int, limit: int, remaining: int, degraded: bool}|null
      */
     private function checkMcpService(ServerRequestInterface $request, array $cfg, string $ip): ?array
     {
-        $max = $this->maxAttempts ?? (int) ($cfg['mcp_service_max'] ?? 120);
+        $max = $this->maxAttempts ?? (int) ($cfg['mcp_service_max'] ?? 600);
         $window = $this->windowSeconds ?? (int) ($cfg['mcp_service_window'] ?? 60);
 
         if ($max <= 0) {
@@ -266,8 +267,34 @@ final class RateLimitMiddleware implements MiddlewareInterface
         }
 
         $rawKey = trim($request->getHeaderLine('X-Mcp-Key'));
+        if ($rawKey === '') {
+            $rawKey = trim($request->getHeaderLine('X-Mcp-Write-Key'));
+        }
         $identifier = $rawKey !== '' ? ('key:' . hash('sha256', $rawKey)) : ('ip:' . $ip);
 
-        return RateLimiter::attemptFixedWindow(RateLimiter::key($this->scope, $identifier), $max, $window);
+        $serviceStatus = RateLimiter::attemptFixedWindow(RateLimiter::key($this->scope, $identifier), $max, $window);
+        if (!$serviceStatus['allowed']) {
+            return $serviceStatus;
+        }
+
+        $rawActorId = trim($request->getHeaderLine('X-Mcp-Actor-Id'));
+        if ($rawActorId !== '' && ctype_digit($rawActorId) && (int) $rawActorId > 0) {
+            $actorRole = strtolower(trim($request->getHeaderLine('X-Mcp-Actor-Role')));
+            $defaultActorMax = $actorRole === 'student'
+                ? (int) ($_ENV['MCP_STUDENT_RATE_MAX'] ?? 60)
+                : (int) ($_ENV['MCP_ACTOR_RATE_MAX'] ?? 120);
+            $actorMax = $defaultActorMax > 0 ? $defaultActorMax : 60;
+            $actorStatus = RateLimiter::attemptFixedWindow(
+                RateLimiter::key('mcp:actor', $rawActorId),
+                $actorMax,
+                $window
+            );
+            if (!$actorStatus['allowed']) {
+                return $actorStatus;
+            }
+            return $actorStatus;
+        }
+
+        return $serviceStatus;
     }
 }

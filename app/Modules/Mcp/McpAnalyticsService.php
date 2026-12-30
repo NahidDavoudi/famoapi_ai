@@ -72,6 +72,23 @@ final class McpAnalyticsService
         return $this->actor !== null && $this->actor->isSupporter();
     }
 
+    private function isStudent(): bool
+    {
+        return $this->actor !== null && $this->actor->isStudent();
+    }
+
+    private function isStudentScoped(): bool
+    {
+        return $this->actor !== null && $this->actor->allowedStudentIds !== null;
+    }
+
+    private function requireStaffAnalytics(): void
+    {
+        if ($this->actor !== null && !$this->actor->canAccessStaffAnalytics()) {
+            throw new ApiException('دسترسی به این بخش برای نقش دانش‌آموز مجاز نیست', 403, 'FORBIDDEN');
+        }
+    }
+
     private function assertStudentAllowed(int $studentId): void
     {
         if ($this->actor !== null) {
@@ -324,11 +341,66 @@ final class McpAnalyticsService
             throw new ApiException('کاربر یافت نشد', 404, 'NOT_FOUND');
         }
 
+        $role = strtolower(trim((string) ($row['role'] ?? '')));
+        $isActive = ((int) ($row['is_active'] ?? 0)) === 1;
+        if ($isActive && $role === McpActorContext::ROLE_STUDENT) {
+            $linkStmt = $this->db()->prepare('SELECT linked_id FROM users WHERE id = :id LIMIT 1');
+            $linkStmt->execute(['id' => $userId]);
+            $linkedRaw = $linkStmt->fetchColumn();
+            $linkedId = is_numeric($linkedRaw) ? (int) $linkedRaw : 0;
+            if ($linkedId <= 0) {
+                $isActive = false;
+            } elseif ($this->tableExists('students')) {
+                $stStmt = $this->db()->prepare('SELECT is_active FROM students WHERE id = :id LIMIT 1');
+                $stStmt->execute(['id' => $linkedId]);
+                $stActive = $stStmt->fetchColumn();
+                $isActive = $stActive !== false && ((int) $stActive) === 1;
+            }
+        }
+
         return [
             'id'        => (int) $row['id'],
-            'role'      => strtolower(trim((string) ($row['role'] ?? ''))),
-            'is_active' => ((int) ($row['is_active'] ?? 0)) === 1,
+            'role'      => $role,
+            'is_active' => $isActive,
         ];
+    }
+
+    /**
+     * Minimal PII-safe identity of the current MCP actor (especially helpful for students
+     * to discover their own `students.id` without calling staff-only `/students`).
+     *
+     * @return array<string, mixed>
+     */
+    public function me(): array
+    {
+        if ($this->actor === null) {
+            return ['user_id' => null, 'role' => McpActorContext::ROLE_ADMIN];
+        }
+
+        $out = [
+            'user_id'      => $this->actor->userId,
+            'role'         => $this->actor->role,
+            'supporter_id' => $this->actor->supporterId,
+            'student_id'   => $this->actor->studentId,
+            'name'         => null,
+            'grade'        => null,
+            'field'        => null,
+        ];
+
+        if ($this->actor->isStudent() && $this->actor->studentId !== null && $this->tableExists('students')) {
+            $stmt = $this->db()->prepare(
+                'SELECT name, grade, field FROM students WHERE id = :id LIMIT 1'
+            );
+            $stmt->execute(['id' => $this->actor->studentId]);
+            $student = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($student) {
+                $out['name'] = (string) $student['name'];
+                $out['grade'] = (int) $student['grade'];
+                $out['field'] = $student['field'] !== null ? (string) $student['field'] : null;
+            }
+        }
+
+        return $out;
     }
 
     // ---------------------------------------------------------------- Overview
@@ -339,6 +411,7 @@ final class McpAnalyticsService
      */
     public function overview(array $params = []): array
     {
+        $this->requireStaffAnalytics();
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null, 30);
         $db = $this->db();
 
@@ -489,6 +562,7 @@ final class McpAnalyticsService
      */
     public function listStudents(array $params = []): array
     {
+        $this->requireStaffAnalytics();
         if (!$this->tableExists('students')) {
             return ['data' => [], 'pagination' => Pagination::build(1, self::DEFAULT_PER_PAGE, 0)];
         }
@@ -1064,6 +1138,7 @@ final class McpAnalyticsService
      */
     public function examCohortAnalytics(array $params = []): array
     {
+        $this->requireStaffAnalytics();
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null, 120);
         if (!$this->tableExists('exam_results') || !$this->tableExists('students')) {
             return ['from' => $from, 'to' => $to, 'granularity' => 'week', 'buckets' => []];
@@ -1442,11 +1517,11 @@ final class McpAnalyticsService
             $bind['source_type'] = $st;
         }
         $hasAssign = $this->tableExists('online_exam_assignments');
-        if ($this->isSupporter() && (!$hasAssign || $this->actor?->allowedStudentIds === [])) {
+        if ($this->isStudentScoped() && (!$hasAssign || $this->actor?->allowedStudentIds === [])) {
             return ['data' => [], 'pagination' => Pagination::build($page, $perPage, 0)];
         }
 
-        if ($this->isSupporter() && $this->actor !== null) {
+        if ($this->isStudentScoped() && $this->actor !== null) {
             [$oeScopeSql, $oeScopeBind] = $this->actor->sqlInClause('a_scope.student_id', 'oe_ex');
             $where[] = "EXISTS (SELECT 1 FROM online_exam_assignments a_scope WHERE a_scope.online_exam_id = oe.id AND {$oeScopeSql})";
             foreach ($oeScopeBind as $k => $v) {
@@ -1465,7 +1540,7 @@ final class McpAnalyticsService
             $a2Cond = '';
             $a3Cond = '';
             $a4Cond = '';
-            if ($this->isSupporter() && $this->actor !== null) {
+            if ($this->isStudentScoped() && $this->actor !== null) {
                 [$s1, $b1] = $this->actor->sqlInClause('a.student_id', 'oe_a1');
                 [$s2, $b2] = $this->actor->sqlInClause('a.student_id', 'oe_a2');
                 [$s3, $b3] = $this->actor->sqlInClause('a.student_id', 'oe_a3');
@@ -1588,7 +1663,7 @@ final class McpAnalyticsService
                 ];
             }
         }
-        if ($this->isSupporter() && $assignments === []) {
+        if ($this->isStudentScoped() && $assignments === []) {
             throw new ApiException('دسترسی به این آزمون آنلاین برای شما مجاز نیست', 403, 'FORBIDDEN');
         }
 
@@ -1652,6 +1727,9 @@ final class McpAnalyticsService
             $bind['student_id'] = (int) $params['student_id'];
         }
         if (isset($params['instructor_id']) && is_numeric($params['instructor_id'])) {
+            if ($this->isStudent()) {
+                throw new ApiException('فیلتر یا مقایسهٔ دبیران برای دانش‌آموز مجاز نیست', 403, 'FORBIDDEN');
+            }
             $where[] = 'm.instructor_id = :instructor_id';
             $bind['instructor_id'] = (int) $params['instructor_id'];
         }
@@ -1717,29 +1795,31 @@ final class McpAnalyticsService
             ];
         }
 
-        $hasInstructors = $this->tableExists('instructors');
-        $instJoin = $hasInstructors ? 'LEFT JOIN instructors i ON i.id = m.instructor_id' : '';
-        $instName = $hasInstructors ? "COALESCE(i.name, 'نامشخص')" : "'نامشخص'";
-        $iStmt = $db->prepare(
-            "SELECT m.instructor_id, {$instName} AS instructor_name,
-                    COUNT(*) AS marks_count,
-                    COUNT(DISTINCT m.student_id) AS students_count
-               FROM teacher_question_marks m
-               {$studentJoin}
-               {$instJoin}
-              WHERE {$whereSql}
-              GROUP BY m.instructor_id, {$instName}
-              ORDER BY marks_count DESC"
-        );
-        $iStmt->execute($bind);
         $byInstructor = [];
-        foreach ($iStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
-            $byInstructor[] = [
-                'instructor_id'   => (int) $r['instructor_id'],
-                'instructor_name' => (string) $r['instructor_name'],
-                'marks_count'     => (int) $r['marks_count'],
-                'students_count'  => (int) $r['students_count'],
-            ];
+        if (!$this->isStudent()) {
+            $hasInstructors = $this->tableExists('instructors');
+            $instJoin = $hasInstructors ? 'LEFT JOIN instructors i ON i.id = m.instructor_id' : '';
+            $instName = $hasInstructors ? "COALESCE(i.name, 'نامشخص')" : "'نامشخص'";
+            $iStmt = $db->prepare(
+                "SELECT m.instructor_id, {$instName} AS instructor_name,
+                        COUNT(*) AS marks_count,
+                        COUNT(DISTINCT m.student_id) AS students_count
+                   FROM teacher_question_marks m
+                   {$studentJoin}
+                   {$instJoin}
+                  WHERE {$whereSql}
+                  GROUP BY m.instructor_id, {$instName}
+                  ORDER BY marks_count DESC"
+            );
+            $iStmt->execute($bind);
+            foreach ($iStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $byInstructor[] = [
+                    'instructor_id'   => (int) $r['instructor_id'],
+                    'instructor_name' => (string) $r['instructor_name'],
+                    'marks_count'     => (int) $r['marks_count'],
+                    'students_count'  => (int) $r['students_count'],
+                ];
+            }
         }
 
         return [
@@ -1762,6 +1842,7 @@ final class McpAnalyticsService
      */
     public function dailySessions(array $params = []): array
     {
+        $this->requireStaffAnalytics();
         if (!$this->tableExists('daily_sessions')) {
             return ['data' => [], 'pagination' => Pagination::build(1, self::DEFAULT_PER_PAGE, 0)];
         }
@@ -2048,6 +2129,7 @@ final class McpAnalyticsService
      */
     public function referralEffectiveness(array $params = []): array
     {
+        $this->requireStaffAnalytics();
         [$from, $to] = $this->resolveDateRange($params['from'] ?? null, $params['to'] ?? null, 120);
         if (!$this->tableExists('remedial_referrals') || !$this->tableExists('daily_sessions')) {
             return ['from' => $from, 'to' => $to, 'by_classroom' => [], 'before_after_samples' => []];

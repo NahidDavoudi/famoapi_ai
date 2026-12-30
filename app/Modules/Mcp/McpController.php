@@ -82,7 +82,7 @@ final class McpController
     #[OA\Get(
         path: '/api/v1/mcp/admins/{id}/status',
         tags: ['MCP'],
-        summary: 'Minimal active status check for an MCP user (admin, internal_manager, or supporter)',
+        summary: 'Minimal active status check for an MCP user (admin, internal_manager, supporter, or student)',
         operationId: 'mcpAdminStatus',
         security: [['mcpServiceKey' => []]],
         parameters: [
@@ -98,6 +98,24 @@ final class McpController
     public function adminStatus(Request $request, Response $response, array $args): Response
     {
         return $this->ok($response, $this->service->adminStatus((int) $args['id']));
+    }
+
+    #[OA\Get(
+        path: '/api/v1/mcp/me',
+        tags: ['MCP'],
+        summary: 'Minimal PII-safe identity of the current MCP actor',
+        operationId: 'mcpMe',
+        security: [['mcpServiceKey' => []]],
+        responses: [
+            new OA\Response(response: 200, description: 'Current actor identity', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
+            new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
+            new OA\Response(response: 403, ref: '#/components/responses/Forbidden'),
+        ]
+    )]
+    public function me(Request $request, Response $response): Response
+    {
+        $this->applyActor($request);
+        return $this->ok($response, $this->service->me());
     }
 
     #[OA\Get(
@@ -735,6 +753,9 @@ final class McpController
     public function examBuilderFacets(Request $request, Response $response): Response
     {
         $actor = $this->applyActor($request);
+        if (!$actor->canAccessExamBuilder()) {
+            throw new ApiException('دسترسی به ساخت آزمون برای نقش دانش‌آموز مجاز نیست', 403, 'FORBIDDEN');
+        }
         $params = $request->getQueryParams();
         if (array_key_exists('student_id', $params) && $params['student_id'] !== '' && $params['student_id'] !== null) {
             $sid = $this->extractPositiveStudentId($params);
@@ -763,6 +784,9 @@ final class McpController
     public function examBuilderPreview(Request $request, Response $response): Response
     {
         $actor = $this->applyActor($request);
+        if (!$actor->canAccessExamBuilder()) {
+            throw new ApiException('دسترسی به ساخت آزمون برای نقش دانش‌آموز مجاز نیست', 403, 'FORBIDDEN');
+        }
         $body = (array) ($request->getParsedBody() ?? []);
         if ($actor->isSupporter()) {
             $sid = $this->extractPositiveStudentId($body);
@@ -789,6 +813,9 @@ final class McpController
     public function examBuilderCreate(Request $request, Response $response): Response
     {
         $actor = $this->applyActor($request);
+        if (!$actor->canAccessExamBuilder()) {
+            throw new ApiException('دسترسی به ساخت آزمون برای نقش دانش‌آموز مجاز نیست', 403, 'FORBIDDEN');
+        }
         $body = (array) ($request->getParsedBody() ?? []);
         if ($actor->isSupporter()) {
             $sid = $this->extractPositiveStudentId($body);
