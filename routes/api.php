@@ -694,6 +694,37 @@ return function (App $app) {
         $group->get('/activity-logs/stats', [$activityLogController, 'stats']);
     })->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
 
+    // ─────────────────────────────────────────────────────────────
+    // Read-only MCP analytics gateway. Dedicated X-Mcp-Key + GET/HEAD only.
+    // ─────────────────────────────────────────────────────────────
+    $mcpController = new \App\Modules\Mcp\McpController();
+    $app->group('/api/v1/mcp', function ($group) use ($mcpController) {
+        $group->get('/health', [$mcpController, 'health']);
+        $group->get('/overview', [$mcpController, 'overview']);
+        $group->get('/students', [$mcpController, 'listStudents']);
+        $group->get('/students/{id:[0-9]+}/profile', [$mcpController, 'studentProfile']);
+        $group->get('/exams/results', [$mcpController, 'examResults']);
+        $group->get('/exams/analytics/subjects', [$mcpController, 'examSubjectAnalytics']);
+        $group->get('/exams/analytics/cohorts', [$mcpController, 'examCohortAnalytics']);
+        $group->get('/exam-sessions', [$mcpController, 'examSessions']);
+        $group->get('/notebook/analytics', [$mcpController, 'notebookAnalytics']);
+        $group->get('/online-exams', [$mcpController, 'onlineExams']);
+        $group->get('/online-exams/{id:[0-9]+}', [$mcpController, 'onlineExamDetail']);
+        $group->get('/teacher-marks/analytics', [$mcpController, 'teacherMarksAnalytics']);
+        $group->get('/daily-sessions', [$mcpController, 'dailySessions']);
+        $group->get('/referrals', [$mcpController, 'referrals']);
+        $group->get('/referrals/effectiveness', [$mcpController, 'referralEffectiveness']);
+        $group->get('/attendance/students', [$mcpController, 'studentAttendance']);
+        $group->get('/attendance/teachers', [$mcpController, 'teacherAttendance']);
+        $group->get('/tuition/summary', [$mcpController, 'tuitionSummary']);
+        $group->get('/tuition/terms', [$mcpController, 'tuitionTerms']);
+        $group->get('/appointments', [$mcpController, 'appointments']);
+        $group->get('/activity-logs', [$mcpController, 'activityLogs']);
+        $group->get('/sms/stats', [$mcpController, 'smsStats']);
+    })
+        ->add(\App\Core\RateLimitMiddleware::forMcpService())
+        ->add(new \App\Modules\Mcp\McpServiceMiddleware());
+
     // Preflight OPTIONS catch-all
     $app->options('/{routes:.+}', function (Request $request, Response $response) {
         return \App\Core\CorsMiddleware::applyHeaders(

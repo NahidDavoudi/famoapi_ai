@@ -52,6 +52,8 @@ final class EnvValidator
         'RATE_LIMIT_API_AUTH_WINDOW',
         'RATE_LIMIT_API_STAFF_MAX',
         'RATE_LIMIT_API_STUDENT_MAX',
+        'RATE_LIMIT_MCP_MAX',
+        'RATE_LIMIT_MCP_WINDOW',
         'RATE_LIMIT_AUTH_IP_MAX',
         'RATE_LIMIT_AUTH_IP_WINDOW',
         'RATE_LIMIT_AUTH_USER_IP_MAX',
@@ -127,6 +129,7 @@ final class EnvValidator
         // Health endpoints only validate optional variable formats if present.
         $isHealth = ($path === '/health' || $path === '/api/v1/health');
         $isBotRoute = str_starts_with($path, '/api/v1/bot');
+        $isMcpRoute = str_starts_with($path, '/api/v1/mcp');
         $isTelegramAuthRoute = str_starts_with($path, '/api/v1/auth/telegram');
 
         $errors = [];
@@ -179,6 +182,23 @@ final class EnvValidator
                     $ip = trim($ip);
                     if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP) === false) {
                         $errors[] = "مقدار آی‌پی نامعتبر در BOT_IP_ALLOWLIST: {$ip}";
+                    }
+                }
+            }
+        }
+
+        if ($isMcpRoute) {
+            $mcpKey = self::get('MCP_SERVICE_KEY');
+            if ($mcpKey === null || trim($mcpKey) === '') {
+                throw new ApiException('کلید سرویس MCP تنظیم نشده است', 500, 'MCP_NOT_CONFIGURED');
+            }
+
+            $allowList = trim((string) (self::get('MCP_IP_ALLOWLIST') ?? ''));
+            if ($allowList !== '') {
+                foreach (explode(',', $allowList) as $ip) {
+                    $ip = trim($ip);
+                    if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP) === false) {
+                        $errors[] = "مقدار آی‌پی نامعتبر در MCP_IP_ALLOWLIST: {$ip}";
                     }
                 }
             }

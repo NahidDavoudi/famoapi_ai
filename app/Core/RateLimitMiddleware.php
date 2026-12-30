@@ -23,6 +23,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
     public const MODE_AUTH_USER    = 'auth_user';
     public const MODE_AUTH_ATTEMPT = 'auth_attempt';
     public const MODE_SMS_SEND     = 'sms_send';
+    public const MODE_MCP_SERVICE  = 'mcp_service';
 
     public function __construct(
         private string $scope = 'public:ip',
@@ -75,6 +76,11 @@ final class RateLimitMiddleware implements MiddlewareInterface
         return new self('sms:endpoint', null, null, self::MODE_SMS_SEND, $onlyWhenBodyKeyTrue);
     }
 
+    public static function forMcpService(): self
+    {
+        return new self('mcp:service', null, null, self::MODE_MCP_SERVICE);
+    }
+
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
         $cfg = RateLimiter::config();
@@ -100,6 +106,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
             self::MODE_AUTH_USER    => $this->checkAuthUser($request, $cfg, $ip),
             self::MODE_AUTH_ATTEMPT => $this->checkAuthAttempt($request, $cfg, $ip),
             self::MODE_SMS_SEND     => $this->checkSmsSend($request, $cfg, $ip),
+            self::MODE_MCP_SERVICE  => $this->checkMcpService($request, $cfg, $ip),
             default                 => $this->checkPublicIp($cfg, $ip),
         };
 
@@ -241,5 +248,26 @@ final class RateLimitMiddleware implements MiddlewareInterface
         }
 
         return $ipStatus;
+    }
+
+    /**
+     * Per-service-key fixed window for /api/v1/mcp/* so LLM loops cannot overload DB.
+     *
+     * @param array<string, mixed> $cfg
+     * @return array{allowed: bool, retry_after: int, limit: int, remaining: int, degraded: bool}|null
+     */
+    private function checkMcpService(ServerRequestInterface $request, array $cfg, string $ip): ?array
+    {
+        $max = $this->maxAttempts ?? (int) ($cfg['mcp_service_max'] ?? 120);
+        $window = $this->windowSeconds ?? (int) ($cfg['mcp_service_window'] ?? 60);
+
+        if ($max <= 0) {
+            return null;
+        }
+
+        $rawKey = trim($request->getHeaderLine('X-Mcp-Key'));
+        $identifier = $rawKey !== '' ? ('key:' . hash('sha256', $rawKey)) : ('ip:' . $ip);
+
+        return RateLimiter::attemptFixedWindow(RateLimiter::key($this->scope, $identifier), $max, $window);
     }
 }

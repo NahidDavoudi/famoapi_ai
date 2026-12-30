@@ -63,6 +63,13 @@ use OpenApi\Attributes as OA;
     name: 'X-Internal-Service-Key',
     description: 'Shared service key for internal service-to-service calls (Node shelf service → PHP API).'
 )]
+#[OA\SecurityScheme(
+    securityScheme: 'mcpServiceKey',
+    type: 'apiKey',
+    in: 'header',
+    name: 'X-Mcp-Key',
+    description: 'Dedicated read-only service key for the Python FastMCP analytics server (`/api/v1/mcp/*`).'
+)]
 final class OpenApi
 {
 }

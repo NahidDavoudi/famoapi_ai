@@ -2707,7 +2707,13 @@ paths:
                   type: [string, 'null']
                 status:
                   type: [string, 'null']
-                  enum: [draft, published]
+                  enum: [draft, scheduled, published]
+                is_published:
+                  type: [boolean, 'null']
+                published_at:
+                  type: [string, 'null']
+                  format: date-time
+                  description: 'ISO-8601 datetime (with offset or UTC) or naive UTC `Y-m-d H:i:s` for immediate or scheduled publication.'
                 cover_image:
                   type: [string, 'null']
                   description: 'Cover image URL or previously uploaded path.'
@@ -2801,7 +2807,13 @@ paths:
                   type: [string, 'null']
                 status:
                   type: [string, 'null']
-                  enum: [draft, published]
+                  enum: [draft, scheduled, published]
+                is_published:
+                  type: [boolean, 'null']
+                published_at:
+                  type: [string, 'null']
+                  format: date-time
+                  description: 'ISO-8601 datetime (with offset or UTC) or naive UTC `Y-m-d H:i:s` for immediate or scheduled publication.'
                 cover_image:
                   type: [string, 'null']
                   description: 'Cover image URL or previously uploaded path.'
@@ -3787,6 +3799,72 @@ paths:
         -
           cookieAuth: []
   /api/v1/daily-sessions:
+    get:
+      tags:
+        - DailySessions
+      summary: 'List daily sessions (history) with aggregate summary counts'
+      operationId: dailySessionsList
+      parameters:
+        -
+          name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        -
+          name: per_page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        -
+          name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - closed
+        -
+          name: from
+          in: query
+          description: 'Inclusive start date (YYYY-MM-DD).'
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          description: 'Inclusive end date (YYYY-MM-DD).'
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Paginated list of daily sessions'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
     post:
       tags:
         - DailySessions
@@ -3824,6 +3902,39 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/daily-sessions/current:
+    get:
+      tags:
+        - DailySessions
+      summary: 'Fetch the existing daily session for a date without creating one'
+      operationId: dailySessionsCurrent
+      parameters:
+        -
+          name: date
+          in: query
+          description: 'Tehran date (YYYY-MM-DD); defaults to today.'
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Existing session or null if not opened yet'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
       security:
@@ -7551,6 +7662,1101 @@ paths:
       security:
         -
           botKey: []
+  /api/v1/mcp/health:
+    get:
+      tags:
+        - MCP
+      summary: 'MCP gateway health check'
+      operationId: mcpHealth
+      responses:
+        '200':
+          description: 'Gateway status'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/overview:
+    get:
+      tags:
+        - MCP
+      summary: 'Academy-wide educational and operational overview'
+      operationId: mcpOverview
+      parameters:
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Overview metrics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/students:
+    get:
+      tags:
+        - MCP
+      summary: 'List students without PII fields'
+      operationId: mcpStudentsList
+      parameters:
+        -
+          name: search
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: is_active
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: supporter_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'PII-safe student list'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  '/api/v1/mcp/students/{id}/profile':
+    get:
+      tags:
+        - MCP
+      summary: 'Aggregated PII-safe educational profile for a student'
+      operationId: mcpStudentProfile
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 'Student profile'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/exams/results:
+    get:
+      tags:
+        - MCP
+      summary: 'Filtered exam results with Konkur negative-marked percentage'
+      operationId: mcpExamResults
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: source
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - manual
+              - electronic
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'Exam results'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/exams/analytics/subjects:
+    get:
+      tags:
+        - MCP
+      summary: 'Subject and curriculum-topic weakness analytics'
+      operationId: mcpExamSubjectAnalytics
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Subject and topic analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/exams/analytics/cohorts:
+    get:
+      tags:
+        - MCP
+      summary: 'Weekly or monthly exam percentage trends by grade and field'
+      operationId: mcpExamCohortAnalytics
+      parameters:
+        -
+          name: granularity
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - week
+              - month
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Cohort trend buckets'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/exam-sessions:
+    get:
+      tags:
+        - MCP
+      summary: 'Exam sessions and electronic answer sheet status'
+      operationId: mcpExamSessions
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: sheet_status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - none
+              - draft
+              - applied
+        -
+          name: incomplete_only
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'Exam sessions'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/notebook/analytics:
+    get:
+      tags:
+        - MCP
+      summary: 'Mistake notebook mastery and practice quiz recovery analytics'
+      operationId: mcpNotebookAnalytics
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Notebook analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/online-exams:
+    get:
+      tags:
+        - MCP
+      summary: 'Online exams list with completion rates and averages'
+      operationId: mcpOnlineExams
+      parameters:
+        -
+          name: source_type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - lernito_shelf
+              - uploaded_pdf
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'Online exams'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  '/api/v1/mcp/online-exams/{id}':
+    get:
+      tags:
+        - MCP
+      summary: 'Detailed analytics for a single online exam'
+      operationId: mcpOnlineExamDetail
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Online exam analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/teacher-marks/analytics:
+    get:
+      tags:
+        - MCP
+      summary: 'Teacher question mark reason-tag analytics'
+      operationId: mcpTeacherMarksAnalytics
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: instructor_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: lesson
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Teacher mark analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/daily-sessions:
+    get:
+      tags:
+        - MCP
+      summary: 'Daily remedial sessions summary'
+      operationId: mcpDailySessions
+      parameters:
+        -
+          name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - closed
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'Daily sessions'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/referrals:
+    get:
+      tags:
+        - MCP
+      summary: 'Remedial referrals with snapshot topics and scrubbed teacher comments'
+      operationId: mcpReferrals
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: classroom_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - referred
+              - in_progress
+              - completed
+              - no_show
+              - cancelled
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'Remedial referrals'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/referrals/effectiveness:
+    get:
+      tags:
+        - MCP
+      summary: 'Remedial classroom completion rates and before/after exam percentage samples'
+      operationId: mcpReferralEffectiveness
+      parameters:
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Referral effectiveness metrics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/attendance/students:
+    get:
+      tags:
+        - MCP
+      summary: 'Student attendance summary'
+      operationId: mcpStudentAttendance
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Student attendance summary'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/attendance/teachers:
+    get:
+      tags:
+        - MCP
+      summary: 'Teacher QR and manual check-in logs'
+      operationId: mcpTeacherAttendance
+      parameters:
+        -
+          name: instructor_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: method
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - qr
+              - manual
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Teacher attendance logs'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/tuition/summary:
+    get:
+      tags:
+        - MCP
+      summary: 'Tuition billing, payments, overdue terms, and payment method breakdown'
+      operationId: mcpTuitionSummary
+      parameters:
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Tuition summary'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/tuition/terms:
+    get:
+      tags:
+        - MCP
+      summary: 'Tuition terms list without phone numbers or bank references'
+      operationId: mcpTuitionTerms
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - closed
+              - cancelled
+        -
+          name: overdue_only
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'Tuition terms'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/appointments:
+    get:
+      tags:
+        - MCP
+      summary: 'Counseling appointments summary and PII-safe list'
+      operationId: mcpAppointments
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: Appointments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/activity-logs:
+    get:
+      tags:
+        - MCP
+      summary: 'Staff activity logs with IP and PII stripped'
+      operationId: mcpActivityLogs
+      parameters:
+        -
+          name: role
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - admin
+              - supporter
+              - teacher
+              - internal_manager
+        -
+          name: module
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          $ref: '#/components/parameters/PageParam'
+        -
+          $ref: '#/components/parameters/PerPageParam'
+      responses:
+        '200':
+          description: 'Sanitized activity logs'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/sms/stats:
+    get:
+      tags:
+        - MCP
+      summary: 'Aggregate SMS delivery and cost statistics (no receptors or texts)'
+      operationId: mcpSmsStats
+      parameters:
+        -
+          name: purpose
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'SMS statistics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
   /api/v1/bot/outbox/claim:
     post:
       tags:
@@ -8850,7 +10056,7 @@ paths:
     get:
       tags:
         - Students
-      summary: 'Student analytics exam trend'
+      summary: 'Student analytics exam trend (overall and canonical per-subject series)'
       operationId: studentsAnalyticsExamTrend
       parameters:
         -
@@ -8859,6 +10065,26 @@ paths:
           required: true
           schema:
             type: integer
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: date_from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: date_to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
       responses:
         '200':
           description: 'Exam trend analytics'
@@ -13622,6 +14848,11 @@ components:
       description: 'Shared service key for internal service-to-service calls (Node shelf service → PHP API).'
       name: X-Internal-Service-Key
       in: header
+    mcpServiceKey:
+      type: apiKey
+      description: 'Dedicated read-only service key for the Python FastMCP analytics server (`/api/v1/mcp/*`).'
+      name: X-Mcp-Key
+      in: header
 tags:
   -
     name: Health
@@ -13707,6 +14938,9 @@ tags:
   -
     name: BotIdentity
     description: BotIdentity
+  -
+    name: MCP
+    description: MCP
   -
     name: BotOutbox
     description: BotOutbox

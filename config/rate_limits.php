@@ -49,6 +49,10 @@ return [
     'public_testimonial_ip_max'    => $envInt('RATE_LIMIT_PUBLIC_TESTIMONIAL_IP_MAX', 5),
     'public_testimonial_ip_window' => $envInt('RATE_LIMIT_PUBLIC_TESTIMONIAL_IP_WINDOW', 3600),
 
+    // Read-only MCP analytics service key bucket
+    'mcp_service_max'              => $envInt('RATE_LIMIT_MCP_MAX', 120),
+    'mcp_service_window'           => $envInt('RATE_LIMIT_MCP_WINDOW', 60),
+
     // Path prefixes exempt from all per-IP limits (server-to-server bot gateway)
     'exempt_prefixes'        => ['/api/v1/bot'],
 
