@@ -277,7 +277,7 @@ class BotController
                 'file'       => $e->getFile(),
                 'line'       => $e->getLine(),
             ]);
-            throw new ApiException($e->getMessage(), 500, 'REGISTER_FAILED'); // موقتاً پیام واقعی
+            throw new ApiException('خطا در ثبت‌نام دانش‌آموز', 500, 'REGISTER_FAILED');
         }
 
         $user = User::findByUsername($phone);
@@ -365,16 +365,27 @@ class BotController
     /** Shape expected by FamoApi::userAsLink(). */
     private function userPayload(array $user, int $chatId): array
     {
-        $name = $user['full_name'] ?? null;
-        if (!$name && ($user['role'] ?? '') === 'student') {
-            $student = Student::findById((int) $user['linked_id']);
-            $name = $student['name'] ?? '';
+        $role = (string) ($user['role'] ?? '');
+        $linkedId = (int) ($user['linked_id'] ?? $user['account_id'] ?? 0);
+        $name = $user['full_name'] ?? $user['name'] ?? null;
+
+        if (!$name && $linkedId > 0) {
+            if ($role === 'student') {
+                $student = Student::findById($linkedId);
+                $name = $student['name'] ?? '';
+            } elseif ($role === 'supporter') {
+                $supporter = \App\Modules\Supporters\Supporter::findById($linkedId);
+                $name = $supporter['name'] ?? '';
+            } elseif ($role === 'admin') {
+                $admin = \App\Modules\Admins\Admin::findById($linkedId);
+                $name = $admin['name'] ?? '';
+            }
         }
 
         return [
             'id'        => (int) ($user['id'] ?? 0),
-            'role'      => (string) $user['role'],
-            'linked_id' => (int) $user['linked_id'],
+            'role'      => $role,
+            'linked_id' => $linkedId,
             'full_name' => (string) $name,
             'chat_id'   => $chatId,
         ];

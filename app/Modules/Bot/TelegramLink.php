@@ -222,4 +222,28 @@ class TelegramLink
 
         return $stmt->rowCount();
     }
+
+    public static function detachChatIdByChatId(int $chatId, ?string $role = null): int
+    {
+        $sql = 'UPDATE users SET chat_id = NULL WHERE chat_id = :chat';
+        $params = ['chat' => $chatId];
+        if ($role !== null) {
+            $sql .= ' AND role = :role';
+            $params['role'] = $role;
+        }
+        $stmt = Database::getConnection()->prepare($sql);
+        $stmt->execute($params);
+
+        return $stmt->rowCount();
+    }
+
+    public static function detachChatIdByRoleAndAccount(string $role, int $accountId): int
+    {
+        $stmt = Database::getConnection()->prepare(
+            'UPDATE users SET chat_id = NULL WHERE role = :role AND linked_id = :account_id'
+        );
+        $stmt->execute(['role' => $role, 'account_id' => $accountId]);
+
+        return $stmt->rowCount();
+    }
 }

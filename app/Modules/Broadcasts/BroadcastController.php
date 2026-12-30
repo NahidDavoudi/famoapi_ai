@@ -120,8 +120,20 @@ class BroadcastController
         if (isset($body['day']) && $body['day'] !== '') {
             $validator->date('day', 'تاریخ روز', $body['day']);
         }
-        if (!isset($body['content']) || !is_array($body['content'])) {
-            $validator->addError('content', 'محتوای پیام همگانی الزامی است');
+        if (isset($body['text']) && $body['text'] !== null) {
+            $validator->string('text', 'متن پیام', $body['text']);
+        }
+        if (isset($body['attachments']) && $body['attachments'] !== null && !is_array($body['attachments'])) {
+            $validator->addError('attachments', 'پیوست‌ها باید آرایه باشند');
+        }
+        if (isset($body['content']) && $body['content'] !== null && !is_array($body['content'])) {
+            $validator->addError('content', 'محتوای پیام همگانی نامعتبر است');
+        }
+        $hasText = isset($body['text']) && trim((string) $body['text']) !== '';
+        $hasAttachments = isset($body['attachments']) && is_array($body['attachments']) && $body['attachments'] !== [];
+        $hasContent = isset($body['content']) && is_array($body['content']) && $body['content'] !== [];
+        if (!$hasText && !$hasAttachments && !$hasContent) {
+            $validator->addError('text', 'متن پیام یا پیوست الزامی است');
         }
         $validator->validateOrThrow();
 

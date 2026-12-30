@@ -158,12 +158,14 @@ class LinkService
             } else {
                 $deleted += TelegramLink::deleteByTelegramUserAndRole($telegramUserId, $role);
             }
+            $deleted += TelegramLink::detachChatIdByChatId($telegramUserId, $role);
         } elseif ($role !== null && $accountId !== null && $accountId > 0) {
             $link = TelegramLink::findByRoleAndAccount($role, $accountId);
             if ($link) {
                 TelegramLink::deleteById((int) $link['id']);
                 $deleted = 1;
             }
+            $deleted += TelegramLink::detachChatIdByRoleAndAccount($role, $accountId);
         } else {
             throw new ApiException('شناسه کاربر یا حساب الزامی است', 422, 'MISSING_IDENTIFIER');
         }
