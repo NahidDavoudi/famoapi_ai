@@ -4852,6 +4852,216 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  /api/v1/exam-builder/facets:
+    get:
+      tags:
+        - ExamBuilder
+      summary: 'Live question-bank facet search directly over lernito_question_parts'
+      operationId: examBuilderFacets
+      responses:
+        '200':
+          description: 'Facet items with live counts'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/exam-builder/preview:
+    post:
+      tags:
+        - ExamBuilder
+      summary: 'Dry-run exam preview with deterministic seed and shortage warnings'
+      operationId: examBuilderPreview
+      responses:
+        '200':
+          description: 'Preview report'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/exam-builder/exams:
+    get:
+      tags:
+        - ExamBuilder
+      summary: 'List generated exam drafts and finalized exams'
+      operationId: examBuilderList
+      responses:
+        '200':
+          description: 'Generated exams'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    post:
+      tags:
+        - ExamBuilder
+      summary: 'Create a generated exam (draft or directly finalized)'
+      operationId: examBuilderCreate
+      responses:
+        '201':
+          description: 'Created exam'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-builder/exams/{id}':
+    get:
+      tags:
+        - ExamBuilder
+      summary: 'Get a generated exam with units and warnings'
+      operationId: examBuilderGet
+      responses:
+        '200':
+          description: 'Generated exam detail'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    delete:
+      tags:
+        - ExamBuilder
+      summary: 'Archive a draft generated exam'
+      operationId: examBuilderArchive
+      responses:
+        '200':
+          description: Archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-builder/exams/{id}/replace-question':
+    post:
+      tags:
+        - ExamBuilder
+      summary: 'Swap one question inside a draft generated exam'
+      operationId: examBuilderReplaceQuestion
+      responses:
+        '200':
+          description: 'Updated exam draft'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-builder/exams/{id}/finalize':
+    post:
+      tags:
+        - ExamBuilder
+      summary: 'Finalize draft into a local generated shelf and lazily fetch missing answer keys'
+      operationId: examBuilderFinalize
+      responses:
+        '200':
+          description: 'Finalized exam'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-builder/exams/{id}/sync-answers':
+    post:
+      tags:
+        - ExamBuilder
+      summary: 'Retry lazy answer-key sync for unkeyed questions in a generated exam'
+      operationId: examBuilderSyncAnswers
+      responses:
+        '200':
+          description: 'Answer sync report'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/exam-builder/exams/{id}/pdf':
+    post:
+      tags:
+        - ExamBuilder
+      summary: 'Render question or answer-sheet PDF locally via Node shelf service'
+      operationId: examBuilderRenderPdf
+      responses:
+        '200':
+          description: 'Rendered PDF metadata'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   '/api/v1/exam-sessions/{id}/answer-sheet':
     get:
       tags:
@@ -6304,6 +6514,291 @@ paths:
           bearerAuth: []
         -
           cookieAuth: []
+  /api/v1/exams/analytics/difficulty:
+    get:
+      tags:
+        - Exams
+      summary: 'Question-level performance analytics by Lernito difficulty tier (staff only)'
+      operationId: examDifficultyAnalytics
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: exam_session_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: ref_type
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: ref_group
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: exclude_bug_reported
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Difficulty analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+  /api/v1/exams/analytics/references:
+    get:
+      tags:
+        - Exams
+      summary: 'Question-level performance analytics by Lernito reference group, type, year, and popularity (staff only)'
+      operationId: examReferenceAnalytics
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: exam_session_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: exclude_bug_reported
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Reference analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+  /api/v1/exams/analytics/shelf-profile:
+    get:
+      tags:
+        - Exams
+      summary: 'Difficulty & reference mix profile for an exam session or Lernito shelf (staff only)'
+      operationId: examShelfDifficultyProfile
+      parameters:
+        -
+          name: exam_session_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: shelf_id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Shelf/session difficulty profile'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+  '/api/v1/students/{id}/analytics/difficulty':
+    get:
+      tags:
+        - Students
+      summary: 'Student difficulty, reference, and diagnostic analytics (staff only)'
+      operationId: studentDifficultyAnalytics
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: exclude_bug_reported
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Student difficulty and reference analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+  '/api/v1/exam-sessions/{id}/analytics':
+    get:
+      tags:
+        - Exams
+      summary: 'Single exam session difficulty profile, expected cohort score, and reference breakdown (staff only)'
+      operationId: examSessionAnalytics
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        -
+          name: exclude_bug_reported
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: 'Exam session analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
   /api/v1/student/answer-sheets:
     get:
       tags:
@@ -7686,7 +8181,7 @@ paths:
     get:
       tags:
         - MCP
-      summary: 'Minimal active status check for an admin user (token revocation enforcement)'
+      summary: 'Minimal active status check for an MCP user (admin, internal_manager, supporter, or student)'
       operationId: mcpAdminStatus
       parameters:
         -
@@ -7708,6 +8203,26 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/me:
+    get:
+      tags:
+        - MCP
+      summary: 'Minimal PII-safe identity of the current MCP actor'
+      operationId: mcpMe
+      responses:
+        '200':
+          description: 'Current actor identity'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
       security:
         -
           mcpServiceKey: []
@@ -8786,6 +9301,1090 @@ paths:
       security:
         -
           mcpServiceKey: []
+  /api/v1/mcp/exams/analytics/difficulty:
+    get:
+      tags:
+        - MCP
+      summary: 'Question-level performance breakdown by Lernito difficulty tier and cross-tabs'
+      operationId: mcpExamDifficultyAnalytics
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: exam_session_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: ref_type
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: ref_group
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: exclude_bug_reported
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Difficulty analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/exams/analytics/references:
+    get:
+      tags:
+        - MCP
+      summary: 'Question-level performance breakdown by Lernito reference group, type, year, and popularity'
+      operationId: mcpExamReferenceAnalytics
+      parameters:
+        -
+          name: student_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: exam_session_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: grade
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: field
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: subject
+          in: query
+          required: false
+          schema:
+            type: string
+        -
+          name: exclude_bug_reported
+          in: query
+          required: false
+          schema:
+            type: boolean
+        -
+          name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        -
+          name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: 'Reference analytics'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/exams/analytics/shelf-profile:
+    get:
+      tags:
+        - MCP
+      summary: 'Difficulty & reference mix profile and difficulty-adjusted residual score for an exam session or shelf'
+      operationId: mcpExamShelfDifficultyProfile
+      parameters:
+        -
+          name: exam_session_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        -
+          name: shelf_id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'Shelf difficulty profile'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp/exam-builder/facets:
+    get:
+      tags:
+        - MCP
+      summary: 'Live question-bank facet search directly over lernito_question_parts (read-only)'
+      operationId: mcpExamBuilderFacets
+      responses:
+        '200':
+          description: 'Facet items with live counts'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          mcpServiceKey: []
+  /api/v1/mcp-write/exam-builder/preview:
+    post:
+      tags:
+        - MCP
+      summary: 'Dry-run generated exam preview with shortage warnings (X-Mcp-Write-Key)'
+      operationId: mcpWriteExamBuilderPreview
+      responses:
+        '200':
+          description: 'Preview report'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /api/v1/mcp-write/exam-builder/exams:
+    post:
+      tags:
+        - MCP
+      summary: 'Create and directly finalize a generated exam via MCP (X-Mcp-Write-Key)'
+      operationId: mcpWriteExamBuilderCreate
+      responses:
+        '201':
+          description: 'Finalized (or draft) generated exam'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /api/v1/online-exams:
+    get:
+      tags:
+        - OnlineExams
+      summary: 'List online exams (admin)'
+      operationId: onlineExamsListAdmin
+      responses:
+        '200':
+          description: 'All online exams with assignment/submission counts in data.exams'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    post:
+      tags:
+        - OnlineExams
+      summary: 'Create an online exam (admin)'
+      description: 'Creates a Lernito-shelf exam (interactive and/or answer sheet) or an uploaded-PDF exam (answer sheet). Answers stay hidden from students until manually released.'
+      operationId: onlineExamsCreateAdmin
+      requestBody:
+        description: 'Multipart form when uploading PDFs; a JSON body is accepted for Lernito-shelf exams without files.'
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  description: 'Exam title (required).'
+                  maxLength: 180
+                exam_date:
+                  type: [string, 'null']
+                  format: date
+                  description: 'Tehran date (YYYY-MM-DD); defaults to today.'
+                source_type:
+                  type: string
+                  description: 'Required. Lernito shelf or uploaded PDF booklet.'
+                  enum: [lernito_shelf, uploaded_pdf]
+                allowed_mode:
+                  type: [string, 'null']
+                  description: 'Defaults to both for Lernito shelves; uploaded PDFs are forced to answer_sheet.'
+                  enum: [interactive, answer_sheet, both]
+                duration_minutes:
+                  type: [integer, 'null']
+                  minimum: 1
+                  maximum: 600
+                shelf_id:
+                  type: [integer, 'null']
+                  description: 'Required when source_type is lernito_shelf.'
+                question_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Required when source_type is uploaded_pdf.'
+                answer_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Optional descriptive answer-key PDF (uploaded_pdf only); hidden until answers are released.'
+                question_count:
+                  type: [integer, 'null']
+                  description: 'Required for uploaded_pdf.'
+                  minimum: 1
+                  maximum: 300
+                choice_count:
+                  type: [integer, 'null']
+                  description: 'Choices per question; defaults to 4 and is clamped to 2-6.'
+                  minimum: 2
+                  maximum: 6
+                answer_key:
+                  type: [string, 'null']
+                  description: 'JSON string (or array in a JSON body): 1-based question position to 0-based correct choice index or null. Alias: answer_key_json.'
+                sections:
+                  type: [string, 'null']
+                  description: 'JSON string (or array in a JSON body) of lesson ranges: [{subject, chapter?, start_position, end_position}]. Alias: sections_json.'
+                student_ids:
+                  type: [string, 'null']
+                  description: 'Student IDs to assign: JSON array string, comma-separated string, or array in a JSON body.'
+              required:
+                - title
+                - source_type
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  description: 'Exam title (required).'
+                  maxLength: 180
+                exam_date:
+                  type: [string, 'null']
+                  format: date
+                  description: 'Tehran date (YYYY-MM-DD); defaults to today.'
+                source_type:
+                  type: string
+                  description: 'Required. Lernito shelf or uploaded PDF booklet.'
+                  enum: [lernito_shelf, uploaded_pdf]
+                allowed_mode:
+                  type: [string, 'null']
+                  description: 'Defaults to both for Lernito shelves; uploaded PDFs are forced to answer_sheet.'
+                  enum: [interactive, answer_sheet, both]
+                duration_minutes:
+                  type: [integer, 'null']
+                  minimum: 1
+                  maximum: 600
+                shelf_id:
+                  type: [integer, 'null']
+                  description: 'Required when source_type is lernito_shelf.'
+                question_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Required when source_type is uploaded_pdf.'
+                answer_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Optional descriptive answer-key PDF (uploaded_pdf only); hidden until answers are released.'
+                question_count:
+                  type: [integer, 'null']
+                  description: 'Required for uploaded_pdf.'
+                  minimum: 1
+                  maximum: 300
+                choice_count:
+                  type: [integer, 'null']
+                  description: 'Choices per question; defaults to 4 and is clamped to 2-6.'
+                  minimum: 2
+                  maximum: 6
+                answer_key:
+                  type: [string, 'null']
+                  description: 'JSON string (or array in a JSON body): 1-based question position to 0-based correct choice index or null. Alias: answer_key_json.'
+                sections:
+                  type: [string, 'null']
+                  description: 'JSON string (or array in a JSON body) of lesson ranges: [{subject, chapter?, start_position, end_position}]. Alias: sections_json.'
+                student_ids:
+                  type: [string, 'null']
+                  description: 'Student IDs to assign: JSON array string, comma-separated string, or array in a JSON body.'
+              required:
+                - title
+                - source_type
+        required: true
+      responses:
+        '201':
+          description: 'Created online exam (admin view, including participants)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/online-exams/{id}':
+    get:
+      tags:
+        - OnlineExams
+      summary: 'Get an online exam with participants (admin)'
+      operationId: onlineExamsGetAdmin
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: 'Online exam (admin view) with participants and counts'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    put:
+      tags:
+        - OnlineExams
+      summary: 'Update an online exam (admin)'
+      operationId: onlineExamsUpdateAdmin
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        description: 'Partial update; only supplied fields change. Multipart form when replacing PDFs (POST is the multipart-friendly alias of PUT), otherwise JSON is accepted.'
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: [string, 'null']
+                  maxLength: 180
+                exam_date:
+                  type: [string, 'null']
+                  format: date
+                duration_minutes:
+                  type: [integer, 'null']
+                  description: 'Null or empty clears the duration.'
+                  minimum: 1
+                  maximum: 600
+                allowed_mode:
+                  type: [string, 'null']
+                  description: 'Only applied to lernito_shelf exams.'
+                  enum: [interactive, answer_sheet, both]
+                question_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only.'
+                  minimum: 1
+                  maximum: 300
+                choice_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only; clamped to 2-6.'
+                  minimum: 2
+                  maximum: 6
+                answer_key:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array): 1-based position to 0-based correct choice or null. Alias: answer_key_json.'
+                sections:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array) of lesson ranges. Alias: sections_json.'
+                question_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement question booklet PDF (uploaded_pdf only).'
+                answer_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement answer-key PDF (uploaded_pdf only).'
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: [string, 'null']
+                  maxLength: 180
+                exam_date:
+                  type: [string, 'null']
+                  format: date
+                duration_minutes:
+                  type: [integer, 'null']
+                  description: 'Null or empty clears the duration.'
+                  minimum: 1
+                  maximum: 600
+                allowed_mode:
+                  type: [string, 'null']
+                  description: 'Only applied to lernito_shelf exams.'
+                  enum: [interactive, answer_sheet, both]
+                question_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only.'
+                  minimum: 1
+                  maximum: 300
+                choice_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only; clamped to 2-6.'
+                  minimum: 2
+                  maximum: 6
+                answer_key:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array): 1-based position to 0-based correct choice or null. Alias: answer_key_json.'
+                sections:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array) of lesson ranges. Alias: sections_json.'
+                question_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement question booklet PDF (uploaded_pdf only).'
+                answer_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement answer-key PDF (uploaded_pdf only).'
+        required: false
+      responses:
+        '200':
+          description: 'Updated online exam (admin view)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    post:
+      tags:
+        - OnlineExams
+      summary: 'Update an online exam via POST (admin, multipart-friendly alias)'
+      operationId: onlineExamsUpdateAdminPost
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        description: 'Partial update; only supplied fields change. Multipart form when replacing PDFs (POST is the multipart-friendly alias of PUT), otherwise JSON is accepted.'
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: [string, 'null']
+                  maxLength: 180
+                exam_date:
+                  type: [string, 'null']
+                  format: date
+                duration_minutes:
+                  type: [integer, 'null']
+                  description: 'Null or empty clears the duration.'
+                  minimum: 1
+                  maximum: 600
+                allowed_mode:
+                  type: [string, 'null']
+                  description: 'Only applied to lernito_shelf exams.'
+                  enum: [interactive, answer_sheet, both]
+                question_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only.'
+                  minimum: 1
+                  maximum: 300
+                choice_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only; clamped to 2-6.'
+                  minimum: 2
+                  maximum: 6
+                answer_key:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array): 1-based position to 0-based correct choice or null. Alias: answer_key_json.'
+                sections:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array) of lesson ranges. Alias: sections_json.'
+                question_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement question booklet PDF (uploaded_pdf only).'
+                answer_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement answer-key PDF (uploaded_pdf only).'
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: [string, 'null']
+                  maxLength: 180
+                exam_date:
+                  type: [string, 'null']
+                  format: date
+                duration_minutes:
+                  type: [integer, 'null']
+                  description: 'Null or empty clears the duration.'
+                  minimum: 1
+                  maximum: 600
+                allowed_mode:
+                  type: [string, 'null']
+                  description: 'Only applied to lernito_shelf exams.'
+                  enum: [interactive, answer_sheet, both]
+                question_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only.'
+                  minimum: 1
+                  maximum: 300
+                choice_count:
+                  type: [integer, 'null']
+                  description: 'Uploaded-PDF exams only; clamped to 2-6.'
+                  minimum: 2
+                  maximum: 6
+                answer_key:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array): 1-based position to 0-based correct choice or null. Alias: answer_key_json.'
+                sections:
+                  type: [string, 'null']
+                  description: 'Uploaded-PDF exams only. JSON string (or array) of lesson ranges. Alias: sections_json.'
+                question_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement question booklet PDF (uploaded_pdf only).'
+                answer_pdf:
+                  type: [string, 'null']
+                  format: binary
+                  description: 'Replacement answer-key PDF (uploaded_pdf only).'
+        required: false
+      responses:
+        '200':
+          description: 'Updated online exam (admin view)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+    delete:
+      tags:
+        - OnlineExams
+      summary: 'Delete an online exam (admin)'
+      operationId: onlineExamsDeleteAdmin
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: 'Deleted flag (data.deleted = true)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/online-exams/{id}/release':
+    patch:
+      tags:
+        - OnlineExams
+      summary: 'Release or hide exam answers (admin)'
+      operationId: onlineExamsToggleRelease
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                answers_released:
+                  type: boolean
+                  description: 'True releases answer keys/review and the answer PDF to submitted students; false or omitted hides them again.'
+              required:
+                - answers_released
+        required: true
+      responses:
+        '200':
+          description: 'Updated online exam (admin view)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/online-exams/{id}/students':
+    post:
+      tags:
+        - OnlineExams
+      summary: 'Assign students to an online exam (admin)'
+      operationId: onlineExamsAssignStudents
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                student_ids:
+                  type: array
+                  description: 'Student IDs to assign (at least one). A JSON-array or comma-separated string is also accepted.'
+                  items: { type: integer, minimum: 1 }
+              required:
+                - student_ids
+        required: true
+      responses:
+        '200':
+          description: 'Updated online exam (admin view) with participants'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/online-exams/{id}/students/{studentId}':
+    delete:
+      tags:
+        - OnlineExams
+      summary: 'Remove a student assignment from an online exam (admin)'
+      operationId: onlineExamsRemoveStudent
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        -
+          name: studentId
+          in: path
+          description: 'Student ID to unassign.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: 'Updated online exam (admin view) with participants'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/online-exams/{id}/pdf/{kind}':
+    get:
+      tags:
+        - OnlineExams
+      summary: 'Download exam question/answer PDF (admin)'
+      operationId: onlineExamsDownloadPdfAdmin
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        -
+          name: kind
+          in: path
+          description: 'Which PDF to download.'
+          required: true
+          schema:
+            type: string
+            enum:
+              - question
+              - answer
+      responses:
+        '200':
+          description: 'PDF file download (application/pdf attachment).'
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  /api/v1/student/online-exams:
+    get:
+      tags:
+        - OnlineExams
+      summary: 'List online exams assigned to the current student'
+      operationId: onlineExamsListStudent
+      responses:
+        '200':
+          description: 'Assigned online exams in data.exams, with status and result summary after submission'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/student/online-exams/{id}':
+    get:
+      tags:
+        - OnlineExams
+      summary: 'Get an assigned online exam (student)'
+      operationId: onlineExamsGetStudent
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: 'Exam detail for the student: question metadata, saved answers/flags, result, and review only after answers are released'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/student/online-exams/{id}/start':
+    post:
+      tags:
+        - OnlineExams
+      summary: 'Start (or resume) an online exam (student)'
+      operationId: onlineExamsStartStudent
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode:
+                  type: [string, 'null']
+                  description: 'Requested mode; must be allowed for this exam. Defaults to the previously selected mode, or interactive when both are allowed.'
+                  enum: [interactive, answer_sheet]
+        required: false
+      responses:
+        '200':
+          description: 'Exam detail for the student (same shape as GET student exam); already-submitted exams are returned unchanged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
+  '/api/v1/student/online-exams/{id}/questions':
+    get:
+      tags:
+        - OnlineExams
+      summary: 'Get interactive questions for a Lernito online exam (student)'
+      operationId: onlineExamsQuestionsStudent
+      parameters:
+        -
+          name: id
+          in: path
+          description: 'Online exam ID.'
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: 'Sanitized question/choice HTML without answer keys (exam_id, title, questions)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          bearerAuth: []
+        -
+          cookieAuth: []
   /api/v1/bot/outbox/claim:
     post:
       tags:
@@ -14935,6 +16534,9 @@ tags:
     name: Dashboard
     description: Dashboard
   -
+    name: ExamBuilder
+    description: ExamBuilder
+  -
     name: AnswerSheets
     description: AnswerSheets
   -
@@ -14949,6 +16551,9 @@ tags:
   -
     name: ExamSessions
     description: ExamSessions
+  -
+    name: Students
+    description: Students
   -
     name: StudentAnswerSheets
     description: StudentAnswerSheets
@@ -14971,6 +16576,9 @@ tags:
     name: MCP
     description: MCP
   -
+    name: OnlineExams
+    description: OnlineExams
+  -
     name: BotOutbox
     description: BotOutbox
   -
@@ -14988,9 +16596,6 @@ tags:
   -
     name: Stats
     description: Stats
-  -
-    name: Students
-    description: Students
   -
     name: StudentShelves
     description: StudentShelves

@@ -106,6 +106,7 @@ return function (App $app) {
     $requireTeacher = new Authorization('teacher');
     $requireStaff = new Authorization('staff');
     $requireStudent = new Authorization('student');
+    $requireStudentOnly = new Authorization('student_only');
     $requireOps = new Authorization('ops');
     $requireStaffOps = new Authorization('staff_ops');
     $requireExamEditor = new Authorization('exam_editor');
@@ -318,14 +319,14 @@ return function (App $app) {
 
     // Student-facing shelves (student role only, ownership enforced via StudentScope)
     $studentShelfController = new \App\Modules\Students\StudentShelfController();
-    $app->get('/api/v1/student/shelves', [$studentShelfController, 'listShelves'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/shelves/{id:[0-9]+}/content', [$studentShelfController, 'getShelfContent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/shelves/{id:[0-9]+}/download', [$studentShelfController, 'downloadQuestionPdf'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/shelves', [$studentShelfController, 'listShelves'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/shelves/{id:[0-9]+}/content', [$studentShelfController, 'getShelfContent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/shelves/{id:[0-9]+}/download', [$studentShelfController, 'downloadQuestionPdf'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
 
     // Student answer reports (read-only; owner is derived from JWT in the controller).
     $studentAnswerSheetController = new StudentAnswerSheetController();
-    $app->get('/api/v1/student/answer-sheets', [$studentAnswerSheetController, 'list'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/answer-sheets/{id:[0-9]+}', [$studentAnswerSheetController, 'get'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/answer-sheets', [$studentAnswerSheetController, 'list'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/answer-sheets/{id:[0-9]+}', [$studentAnswerSheetController, 'get'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
 
     // Descriptive exam scores (simple manual paper-exam scores: subject, term, score/max_score)
     $descriptiveExamController = new \App\Modules\DescriptiveExams\DescriptiveExamController();
@@ -335,20 +336,20 @@ return function (App $app) {
     $app->post('/api/v1/descriptive-exams/bulk', [$descriptiveExamController, 'createBulk'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->map(['PUT', 'PATCH'], '/api/v1/descriptive-exams/{id:[0-9]+}', [$descriptiveExamController, 'update'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->delete('/api/v1/descriptive-exams/{id:[0-9]+}', [$descriptiveExamController, 'delete'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/descriptive-exams', [$descriptiveExamController, 'listStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/descriptive-exams', [$descriptiveExamController, 'listStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
 
     // Student mistake notebook, PDF download, self-quiz, and share links
-    $app->get('/api/v1/student/notebook/summary', [$studentNotebookController, 'summary'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/notebook', [$studentNotebookController, 'listItems'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/student/notebook/progress', [$studentNotebookController, 'setProgress'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/student/notebook/pdf', [$studentNotebookController, 'generatePdf'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/notebook/quizzes', [$studentNotebookController, 'listQuizzes'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/student/notebook/quizzes', [$studentNotebookController, 'createQuiz'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/notebook/quizzes/{id:[0-9]+}', [$studentNotebookController, 'getQuiz'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/submit', [$studentNotebookController, 'submitQuiz'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/mark-mastered', [$studentNotebookController, 'markQuizMastered'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'createShareLink'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->delete('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'revokeShareLink'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/notebook/summary', [$studentNotebookController, 'summary'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/notebook', [$studentNotebookController, 'listItems'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/student/notebook/progress', [$studentNotebookController, 'setProgress'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/pdf', [$studentNotebookController, 'generatePdf'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/notebook/quizzes', [$studentNotebookController, 'listQuizzes'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes', [$studentNotebookController, 'createQuiz'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/notebook/quizzes/{id:[0-9]+}', [$studentNotebookController, 'getQuiz'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/submit', [$studentNotebookController, 'submitQuiz'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/mark-mastered', [$studentNotebookController, 'markQuizMastered'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'createShareLink'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->delete('/api/v1/student/notebook/quizzes/{id:[0-9]+}/share-link', [$studentNotebookController, 'revokeShareLink'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
 
     // Online exams (Lernito interactive/answer-sheet + uploaded PDF with manual answer release)
     $onlineExamController = new \App\Modules\OnlineExams\OnlineExamController();
@@ -363,13 +364,13 @@ return function (App $app) {
     $app->delete('/api/v1/online-exams/{id:[0-9]+}', [$onlineExamController, 'deleteAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/online-exams/{id:[0-9]+}/pdf/{kind:question|answer}', [$onlineExamController, 'downloadPdfAdmin'])->add($requireExamOps)->add($authRateLimit)->add($authMiddleware);
 
-    $app->get('/api/v1/student/online-exams', [$onlineExamController, 'listStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/online-exams/{id:[0-9]+}', [$onlineExamController, 'getStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/student/online-exams/{id:[0-9]+}/start', [$onlineExamController, 'startStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/online-exams/{id:[0-9]+}/questions', [$onlineExamController, 'questionsStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->put('/api/v1/student/online-exams/{id:[0-9]+}/answers', [$onlineExamController, 'saveDraftStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->post('/api/v1/student/online-exams/{id:[0-9]+}/submit', [$onlineExamController, 'submitStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
-    $app->get('/api/v1/student/online-exams/{id:[0-9]+}/pdf/{kind:question|answer}', [$onlineExamController, 'downloadPdfStudent'])->add($requireStudent)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/online-exams', [$onlineExamController, 'listStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/online-exams/{id:[0-9]+}', [$onlineExamController, 'getStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/online-exams/{id:[0-9]+}/start', [$onlineExamController, 'startStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/online-exams/{id:[0-9]+}/questions', [$onlineExamController, 'questionsStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->put('/api/v1/student/online-exams/{id:[0-9]+}/answers', [$onlineExamController, 'saveDraftStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/online-exams/{id:[0-9]+}/submit', [$onlineExamController, 'submitStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/online-exams/{id:[0-9]+}/pdf/{kind:question|answer}', [$onlineExamController, 'downloadPdfStudent'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
 
     // Courses (protected)
     $app->get('/api/v1/courses', [$courseController, 'list'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
@@ -404,6 +405,34 @@ return function (App $app) {
     $app->get('/api/v1/tuition/audit-log', [$tuitionController, 'auditLog'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tuition/export', [$tuitionController, 'export'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
     $app->get('/api/v1/tuition/payments/{id:[0-9]+}/receipt', [$tuitionController, 'paymentReceipt'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/receipts', [$tuitionController, 'listReceipts'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/tuition/receipts/{id:[0-9]+}/file', [$tuitionController, 'downloadReceiptFile'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tuition/receipts/{id:[0-9]+}/approve', [$tuitionController, 'approveReceipt'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/tuition/receipts/{id:[0-9]+}/reject', [$tuitionController, 'rejectReceipt'])->add($requireAdmin)->add($authRateLimit)->add($authMiddleware);
+
+    // Student-facing Tuition (statement + card-to-card receipt upload)
+    $studentTuitionController = new \App\Modules\Tuition\StudentTuitionController();
+    $app->get('/api/v1/student/tuition/statement', [$studentTuitionController, 'statement'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/tuition/terms/{id:[0-9]+}/receipts', [$studentTuitionController, 'submitReceipt'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/tuition/receipts/{id:[0-9]+}/file', [$studentTuitionController, 'downloadReceiptFile'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+
+    // Student-facing Attendance & Remedial History (read-only)
+    $studentAttendanceController = new \App\Modules\Attendance\StudentAttendanceController();
+    $app->get('/api/v1/student/attendance', [$studentAttendanceController, 'list'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+
+    // Student-facing Weekly Plan (read-only)
+    $studentWeeklyPlanController = new \App\Modules\WeeklyPlans\StudentWeeklyPlanController();
+    $app->get('/api/v1/student/weekly-plan', [$studentWeeklyPlanController, 'show'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+
+    // Student-facing Telegram Link Status & Self-Unlink
+    $studentTelegramController = new \App\Modules\Linking\StudentTelegramController();
+    $app->get('/api/v1/student/telegram', [$studentTelegramController, 'status'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+    $app->post('/api/v1/student/telegram/unlink', [$studentTelegramController, 'unlink'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
+
+    // Smart Alerts & Early-Warning Insights (admin/ops + student self-insights)
+    $smartAlertsController = new \App\Modules\Dashboard\SmartAlertsController();
+    $app->get('/api/v1/dashboard/smart-alerts', [$smartAlertsController, 'adminAlerts'])->add($requireOps)->add($authRateLimit)->add($authMiddleware);
+    $app->get('/api/v1/student/smart-insights', [$smartAlertsController, 'studentInsights'])->add($requireStudentOnly)->add($authRateLimit)->add($authMiddleware);
 
     // Instructors (protected)
     $app->get('/api/v1/instructors', [$instructorController, 'list'])->add($requireInternal)->add($authRateLimit)->add($authMiddleware);
@@ -760,6 +789,7 @@ return function (App $app) {
         $group->get('/appointments', [$mcpController, 'appointments']);
         $group->get('/activity-logs', [$mcpController, 'activityLogs']);
         $group->get('/sms/stats', [$mcpController, 'smsStats']);
+        $group->get('/smart-alerts', [$smartAlertsController, 'mcpAlerts']);
     })
         ->add(\App\Core\RateLimitMiddleware::forMcpService())
         ->add(new \App\Modules\Mcp\McpServiceMiddleware());

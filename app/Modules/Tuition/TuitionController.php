@@ -606,4 +606,76 @@ class TuitionController
             return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
         }
     }
+
+    /**
+     * GET /api/v1/tuition/receipts?status=pending
+     */
+    public function listReceipts(Request $request, Response $response): Response
+    {
+        $q = $request->getQueryParams();
+        $status = isset($q['status']) && is_string($q['status']) ? $q['status'] : null;
+        $limit = isset($q['limit']) ? (int) $q['limit'] : 100;
+        try {
+            $receiptService = new TuitionReceiptService(null, $this->service());
+            $items = $receiptService->listForAdmin($status, $limit);
+            return ResponseHelper::json($response, $items);
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        }
+    }
+
+    /**
+     * GET /api/v1/tuition/receipts/{id}/file
+     */
+    public function downloadReceiptFile(Request $request, Response $response, array $args): Response
+    {
+        $receiptId = (int) ($args['id'] ?? 0);
+        try {
+            $receiptService = new TuitionReceiptService(null, $this->service());
+            $file = $receiptService->resolveReceiptFile($receiptId, null);
+            $stream = fopen($file['path'], 'rb');
+            if ($stream === false) {
+                throw new ApiException('خطا در خواندن فایل رسید', 500, 'FILE_ERROR');
+            }
+            return $response
+                ->withHeader('Content-Type', $file['mime'])
+                ->withHeader('Content-Disposition', 'inline; filename="' . $file['filename'] . '"')
+                ->withHeader('X-Content-Type-Options', 'nosniff')
+                ->withBody(new \Slim\Psr7\Stream($stream));
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        }
+    }
+
+    /**
+     * POST /api/v1/tuition/receipts/{id}/approve
+     */
+    public function approveReceipt(Request $request, Response $response, array $args): Response
+    {
+        $receiptId = (int) ($args['id'] ?? 0);
+        try {
+            $receiptService = new TuitionReceiptService(null, $this->service());
+            $data = $receiptService->approveReceipt($receiptId, $this->extractActor($request));
+            return ResponseHelper::json($response, $data);
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        }
+    }
+
+    /**
+     * POST /api/v1/tuition/receipts/{id}/reject
+     */
+    public function rejectReceipt(Request $request, Response $response, array $args): Response
+    {
+        $receiptId = (int) ($args['id'] ?? 0);
+        $body = $request->getParsedBody();
+        $reason = is_array($body) && isset($body['reason']) && is_string($body['reason']) ? $body['reason'] : '';
+        try {
+            $receiptService = new TuitionReceiptService(null, $this->service());
+            $data = $receiptService->rejectReceipt($receiptId, $reason, $this->extractActor($request));
+            return ResponseHelper::json($response, $data);
+        } catch (ApiException $e) {
+            return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
+        }
+    }
 }

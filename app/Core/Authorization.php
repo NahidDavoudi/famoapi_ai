@@ -39,6 +39,10 @@ class Authorization implements MiddlewareInterface
             'roles'   => ['admin', 'supporter', 'student'],
             'message' => 'دسترسی غیرمجاز',
         ],
+        'student_only' => [
+            'roles'   => ['student'],
+            'message' => 'دسترسی محدود به حساب دانش‌آموز',
+        ],
         'ops' => [
             'roles'   => ['admin', 'supporter', 'internal_manager'],
             'message' => 'دسترسی محدود به مدیر، پشتیبان و مدیر داخلی',
