@@ -70,6 +70,13 @@ use OpenApi\Attributes as OA;
     name: 'X-Mcp-Key',
     description: 'Dedicated read-only service key for the Python FastMCP analytics server (`/api/v1/mcp/*`).'
 )]
+#[OA\SecurityScheme(
+    securityScheme: 'mcpWriteServiceKey',
+    type: 'apiKey',
+    in: 'header',
+    name: 'X-Mcp-Write-Key',
+    description: 'Dedicated write-scoped service key for MCP exam-builder write routes (`/api/v1/mcp-write/*`).'
+)]
 final class OpenApi
 {
 }

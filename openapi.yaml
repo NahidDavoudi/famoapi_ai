@@ -4951,6 +4951,13 @@ paths:
         - ExamBuilder
       summary: 'Get a generated exam with units and warnings'
       operationId: examBuilderGet
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
       responses:
         '200':
           description: 'Generated exam detail'
@@ -4970,6 +4977,13 @@ paths:
         - ExamBuilder
       summary: 'Archive a draft generated exam'
       operationId: examBuilderArchive
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
       responses:
         '200':
           description: Archived
@@ -4990,6 +5004,13 @@ paths:
         - ExamBuilder
       summary: 'Swap one question inside a draft generated exam'
       operationId: examBuilderReplaceQuestion
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
       responses:
         '200':
           description: 'Updated exam draft'
@@ -5010,6 +5031,13 @@ paths:
         - ExamBuilder
       summary: 'Finalize draft into a local generated shelf and lazily fetch missing answer keys'
       operationId: examBuilderFinalize
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
       responses:
         '200':
           description: 'Finalized exam'
@@ -5030,6 +5058,13 @@ paths:
         - ExamBuilder
       summary: 'Retry lazy answer-key sync for unkeyed questions in a generated exam'
       operationId: examBuilderSyncAnswers
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
       responses:
         '200':
           description: 'Answer sync report'
@@ -5048,6 +5083,13 @@ paths:
         - ExamBuilder
       summary: 'Render question or answer-sheet PDF locally via Node shelf service'
       operationId: examBuilderRenderPdf
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: integer
       responses:
         '200':
           description: 'Rendered PDF metadata'
@@ -9533,6 +9575,9 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '422':
           $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          mcpWriteServiceKey: []
   /api/v1/mcp-write/exam-builder/exams:
     post:
       tags:
@@ -9550,6 +9595,9 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '422':
           $ref: '#/components/responses/ValidationError'
+      security:
+        -
+          mcpWriteServiceKey: []
   /api/v1/online-exams:
     get:
       tags:
@@ -16480,6 +16528,11 @@ components:
       type: apiKey
       description: 'Dedicated read-only service key for the Python FastMCP analytics server (`/api/v1/mcp/*`).'
       name: X-Mcp-Key
+      in: header
+    mcpWriteServiceKey:
+      type: apiKey
+      description: 'Dedicated write-scoped service key for MCP exam-builder write routes (`/api/v1/mcp-write/*`).'
+      name: X-Mcp-Write-Key
       in: header
 tags:
   -

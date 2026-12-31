@@ -775,6 +775,7 @@ final class McpController
         tags: ['MCP'],
         summary: 'Dry-run generated exam preview with shortage warnings (X-Mcp-Write-Key)',
         operationId: 'mcpWriteExamBuilderPreview',
+        security: [['mcpWriteServiceKey' => []]],
         responses: [
             new OA\Response(response: 200, description: 'Preview report', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),
@@ -804,6 +805,7 @@ final class McpController
         tags: ['MCP'],
         summary: 'Create and directly finalize a generated exam via MCP (X-Mcp-Write-Key)',
         operationId: 'mcpWriteExamBuilderCreate',
+        security: [['mcpWriteServiceKey' => []]],
         responses: [
             new OA\Response(response: 201, description: 'Finalized (or draft) generated exam', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 401, ref: '#/components/responses/Unauthorized'),

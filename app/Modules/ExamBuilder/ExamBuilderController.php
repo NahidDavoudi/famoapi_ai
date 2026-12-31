@@ -139,6 +139,7 @@ final class ExamBuilderController
         summary: 'Get a generated exam with units and warnings',
         operationId: 'examBuilderGet',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         responses: [
             new OA\Response(response: 200, description: 'Generated exam detail', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 404, ref: '#/components/responses/NotFound'),
@@ -159,6 +160,7 @@ final class ExamBuilderController
         summary: 'Swap one question inside a draft generated exam',
         operationId: 'examBuilderReplaceQuestion',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         responses: [
             new OA\Response(response: 200, description: 'Updated exam draft', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
@@ -187,6 +189,7 @@ final class ExamBuilderController
         summary: 'Finalize draft into a local generated shelf and lazily fetch missing answer keys',
         operationId: 'examBuilderFinalize',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         responses: [
             new OA\Response(response: 200, description: 'Finalized exam', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
@@ -211,6 +214,7 @@ final class ExamBuilderController
         summary: 'Retry lazy answer-key sync for unkeyed questions in a generated exam',
         operationId: 'examBuilderSyncAnswers',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         responses: [
             new OA\Response(response: 200, description: 'Answer sync report', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
         ]
@@ -230,6 +234,7 @@ final class ExamBuilderController
         summary: 'Render question or answer-sheet PDF locally via Node shelf service',
         operationId: 'examBuilderRenderPdf',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         responses: [
             new OA\Response(response: 200, description: 'Rendered PDF metadata', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
@@ -256,6 +261,7 @@ final class ExamBuilderController
         summary: 'Archive a draft generated exam',
         operationId: 'examBuilderArchive',
         security: [['bearerAuth' => []], ['cookieAuth' => []]],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         responses: [
             new OA\Response(response: 200, description: 'Archived', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 422, ref: '#/components/responses/ValidationError'),
