@@ -8,6 +8,9 @@ if (PHP_SAPI !== 'cli') {
     exit("CLI only.\n");
 }
 
+$cliStartMs = (int) round(microtime(true) * 1000);
+$tCliBoot = hrtime(true);
+
 $rootDir = dirname(__DIR__);
 $autoload = $rootDir . '/vendor/autoload.php';
 if (!is_file($autoload)) {
@@ -106,11 +109,24 @@ $requestedAccount = isset($options['account']) && is_string($options['account'])
 $config = LernitoConfig::fromEnv();
 $service = new LernitoSyncService($config);
 
+$queuedAtMs = isset($options['queued-at-ms']) && is_string($options['queued-at-ms']) && ctype_digit($options['queued-at-ms'])
+    ? (int) $options['queued-at-ms']
+    : null;
+
 $commonOpts = [
     'job_id'       => isset($options['job-id']) && is_string($options['job-id']) ? $options['job-id'] : null,
     'lock_token'   => isset($options['lock-token']) && is_string($options['lock-token']) ? $options['lock-token'] : null,
     'triggered_by' => isset($options['triggered-by']) && is_string($options['triggered-by']) ? $options['triggered-by'] : 'cli',
+    'queued_at_ms' => $queuedAtMs,
 ];
+
+$spawnToCli = $queuedAtMs !== null ? sprintf('%d ms', $cliStartMs - $queuedAtMs) : 'n/a (cli)';
+error_log(sprintf(
+    '[sync] job=%s cli_boot: spawn_to_cli=%s, boot=%.0f ms',
+    $commonOpts['job_id'] ?? 'cli',
+    $spawnToCli,
+    (hrtime(true) - $tCliBoot) / 1e6
+));
 
 try {
     if (!empty($options['refresh-versions'])) {

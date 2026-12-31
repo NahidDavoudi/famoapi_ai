@@ -63,6 +63,9 @@ final class LernitoSyncJobLauncher implements LernitoSyncJobLauncherInterface
         if (isset($options['max_questions']) && is_int($options['max_questions']) && $options['max_questions'] > 0) {
             $args[] = '--max-questions=' . (int) $options['max_questions'];
         }
+        if (isset($options['queued_at_ms']) && is_numeric($options['queued_at_ms'])) {
+            $args[] = '--queued-at-ms=' . (int) $options['queued_at_ms'];
+        }
 
         $cmd = implode(' ', $args);
         $logTarget = escapeshellarg($this->logPath);

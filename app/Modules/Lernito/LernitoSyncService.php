@@ -114,6 +114,9 @@ final class LernitoSyncService
             );
         }
 
+        $tEnqueue = hrtime(true);
+        $queuedAtMs = (int) round(microtime(true) * 1000);
+
         $jobId = 'lsync_' . bin2hex(random_bytes(8));
         $lockToken = $jobId;
         $acquired = RedisClient::acquireLock(self::LOCK_KEY, $this->config->syncLockTtlSeconds, $lockToken);
@@ -149,7 +152,16 @@ final class LernitoSyncService
                 'retry_missing' => $retryMissing,
                 'max_questions' => $maxQuestions,
                 'triggered_by'  => $triggeredBy,
+                'queued_at_ms'  => $queuedAtMs,
             ]);
+            error_log(sprintf(
+                '[sync] job=%s enqueue: %.0f ms (queued_at_ms=%d, accounts=%s, mode=%s)',
+                $jobId,
+                (hrtime(true) - $tEnqueue) / 1e6,
+                $queuedAtMs,
+                implode(',', $accounts),
+                $mode
+            ));
         } catch (Throwable $e) {
             $initialStatus['status'] = 'failed';
             $initialStatus['finished_at'] = gmdate('c');
@@ -198,6 +210,14 @@ final class LernitoSyncService
             }
         }
 
+        $tSummary = hrtime(true);
+        $summary = $this->repository->getSyncSummaryStats($this->config->missingMaxAttempts);
+        error_log(sprintf(
+            '[sync] getSyncSummaryStats: %.0f ms (is_running=%d)',
+            (hrtime(true) - $tSummary) / 1e6,
+            $isLocked ? 1 : 0
+        ));
+
         return [
             'is_running'          => $isLocked,
             'lock_ttl_seconds'    => $lockTtl,
@@ -205,7 +225,7 @@ final class LernitoSyncService
             'send_account_param'  => $this->config->sendAccountParam,
             'configured_accounts' => $this->config->accounts,
             'job'                 => $job,
-            'summary'             => $this->repository->getSyncSummaryStats($this->config->missingMaxAttempts),
+            'summary'             => $summary,
         ];
     }
 
@@ -254,6 +274,12 @@ final class LernitoSyncService
      */
     private function runShelfListSync(string|array|null $requestedAccount, array $options, string $mode): array
     {
+        $tTotal = hrtime(true);
+        $startedAtMs = (int) round(microtime(true) * 1000);
+        $queuedAtMs = isset($options['queued_at_ms']) && is_numeric($options['queued_at_ms'])
+            ? (int) $options['queued_at_ms']
+            : null;
+
         $accounts = $this->config->resolveTargetAccounts($requestedAccount);
         $forceLinks = !empty($options['force_links']);
         $triggeredBy = trim((string) ($options['triggered_by'] ?? 'cli'));
@@ -262,6 +288,18 @@ final class LernitoSyncService
             $options['job_id'] ?? null,
             $options['lock_token'] ?? null
         );
+
+        $queueToStart = $queuedAtMs !== null
+            ? sprintf('%d ms', $startedAtMs - $queuedAtMs)
+            : 'n/a (cli)';
+        error_log(sprintf(
+            '[sync] job=%s start: queue_to_start=%s (mode=%s, accounts=%s, triggered_by=%s)',
+            $jobId,
+            $queueToStart,
+            $mode,
+            implode(',', $accounts),
+            $triggeredBy
+        ));
 
         $status = $this->buildInitialStatus(
             jobId: $jobId,
@@ -302,24 +340,45 @@ final class LernitoSyncService
                 ];
 
                 // Sync shelf LIST only (never fetch questions or answers in bulk jobs)
+                $fetchDone = false;
+                $tFetch = null;
+                $tLoop = null;
+                $tDeactivate = null;
+                $normalizeNs = 0;
+                $upsertNs = 0;
                 try {
                     $this->refreshLockIfOwned($lockToken, $ownsLock);
+                    $tFetch = hrtime(true);
                     $shelfRes = $this->client->fetchShelves($account, true, $this->config->syncTimeoutSeconds);
                     $shelves = $shelfRes['shelves'];
+                    $fetchDone = true;
+                    error_log(sprintf(
+                        '[sync] job=%s account=%s fetchShelves: %.0f ms (count=%d)',
+                        $jobId,
+                        $account,
+                        (hrtime(true) - $tFetch) / 1e6,
+                        count($shelves)
+                    ));
                     $accReport['shelves_fetched'] = count($shelves);
                     $status['progress']['shelves_fetched'] += count($shelves);
 
                     $seenShelfIds = [];
+                    $tLoop = hrtime(true);
                     foreach ($shelves as $rawShelf) {
                         if (!is_array($rawShelf) || empty($rawShelf['_id'])) {
                             continue;
                         }
+                        $tNorm = hrtime(true);
                         $normalized = QuestionNormalizer::normalizeShelf($rawShelf, $account);
+                        $normalizeNs += hrtime(true) - $tNorm;
+
+                        $tUpsert = hrtime(true);
                         $res = $this->repository->upsertShelfWithRecords(
                             $normalized['shelf'],
                             $normalized['records'],
                             $forceLinks
                         );
+                        $upsertNs += hrtime(true) - $tUpsert;
                         $seenShelfIds[] = $normalized['shelf']['lernito_id'];
                         if ($res['is_new']) {
                             $accReport['shelves_new']++;
@@ -332,14 +391,60 @@ final class LernitoSyncService
                             $accReport['shelves_remote_changed']++;
                         }
                     }
+                    error_log(sprintf(
+                        '[sync] job=%s account=%s loop: %.0f ms (normalize=%.0f ms, upsert=%.0f ms, fetched=%d, new=%d, changed=%d, remote_changed=%d)',
+                        $jobId,
+                        $account,
+                        (hrtime(true) - $tLoop) / 1e6,
+                        $normalizeNs / 1e6,
+                        $upsertNs / 1e6,
+                        $accReport['shelves_fetched'],
+                        $accReport['shelves_new'],
+                        $accReport['shelves_changed'],
+                        $accReport['shelves_remote_changed']
+                    ));
+                    $tLoop = null;
 
                     // Safety guard: ONLY deactivate missing shelves on a successful, non-empty response
                     if ($seenShelfIds !== []) {
+                        $tDeactivate = hrtime(true);
                         $deactivated = $this->repository->deactivateMissingShelves($account, $seenShelfIds);
+                        error_log(sprintf(
+                            '[sync] job=%s account=%s deactivateMissingShelves: %.0f ms (deactivated=%d)',
+                            $jobId,
+                            $account,
+                            (hrtime(true) - $tDeactivate) / 1e6,
+                            $deactivated
+                        ));
+                        $tDeactivate = null;
                         $accReport['shelves_deactivated'] = $deactivated;
                         $status['progress']['shelves_deactivated'] += $deactivated;
                     }
                 } catch (Throwable $e) {
+                    if (!$fetchDone && $tFetch !== null) {
+                        error_log(sprintf(
+                            '[sync] job=%s account=%s fetchShelves_failed: %.0f ms',
+                            $jobId,
+                            $account,
+                            (hrtime(true) - $tFetch) / 1e6
+                        ));
+                    } elseif ($tLoop !== null) {
+                        error_log(sprintf(
+                            '[sync] job=%s account=%s loop_failed: %.0f ms (normalize=%.0f ms, upsert=%.0f ms)',
+                            $jobId,
+                            $account,
+                            (hrtime(true) - $tLoop) / 1e6,
+                            $normalizeNs / 1e6,
+                            $upsertNs / 1e6
+                        ));
+                    } elseif ($tDeactivate !== null) {
+                        error_log(sprintf(
+                            '[sync] job=%s account=%s deactivateMissingShelves_failed: %.0f ms',
+                            $jobId,
+                            $account,
+                            (hrtime(true) - $tDeactivate) / 1e6
+                        ));
+                    }
                     // Never deactivate shelves when fetching fails!
                     $msg = $this->redactMessage($e->getMessage());
                     $accReport['error'] = $msg;
@@ -358,13 +463,23 @@ final class LernitoSyncService
             }
 
             // Rebuild compact Redis shelf catalog once at the end of sync so the first admin search is warm
+            $tRebuild = hrtime(true);
+            $rebuildOutcome = 'skipped_redis_unavailable';
             try {
                 if (RedisClient::isAvailable()) {
-                    (new ExamSessionRepository($this->repository->getPdo()))->rebuildShelfCatalogCache();
+                    $catalog = (new ExamSessionRepository($this->repository->getPdo()))->rebuildShelfCatalogCache();
+                    $rebuildOutcome = 'ok count=' . count($catalog);
                 }
             } catch (Throwable) {
+                $rebuildOutcome = 'error';
                 ExamSessionRepository::invalidateShelfCatalogCache();
             }
+            error_log(sprintf(
+                '[sync] job=%s rebuildShelfCatalogCache: %.0f ms (%s)',
+                $jobId,
+                (hrtime(true) - $tRebuild) / 1e6,
+                $rebuildOutcome
+            ));
 
             $status['status'] = $errors === [] ? 'succeeded' : 'completed_with_errors';
             $status['progress']['phase'] = 'done';
@@ -372,6 +487,13 @@ final class LernitoSyncService
             $status['finished_at'] = gmdate('c');
             $status['updated_at'] = gmdate('c');
             $this->saveJobStatus($status);
+
+            error_log(sprintf(
+                '[sync] job=%s total: %.0f ms (status=%s)',
+                $jobId,
+                (hrtime(true) - $tTotal) / 1e6,
+                $status['status']
+            ));
 
             return [
                 'job_id'   => $jobId,
