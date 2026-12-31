@@ -44,23 +44,147 @@ final class LernitoRepository
      * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}> $records
      * @return array{shelf_id: int, is_new: bool, records_changed: bool, remote_records_changed?: bool}
      */
-    public function upsertShelfWithRecords(array $shelfRow, array $records, bool $forceLinks = false): array
+    public function upsertShelfWithRecords(array $shelfRow, array $records, bool $forceLinks = false, bool $invalidateCache = true): array
     {
+        $existingMap = $this->preloadShelvesByLernitoIds([(string) $shelfRow['lernito_id']]);
+        $existing = $existingMap[(string) $shelfRow['lernito_id']] ?? null;
+        return $this->upsertShelfUsingPreloaded($shelfRow, $records, $existing, $forceLinks, $invalidateCache);
+    }
+
+    /**
+     * Batch-sync normalized shelves for an account:
+     *   - Preloads existing shelf rows + `fetched_at` in chunked SELECTs.
+     *   - Unchanged shelves skip per-shelf transactions, link writes, and Redis DEL;
+     *     only their `last_synced_at` is updated in a single chunked UPDATE.
+     *   - New or changed shelves each keep their own short transaction (so one bad shelf
+     *     cannot roll back the whole account) and use multi-row batch INSERT for links.
+     *   - Does NOT invalidate Redis per shelf; caller rebuilds or invalidates in `finally`.
+     *
+     * @param array<int, array{
+     *   shelf: array<string, mixed>,
+     *   records: array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}>
+     * }> $normalizedShelves
+     * @return array{
+     *   shelves_new: int,
+     *   shelves_changed: int,
+     *   shelves_remote_changed: int,
+     *   shelves_unchanged: int,
+     *   shelves_mutated: int,
+     *   seen_ids: array<int, string>,
+     *   timings_ms: array{preload: float, writes: float, touch: float}
+     * }
+     */
+    public function syncShelvesBatch(array $normalizedShelves, bool $forceLinks = false): array
+    {
+        $tPreload = hrtime(true);
+        $lernitoIds = [];
+        foreach ($normalizedShelves as $item) {
+            $lid = (string) ($item['shelf']['lernito_id'] ?? '');
+            if ($lid !== '') {
+                $lernitoIds[] = $lid;
+            }
+        }
+        $existingByLernitoId = $this->preloadShelvesByLernitoIds($lernitoIds);
+        $preloadMs = (hrtime(true) - $tPreload) / 1e6;
+
+        $hasRemoteHashCol = $this->hasColumn('lernito_shelves', 'remote_records_hash');
+        $seenIds = [];
+        $processedCounts = [];
+        $unchangedIds = [];
+        $newCount = 0;
+        $changedCount = 0;
+        $remoteChangedCount = 0;
+        $unchangedCount = 0;
+        $mutatedCount = 0;
+        $writesNs = 0;
+
+        foreach ($normalizedShelves as $item) {
+            $shelfRow = $item['shelf'];
+            $records = $item['records'];
+            $lid = (string) ($shelfRow['lernito_id'] ?? '');
+            if ($lid === '') {
+                continue;
+            }
+            $seenIds[] = $lid;
+
+            // If a duplicate lernito_id appears in the same upstream payload, reload its latest DB state.
+            if (isset($processedCounts[$lid])) {
+                $reloaded = $this->preloadShelvesByLernitoIds([$lid]);
+                $existing = $reloaded[$lid] ?? null;
+                if (is_array($existing)) {
+                    unset($unchangedIds[(int) $existing['id']]);
+                }
+            } else {
+                $existing = $existingByLernitoId[$lid] ?? null;
+            }
+            $processedCounts[$lid] = true;
+
+            if (is_array($existing) && !$forceLinks && $this->isShelfMetadataUnchanged($existing, $shelfRow, $hasRemoteHashCol)) {
+                $unchangedIds[(int) $existing['id']] = true;
+                $unchangedCount++;
+                continue;
+            }
+
+            $tWrite = hrtime(true);
+            $res = $this->upsertShelfUsingPreloaded($shelfRow, $records, $existing, $forceLinks, false);
+            $writesNs += hrtime(true) - $tWrite;
+
+            $mutatedCount++;
+            if ($res['is_new']) {
+                $newCount++;
+            }
+            if ($res['records_changed']) {
+                $changedCount++;
+            }
+            if (!empty($res['remote_records_changed'])) {
+                $remoteChangedCount++;
+            }
+        }
+
+        $tTouch = hrtime(true);
+        if ($unchangedIds !== []) {
+            $this->touchShelvesLastSyncedAt(array_keys($unchangedIds));
+        }
+        $touchMs = (hrtime(true) - $tTouch) / 1e6;
+
+        return [
+            'shelves_new'            => $newCount,
+            'shelves_changed'        => $changedCount,
+            'shelves_remote_changed' => $remoteChangedCount,
+            'shelves_unchanged'      => $unchangedCount,
+            'shelves_mutated'        => $mutatedCount,
+            'seen_ids'               => $seenIds,
+            'timings_ms'             => [
+                'preload' => $preloadMs,
+                'writes'  => $writesNs / 1e6,
+                'touch'   => $touchMs,
+            ],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $shelfRow
+     * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}> $records
+     * @param array<string, mixed>|null $existing
+     * @return array{shelf_id: int, is_new: bool, records_changed: bool, remote_records_changed?: bool}
+     */
+    private function upsertShelfUsingPreloaded(
+        array $shelfRow,
+        array $records,
+        ?array $existing,
+        bool $forceLinks,
+        bool $invalidateCache
+    ): array {
         $now = gmdate('Y-m-d H:i:s');
 
-        $existingStmt = $this->db->prepare(
-            'SELECT id, records_hash FROM lernito_shelves WHERE lernito_id = :lernito_id LIMIT 1'
-        );
-        $existingStmt->execute([':lernito_id' => $shelfRow['lernito_id']]);
-        $existing = $existingStmt->fetch(PDO::FETCH_ASSOC);
-
-        $isNew = ($existing === false);
+        $isNew = ($existing === null);
         $oldHash = is_array($existing) ? ($existing['records_hash'] ?? null) : null;
         $newHash = $shelfRow['records_hash'] ?? null;
 
         $isFetched = false;
         if (!$isNew) {
-            $isFetched = $this->isShelfFetched((int) $existing['id']);
+            $fetchedVal = $existing['fetched_at'] ?? null;
+            $isFetched = $fetchedVal !== null && $fetchedVal !== '';
         }
 
         $hasRemoteHashCol = $this->hasColumn('lernito_shelves', 'remote_records_hash');
@@ -163,14 +287,16 @@ final class LernitoRepository
             }
 
             if ($recordsChanged) {
-                $this->replaceShelfQuestionLinks($shelfId, $records);
+                $this->replaceShelfQuestionLinks($shelfId, $records, $isNew);
             }
 
             if ($startedTx) {
                 $this->db->commit();
             }
 
-            ExamSessionRepository::invalidateShelfCatalogCache();
+            if ($invalidateCache) {
+                ExamSessionRepository::invalidateShelfCatalogCache();
+            }
 
             return [
                 'shelf_id'               => $shelfId,
@@ -186,52 +312,161 @@ final class LernitoRepository
         }
     }
 
-    private function isShelfFetched(int $shelfId): bool
+    /**
+     * @param array<int, string> $lernitoIds
+     * @return array<string, array<string, mixed>>
+     */
+    private function preloadShelvesByLernitoIds(array $lernitoIds): array
     {
-        try {
-            if (!$this->hasColumn('lernito_shelf_content', 'fetched_at')) {
-                return false;
-            }
+        $clean = array_values(array_unique(array_filter($lernitoIds, static fn (string $v): bool => $v !== '')));
+        if ($clean === []) {
+            return [];
+        }
+
+        $hasRemoteHashCol = $this->hasColumn('lernito_shelves', 'remote_records_hash');
+        $hasFetchedAtCol = $this->hasColumn('lernito_shelf_content', 'fetched_at');
+        $remoteCol = $hasRemoteHashCol ? 's.remote_records_hash' : 'NULL AS remote_records_hash';
+        $fetchedCol = $hasFetchedAtCol ? 'c.fetched_at' : 'NULL AS fetched_at';
+        $contentJoin = $hasFetchedAtCol ? 'LEFT JOIN lernito_shelf_content c ON c.shelf_id = s.id' : '';
+
+        $map = [];
+        foreach (array_chunk($clean, 500) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
             $stmt = $this->db->prepare(
-                'SELECT fetched_at FROM lernito_shelf_content WHERE shelf_id = :shelf_id LIMIT 1'
+                "SELECT s.id, s.lernito_id, s.account, s.name, s.color, s.creator_id,
+                        s.record_count, s.records_hash, {$remoteCol},
+                        s.is_active, s.missing_since, s.lernito_created_at, s.lernito_modified_at,
+                        {$fetchedCol}
+                 FROM lernito_shelves s
+                 {$contentJoin}
+                 WHERE s.lernito_id IN ({$placeholders})"
             );
-            $stmt->execute([':shelf_id' => $shelfId]);
-            $val = $stmt->fetchColumn();
-            return $val !== false && $val !== null && $val !== '';
-        } catch (Throwable) {
+            $stmt->execute($chunk);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $map[(string) $row['lernito_id']] = $row;
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * @param array<string, mixed> $existing
+     * @param array<string, mixed> $shelfRow
+     */
+    private function isShelfMetadataUnchanged(array $existing, array $shelfRow, bool $hasRemoteHashCol): bool
+    {
+        $fetchedVal = $existing['fetched_at'] ?? null;
+        $isFetched = $fetchedVal !== null && $fetchedVal !== '';
+        $oldHash = $existing['records_hash'] ?? null;
+        $newHash = $shelfRow['records_hash'] ?? null;
+
+        if ((int) ($existing['is_active'] ?? 0) !== 1) {
             return false;
+        }
+        if (($existing['missing_since'] ?? null) !== null) {
+            return false;
+        }
+        if ((string) ($existing['account'] ?? '') !== (string) ($shelfRow['account'] ?? '')) {
+            return false;
+        }
+        if ((string) ($existing['name'] ?? '') !== (string) ($shelfRow['name'] ?? '')) {
+            return false;
+        }
+        if (!self::nullableStringEqual($existing['color'] ?? null, $shelfRow['color'] ?? null)) {
+            return false;
+        }
+        if (!self::nullableStringEqual($existing['creator_id'] ?? null, $shelfRow['creator_id'] ?? null)) {
+            return false;
+        }
+        if (!self::nullableStringEqual($existing['lernito_created_at'] ?? null, $shelfRow['lernito_created_at'] ?? null)) {
+            return false;
+        }
+        if (!self::nullableStringEqual($existing['lernito_modified_at'] ?? null, $shelfRow['lernito_modified_at'] ?? null)) {
+            return false;
+        }
+
+        if ($isFetched) {
+            if ($hasRemoteHashCol) {
+                $expectedRemote = ($oldHash !== $newHash) ? $newHash : null;
+                if (!self::nullableStringEqual($existing['remote_records_hash'] ?? null, $expectedRemote)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if ((int) ($existing['record_count'] ?? 0) !== (int) ($shelfRow['record_count'] ?? 0)) {
+            return false;
+        }
+        if (!self::nullableStringEqual($oldHash, $newHash)) {
+            return false;
+        }
+        if ($hasRemoteHashCol && !self::nullableStringEqual($existing['remote_records_hash'] ?? null, null)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static function nullableStringEqual(mixed $a, mixed $b): bool
+    {
+        $na = $a === null ? null : (string) $a;
+        $nb = $b === null ? null : (string) $b;
+        return $na === $nb;
+    }
+
+    /**
+     * @param array<int, int> $shelfIds
+     */
+    private function touchShelvesLastSyncedAt(array $shelfIds): void
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $shelfIds), static fn (int $v): bool => $v > 0)));
+        if ($clean === []) {
+            return;
+        }
+        $now = gmdate('Y-m-d H:i:s');
+        foreach (array_chunk($clean, 500) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+            $stmt = $this->db->prepare(
+                "UPDATE lernito_shelves SET last_synced_at = ? WHERE id IN ({$placeholders})"
+            );
+            $stmt->execute(array_merge([$now], $chunk));
         }
     }
 
     /**
      * @param array<int, array{position: int, question_lernito_id: string, doc_type: string, sub_parts: ?array<int, int>}> $records
      */
-    private function replaceShelfQuestionLinks(int $shelfId, array $records): void
+    private function replaceShelfQuestionLinks(int $shelfId, array $records, bool $isNewShelf = false): void
     {
-        $delStmt = $this->db->prepare('DELETE FROM lernito_shelf_questions WHERE shelf_id = :shelf_id');
-        $delStmt->execute([':shelf_id' => $shelfId]);
+        if (!$isNewShelf) {
+            $delStmt = $this->db->prepare('DELETE FROM lernito_shelf_questions WHERE shelf_id = :shelf_id');
+            $delStmt->execute([':shelf_id' => $shelfId]);
+        }
 
         if ($records === []) {
             return;
         }
 
-        $linkStmt = $this->db->prepare(
-            'INSERT INTO lernito_shelf_questions
-                (shelf_id, question_lernito_id, position, doc_type, sub_parts_json)
-             VALUES
-                (:shelf_id, :question_lernito_id, :position, :doc_type, :sub_parts_json)'
-        );
-        foreach ($records as $rec) {
-            $subPartsJson = $rec['sub_parts'] !== null
-                ? json_encode($rec['sub_parts'], JSON_UNESCAPED_UNICODE)
-                : null;
-            $linkStmt->execute([
-                ':shelf_id'            => $shelfId,
-                ':question_lernito_id' => $rec['question_lernito_id'],
-                ':position'            => (int) $rec['position'],
-                ':doc_type'            => $rec['doc_type'],
-                ':sub_parts_json'      => $subPartsJson,
-            ]);
+        foreach (array_chunk($records, 200) as $chunk) {
+            $valueTuples = [];
+            $params = [];
+            foreach ($chunk as $rec) {
+                $valueTuples[] = '(?, ?, ?, ?, ?)';
+                $params[] = $shelfId;
+                $params[] = $rec['question_lernito_id'];
+                $params[] = (int) $rec['position'];
+                $params[] = $rec['doc_type'];
+                $params[] = $rec['sub_parts'] !== null
+                    ? json_encode($rec['sub_parts'], JSON_UNESCAPED_UNICODE)
+                    : null;
+            }
+            $sql = 'INSERT INTO lernito_shelf_questions
+                        (shelf_id, question_lernito_id, position, doc_type, sub_parts_json)
+                    VALUES ' . implode(', ', $valueTuples);
+            $stmt = $this->db->prepare($sql);
+            $stmt->execute($params);
         }
     }
 

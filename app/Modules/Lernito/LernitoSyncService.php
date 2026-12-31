@@ -314,6 +314,8 @@ final class LernitoSyncService
 
         $accountReports = [];
         $errors = [];
+        $anyShelfMutated = false;
+        $catalogRebuilt = false;
 
         try {
             foreach ($accounts as $account) {
@@ -345,7 +347,7 @@ final class LernitoSyncService
                 $tLoop = null;
                 $tDeactivate = null;
                 $normalizeNs = 0;
-                $upsertNs = 0;
+                $dbSyncNs = 0;
                 try {
                     $this->refreshLockIfOwned($lockToken, $ownsLock);
                     $tFetch = hrtime(true);
@@ -362,46 +364,46 @@ final class LernitoSyncService
                     $accReport['shelves_fetched'] = count($shelves);
                     $status['progress']['shelves_fetched'] += count($shelves);
 
-                    $seenShelfIds = [];
                     $tLoop = hrtime(true);
+                    $tNorm = hrtime(true);
+                    $normalizedShelves = [];
                     foreach ($shelves as $rawShelf) {
                         if (!is_array($rawShelf) || empty($rawShelf['_id'])) {
                             continue;
                         }
-                        $tNorm = hrtime(true);
-                        $normalized = QuestionNormalizer::normalizeShelf($rawShelf, $account);
-                        $normalizeNs += hrtime(true) - $tNorm;
-
-                        $tUpsert = hrtime(true);
-                        $res = $this->repository->upsertShelfWithRecords(
-                            $normalized['shelf'],
-                            $normalized['records'],
-                            $forceLinks
-                        );
-                        $upsertNs += hrtime(true) - $tUpsert;
-                        $seenShelfIds[] = $normalized['shelf']['lernito_id'];
-                        if ($res['is_new']) {
-                            $accReport['shelves_new']++;
-                        }
-                        if ($res['records_changed']) {
-                            $accReport['shelves_changed']++;
-                            $status['progress']['shelves_changed']++;
-                        }
-                        if (!empty($res['remote_records_changed'])) {
-                            $accReport['shelves_remote_changed']++;
-                        }
+                        $normalizedShelves[] = QuestionNormalizer::normalizeShelf($rawShelf, $account);
                     }
+                    $normalizeNs = hrtime(true) - $tNorm;
+
+                    $tDb = hrtime(true);
+                    $syncRes = $this->repository->syncShelvesBatch($normalizedShelves, $forceLinks);
+                    $dbSyncNs = hrtime(true) - $tDb;
+
+                    $seenShelfIds = $syncRes['seen_ids'];
+                    $accReport['shelves_new'] = $syncRes['shelves_new'];
+                    $accReport['shelves_changed'] = $syncRes['shelves_changed'];
+                    $accReport['shelves_remote_changed'] = $syncRes['shelves_remote_changed'];
+                    $status['progress']['shelves_changed'] += $syncRes['shelves_changed'];
+                    if ($syncRes['shelves_mutated'] > 0) {
+                        $anyShelfMutated = true;
+                    }
+
+                    $timings = $syncRes['timings_ms'];
                     error_log(sprintf(
-                        '[sync] job=%s account=%s loop: %.0f ms (normalize=%.0f ms, upsert=%.0f ms, fetched=%d, new=%d, changed=%d, remote_changed=%d)',
+                        '[sync] job=%s account=%s loop: %.0f ms (normalize=%.0f ms, db_sync=%.0f ms [preload=%.0f, writes=%.0f, touch=%.0f], fetched=%d, new=%d, changed=%d, remote_changed=%d, unchanged=%d)',
                         $jobId,
                         $account,
                         (hrtime(true) - $tLoop) / 1e6,
                         $normalizeNs / 1e6,
-                        $upsertNs / 1e6,
+                        $dbSyncNs / 1e6,
+                        $timings['preload'],
+                        $timings['writes'],
+                        $timings['touch'],
                         $accReport['shelves_fetched'],
                         $accReport['shelves_new'],
                         $accReport['shelves_changed'],
-                        $accReport['shelves_remote_changed']
+                        $accReport['shelves_remote_changed'],
+                        $syncRes['shelves_unchanged']
                     ));
                     $tLoop = null;
 
@@ -419,6 +421,9 @@ final class LernitoSyncService
                         $tDeactivate = null;
                         $accReport['shelves_deactivated'] = $deactivated;
                         $status['progress']['shelves_deactivated'] += $deactivated;
+                        if ($deactivated > 0) {
+                            $anyShelfMutated = true;
+                        }
                     }
                 } catch (Throwable $e) {
                     if (!$fetchDone && $tFetch !== null) {
@@ -429,15 +434,17 @@ final class LernitoSyncService
                             (hrtime(true) - $tFetch) / 1e6
                         ));
                     } elseif ($tLoop !== null) {
+                        $anyShelfMutated = true;
                         error_log(sprintf(
-                            '[sync] job=%s account=%s loop_failed: %.0f ms (normalize=%.0f ms, upsert=%.0f ms)',
+                            '[sync] job=%s account=%s loop_failed: %.0f ms (normalize=%.0f ms, db_sync=%.0f ms)',
                             $jobId,
                             $account,
                             (hrtime(true) - $tLoop) / 1e6,
                             $normalizeNs / 1e6,
-                            $upsertNs / 1e6
+                            $dbSyncNs / 1e6
                         ));
                     } elseif ($tDeactivate !== null) {
+                        $anyShelfMutated = true;
                         error_log(sprintf(
                             '[sync] job=%s account=%s deactivateMissingShelves_failed: %.0f ms',
                             $jobId,
@@ -468,11 +475,11 @@ final class LernitoSyncService
             try {
                 if (RedisClient::isAvailable()) {
                     $catalog = (new ExamSessionRepository($this->repository->getPdo()))->rebuildShelfCatalogCache();
+                    $catalogRebuilt = true;
                     $rebuildOutcome = 'ok count=' . count($catalog);
                 }
             } catch (Throwable) {
                 $rebuildOutcome = 'error';
-                ExamSessionRepository::invalidateShelfCatalogCache();
             }
             error_log(sprintf(
                 '[sync] job=%s rebuildShelfCatalogCache: %.0f ms (%s)',
@@ -513,6 +520,9 @@ final class LernitoSyncService
             $this->saveJobStatus($status);
             throw $e;
         } finally {
+            if ($anyShelfMutated && !$catalogRebuilt) {
+                ExamSessionRepository::invalidateShelfCatalogCache();
+            }
             if ($ownsLock) {
                 RedisClient::releaseLock(self::LOCK_KEY, $lockToken);
             }
