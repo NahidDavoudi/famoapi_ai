@@ -143,9 +143,19 @@ final class LernitoShelfPrintController
         try {
             $file = $this->nodeClient()->downloadFile($artifactId);
             $response->getBody()->write($file['bytes']);
-            $disposition = $file['content_disposition'] !== ''
-                ? $file['content_disposition']
+            $forceDownload = (($request->getQueryParams()['download'] ?? '') === '1');
+            $isPdf = stripos(trim($file['content_type']), 'application/pdf') === 0;
+            $rawDisposition = trim($file['content_disposition']);
+            $disposition = $rawDisposition !== ''
+                ? $rawDisposition
                 : 'attachment; filename="exam-' . substr($artifactId, 0, 8) . '.pdf"';
+            if ($isPdf && !$forceDownload) {
+                $disposition = preg_match('/^attachment(?=\s*;|\s*$)/i', $disposition) === 1
+                    ? (string) preg_replace('/^attachment(?=\s*;|\s*$)/i', 'inline', $disposition, 1)
+                    : (preg_match('/^inline(?=\s*;|\s*$)/i', $disposition) === 1
+                        ? $disposition
+                        : 'inline; filename="exam-' . substr($artifactId, 0, 8) . '.pdf"');
+            }
             return $response
                 ->withHeader('Content-Type', $file['content_type'])
                 ->withHeader('Content-Length', (string) strlen($file['bytes']))
