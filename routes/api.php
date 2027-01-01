@@ -760,7 +760,7 @@ return function (App $app) {
     // Read-only MCP analytics gateway. Dedicated X-Mcp-Key + GET/HEAD only.
     // ─────────────────────────────────────────────────────────────
     $mcpController = new \App\Modules\Mcp\McpController();
-    $app->group('/api/v1/mcp', function ($group) use ($mcpController) {
+    $app->group('/api/v1/mcp', function ($group) use ($mcpController, $smartAlertsController) {
         $group->get('/health', [$mcpController, 'health']);
         $group->get('/admins/{id:[0-9]+}/status', [$mcpController, 'adminStatus']);
         $group->get('/me', [$mcpController, 'me']);

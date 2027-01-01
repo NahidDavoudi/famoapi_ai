@@ -49,7 +49,7 @@ final class DescriptiveExamController
             $body = $this->parseBody($request);
             $userId = $this->currentUserId($request);
             $item = $this->service->create($body, $userId);
-            return ResponseHelper::json($response, $item, 201);
+            return ResponseHelper::json($response, $item, null, 201);
         } catch (ApiException $e) {
             return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
         } catch (\Throwable $e) {
@@ -64,7 +64,7 @@ final class DescriptiveExamController
             $body = $this->parseBody($request);
             $userId = $this->currentUserId($request);
             $result = $this->service->createBulk($body, $userId);
-            return ResponseHelper::json($response, $result, 201);
+            return ResponseHelper::json($response, $result, null, 201);
         } catch (ApiException $e) {
             return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
         } catch (\Throwable $e) {
