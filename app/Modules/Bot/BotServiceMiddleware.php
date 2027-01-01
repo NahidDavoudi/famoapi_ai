@@ -18,13 +18,24 @@ final class BotServiceMiddleware implements MiddlewareInterface
 {
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $configuredKey = (string) ($_ENV['BOT_SERVICE_KEY'] ?? '');
-        if ($configuredKey === '') {
+        $configuredKeys = BotServiceKey::configured();
+        if ($configuredKeys === []) {
             return $this->fail('BOT_NOT_CONFIGURED', 'کلید سرویس ربات تنظیم نشده است', 500);
         }
 
-        $providedKey = $request->getHeaderLine('X-Bot-Key');
-        if ($providedKey === '' || !hash_equals($configuredKey, $providedKey)) {
+        $providedKey = BotServiceKey::fromRequest($request);
+        $authorized = false;
+        if ($providedKey !== '') {
+            foreach ($configuredKeys as $configuredKey) {
+                if (hash_equals($configuredKey, $providedKey)) {
+                    $authorized = true;
+                    break;
+                }
+            }
+        }
+
+        if (!$authorized) {
+            $this->logAuthFailure($request, $providedKey, $configuredKeys);
             return $this->fail('BOT_UNAUTHORIZED', 'کلید سرویس ربات نامعتبر است', 401);
         }
 
@@ -56,6 +67,37 @@ final class BotServiceMiddleware implements MiddlewareInterface
         }
 
         return '';
+    }
+
+    /** @param list<string> $configuredKeys */
+    private function logAuthFailure(ServerRequestInterface $request, string $providedKey, array $configuredKeys): void
+    {
+        $headers = [];
+        foreach (array_keys($request->getHeaders()) as $name) {
+            $lower = strtolower((string) $name);
+            if (str_starts_with($lower, 'x-bot') || $lower === 'authorization') {
+                $headers[] = (string) $name;
+            }
+        }
+
+        $line = sprintf(
+            '[%s] WARNING BotServiceMiddleware: rejected key path=%s ip=%s provided=%s configured=[%s] headers=[%s]',
+            date('Y-m-d H:i:s'),
+            $request->getUri()->getPath(),
+            $this->clientIp($request),
+            BotServiceKey::fingerprint($providedKey),
+            implode(',', array_map([BotServiceKey::class, 'fingerprint'], $configuredKeys)),
+            implode(',', $headers)
+        ) . PHP_EOL;
+
+        $logPath = dirname(__DIR__, 3) . '/storage/logs/app.log';
+        $logDirectory = dirname($logPath);
+        if (!is_dir($logDirectory)) {
+            @mkdir($logDirectory, 0770, true);
+        }
+        if (@error_log($line, 3, $logPath) === false) {
+            error_log(trim($line));
+        }
     }
 
     private function fail(string $code, string $message, int $status): ResponseInterface

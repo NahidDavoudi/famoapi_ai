@@ -171,8 +171,7 @@ final class EnvValidator
 
         // Route-specific mandatory environment variables
         if ($isBotRoute) {
-            $botKey = self::get('BOT_SERVICE_KEY');
-            if ($botKey === null || trim($botKey) === '') {
+            if (\App\Modules\Bot\BotServiceKey::configured() === []) {
                 throw new ApiException('کلید سرویس ربات تنظیم نشده است', 500, 'BOT_NOT_CONFIGURED');
             }
 
