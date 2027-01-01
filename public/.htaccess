@@ -1,6 +1,46 @@
-RewriteEngine On
-RewriteCond %{HTTP:Authorization} .+
-RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^ index.php [QSA,L]
+# Famo API - public document root rules
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Pass Authorization header to PHP (Apache/FastCGI)
+    RewriteCond %{HTTP:Authorization} .+
+    RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Deny direct access to hidden files/folders (.env, .git, .htaccess, ...)
+    RewriteRule (^|/)\. - [F,L]
+
+    # Deny direct access to internal application folders if ever exposed under public/
+    RewriteRule ^(storage|vendor|app|bootstrap|config|database|routes|tests|docs|scripts|docker)(/|$) - [F,L]
+
+    # Deny common sensitive file types (logs, env, dumps, backups, archives)
+    RewriteRule \.(env|log|sqlite|sqlite3|db|sql|zip|bak|old|ini|lock|md|sh)$ - [F,L,NC]
+
+    # Front controller
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^ index.php [QSA,L]
+]
+</IfModule>
+
+# Deny sensitive files even if mod_rewrite is unavailable
+<FilesMatch "^\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<FilesMatch "\.(env|log|sqlite|sqlite3|db|sql|zip|bak|old|ini|lock|md|sh)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

@@ -1,0 +1,42 @@
+# Famo API - project root guard
+# Normally the web server document root is `public/`, so this file is never
+# served. This guard protects deployments where the document root accidentally
+# points to the API project root.
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Deny hidden files/folders (.env, .git, .htaccess, ...)
+    RewriteRule (^|/)\. - [F,L]
+
+    # Deny direct access to internal folders
+    RewriteRule ^(app|bootstrap|config|database|docker|docs|docs-site|routes|scripts|storage|tests|vendor)(/|$) - [F,L]
+
+    # Deny sensitive files
+    RewriteRule (^|/)(composer\.(json|lock)|phpunit\.xml(\.dist)?|openapi\.yaml|README\.md|.*\.(log|sqlite|sqlite3|db|sql|zip|bak|old|ini|md|sh|dist))$ - [F,L,NC]
+
+    # Route all other requests through public/front controller
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>
+
+<FilesMatch "^\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<FilesMatch "\.(env|log|sqlite|sqlite3|db|sql|zip|bak|old|ini|md|sh|dist)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

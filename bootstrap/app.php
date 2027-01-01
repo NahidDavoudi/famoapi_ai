@@ -17,6 +17,8 @@ foreach ((array) getenv() as $envKey => $envVal) {
 
 date_default_timezone_set('UTC');
 
+\App\Core\Logger::boot();
+
 $app = AppFactory::create();
 
 // Validate mandatory environment variables and incoming request bodies on API requests.
@@ -142,6 +144,10 @@ $app->add(new App\Core\RedisMonitorMiddleware());
 
 // Add CorsMiddleware last so it executes FIRST (outermost) on all incoming requests, including OPTIONS preflight.
 $app->add(new App\Core\CorsMiddleware());
+
+// Added last so it is the outermost middleware and logs EVERY request,
+// including CORS-rejected and OPTIONS preflight requests.
+$app->add(new App\Core\RequestLoggingMiddleware());
 
 \App\Core\RedisClient::configure();
 

@@ -49,17 +49,14 @@ class ExceptionHandler
         }
 
         if ($logErrors) {
-            $requestId = (string) ($request->getAttribute('request_id') ?? bin2hex(random_bytes(8)));
-            $logMessage = '[' . date('Y-m-d H:i:s') . '] request_id=' . $requestId . ' '
-                . get_class($exception) . ': ' . $exception->getMessage()
-                . ' in ' . $exception->getFile() . ':' . $exception->getLine();
-            $logPath = __DIR__ . '/../../storage/logs/app.log';
-            $logDirectory = dirname($logPath);
-            if (!is_dir($logDirectory) && !@mkdir($logDirectory, 0750, true) && !is_dir($logDirectory)) {
-                error_log($logMessage);
-            } elseif (@file_put_contents($logPath, $logMessage . PHP_EOL, FILE_APPEND | LOCK_EX) === false) {
-                error_log($logMessage);
-            }
+            $requestId = (string) ($request->getAttribute('request_id') ?? '');
+            Logger::error('http.exception', [
+                'request_id' => $requestId,
+                'status' => $statusCode,
+                'error_code' => $errorCode,
+                'request' => HttpLogContext::request($request),
+                'exception' => Logger::exceptionDetails($exception),
+            ]);
         }
 
         $errorPayload = [
