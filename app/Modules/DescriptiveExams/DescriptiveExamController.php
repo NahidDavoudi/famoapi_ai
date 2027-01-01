@@ -24,7 +24,7 @@ final class DescriptiveExamController
         try {
             $query = $request->getQueryParams();
             $result = $this->service->list($query);
-            return ResponseHelper::json($response, $result['items'], 200, $result['pagination']);
+            return ResponseHelper::json($response, $result['items'], $result['pagination'], 200);
         } catch (ApiException $e) {
             return ResponseHelper::error($response, $e->getErrorCode(), $e->getMessage(), $e->getHttpStatus());
         } catch (\Throwable $e) {
